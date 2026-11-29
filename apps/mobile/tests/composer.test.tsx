@@ -367,6 +367,10 @@ describe('the dock folds with the turn', () => {
     expect(composerFold({ isStreaming: true, prompt: null })).toBe('running')
     // The field in use brings back the picks a running turn folds away.
     expect(composerFold({ isStreaming: true, prompt: null }, true)).toBe('rest')
+    // So does a draft put in without focusing it (dictation, a paste): the
+    // chip never squeezes the text against the buttons.
+    expect(composerFold({ isStreaming: true, prompt: null, text: 'and push it' })).toBe('rest')
+    expect(composerFold({ isStreaming: true, prompt: null, images: [{}] })).toBe('rest')
     expect(
       composerFold({
         isStreaming: true,

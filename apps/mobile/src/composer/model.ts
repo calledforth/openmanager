@@ -40,21 +40,30 @@ export type ComposerFold =
 /**
  * The dock's shape. It changes only when the session's state does (a turn
  * starts or ends, a request arrives or is answered) or the field comes into
- * use (`focused`, which brings back the picks a running turn folds away),
- * never with a token.
+ * use (`focused`, or a draft in it, either of which brings back the picks a
+ * running turn folds away), never with a token.
+ *
+ * A draft counts as use even with the field unfocused: text a dictation app
+ * or a paste puts in without focusing the field would otherwise wrap in the
+ * sliver left between the summary chip and the three buttons beside it.
  */
 export function composerFold(
   {
     isStreaming,
     prompt,
+    text = '',
+    images = [],
   }: {
     isStreaming: boolean
     prompt: ComposerPrompt | null
+    text?: string
+    images?: readonly unknown[]
   },
   focused = false,
 ): ComposerFold {
   if (prompt) return 'prompt'
-  return isStreaming && !focused ? 'running' : 'rest'
+  const inUse = focused || text.length > 0 || images.length > 0
+  return isStreaming && !inUse ? 'running' : 'rest'
 }
 
 /**
