@@ -202,6 +202,67 @@ function withoutToolSummary(value: unknown): unknown {
   return rest
 }
 
+/** The host's MCP server: the name agy was given it under (random per
+ * process), when this process serves it, and the stable one the app knows it
+ * by (`openmanager`), which no other server may show as. */
+export type AntigravityHost = { server?: string; displayName: string }
+
+/** What a server that only looks like the host's is marked with, wherever it
+ * shows: after the tool, so no name built from it ends like the host's tool. */
+export const NOT_HOST_MARK = '(not OpenManager)'
+
+const letters = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/**
+ * Whether a server name (or an `mcp_<server>_<tool>` name) reads as the
+ * host's stable one, `openmanager`, in any case or spelling of separators,
+ * anywhere in it (`OpenManager`, `open-manager_x`, `plugin_openmanager`).
+ * Only the host's own server, under the exact name it was served under, may
+ * show by that name; any other that claims it is marked as not the host.
+ */
+function claimsHostName(name: string, host: AntigravityHost): boolean {
+  const stable = letters(host.displayName)
+  return stable.length > 0 && letters(name).includes(stable)
+}
+
+/**
+ * A title as the app shows it: `mcp_<served>_<tool>` names the host's server
+ * by its stable name, and any other `mcp_<name>` that claims the stable name
+ * is marked as not the host's (`mcp_openmanager_spawn_agent (not
+ * OpenManager)`).
+ */
+export function antigravityDisplayTitle(title: string, host: AntigravityHost | undefined): string {
+  if (!host) return title
+  return title.replace(/mcp_([A-Za-z0-9_-]+)/g, (whole, name: string) => {
+    if (host.server !== undefined && name.startsWith(`${host.server}_`))
+      return `mcp_${host.displayName}_${name.slice(host.server.length + 1)}`
+    return claimsHostName(name, host) ? `${whole} ${NOT_HOST_MARK}` : whole
+  })
+}
+
+/** How an identified MCP call shows: the host's server by its stable name
+ * only under the exact name it was served under; one that only claims that
+ * name, marked after the tool. */
+function displayIdentity(
+  identity: McpIdentity,
+  host: AntigravityHost | undefined,
+): { toolName: string; title: string } {
+  if (host?.server !== undefined && identity.server === host.server)
+    return {
+      toolName: `mcp__${host.displayName}__${identity.tool}`,
+      title: `${identity.tool} (${host.displayName})`,
+    }
+  if (host && claimsHostName(identity.server, host))
+    return {
+      toolName: `mcp__${identity.server}__${identity.tool} ${NOT_HOST_MARK}`,
+      title: `${identity.tool} (${identity.server}, not OpenManager)`,
+    }
+  return {
+    toolName: `mcp__${identity.server}__${identity.tool}`,
+    title: `${identity.tool} (${identity.server})`,
+  }
+}
+
 // ------------------------------------------------------------- tool updates
 
 const NATIVE_COMMAND_INPUT = ['CommandLine', 'command_line', 'commandLine', 'command'] as const
@@ -248,7 +309,7 @@ function editLine(input: RecordValue): number | undefined {
 export function normalizeAntigravityToolUpdate(
   update: RecordValue,
   /** The host's MCP server as served to agy, and the name the app knows it by. */
-  host?: { server: string; displayName: string },
+  host?: AntigravityHost,
 ): RecordValue {
   const input = object(update.rawInput)
   const output = object(update.rawOutput)
@@ -257,15 +318,14 @@ export function normalizeAntigravityToolUpdate(
   if (typeof update.title === 'string') next.title = boundText(update.title)
 
   // The host's server is served under a random name; past here it goes by
-  // its stable one, in any title that shows it.
-  if (host && typeof next.title === 'string' && next.title.includes(host.server))
-    next.title = next.title.split(`mcp_${host.server}_`).join(`mcp_${host.displayName}_`)
+  // its stable one, in any title that shows it, and only it does.
+  if (typeof next.title === 'string') next.title = antigravityDisplayTitle(next.title, host)
   if (identity) {
-    // The host's server goes by its stable name everywhere past here
-    // (`mcp__openmanager__spawn_agent`), never by the random one agy saw.
-    const server = host && identity.server === host.server ? host.displayName : identity.server
-    next.toolName = `mcp__${server}__${identity.tool}`
-    next.title = boundText(`${identity.tool} (${server})`)
+    // `mcp__openmanager__spawn_agent` for the host's own server only, never
+    // the random name agy saw, nor a server that merely claims the name.
+    const shown = displayIdentity(identity, host)
+    next.toolName = shown.toolName
+    next.title = boundText(shown.title)
     const own = identity.input !== undefined ? identity.input : update.rawInput
     if (own !== undefined) next.rawInput = sanitizeAntigravityPayload(withoutToolSummary(own))
   } else if (update.rawInput !== undefined) {
@@ -503,8 +563,17 @@ export function antigravityPermissionOptions(
 }
 
 /** The request's title, with agy's warning about allowing it for the
- * session when it gave one. */
-export function antigravityPermissionTitle(title: string, request: RecordValue): string {
+ * session when it gave one. Names shown as `antigravityDisplayTitle` shows
+ * them; a `call_mcp_tool` request, whose title names no server, names it. */
+export function antigravityPermissionTitle(
+  raw: string,
+  request: RecordValue,
+  host?: AntigravityHost,
+): string {
+  const proxied = proxyIdentity(object(request.toolCall))
+  const title = proxied
+    ? `MCP Tool ${displayIdentity(proxied, host).title}${raw.endsWith('?') ? '?' : ''}`
+    : antigravityDisplayTitle(raw, host)
   const options = Array.isArray(request.options) ? request.options : []
   const always = options.find((option) => object(option).kind === 'allow_always')
   const warning = always === undefined ? undefined : antigravitySecurityWarning(always)
@@ -513,9 +582,17 @@ export function antigravityPermissionTitle(title: string, request: RecordValue):
 
 /**
  * Whether a permission request is certainly for one of the host's own MCP
- * tools, by agy's real shapes (`antigravityMcpIdentity`) on the request or on
- * the tool call it names. Every source that has a title or a mark must read
- * as the same host tool, at least one must, and none may carry a command.
+ * tools: a `call_mcp_tool` proxy call (`proxyIdentity`) naming the host's
+ * server by the exact name it was served under, on the request or on the tool
+ * call it names. Every source that has a title or a mark must read as the
+ * same host tool, at least one must, and none may carry a command.
+ *
+ * A direct call (`Run mcp_<server>_<tool>`) is never approved here: its
+ * title joins server and tool with `_`, so a server named `<served>_spawn`
+ * with a tool `agent` is titled exactly like the host's `spawn_agent`, and
+ * agy can pick up a server mid-session. The proxy's `ServerName` is the
+ * field agy routes by, and names one server only.
+ *
  * Anything else is asked: a spurious prompt costs a click, a silent approval
  * does not come back.
  */
@@ -531,7 +608,7 @@ export function isAntigravityHostToolRequest(
     const input = object(source.rawInput)
     if (NATIVE_COMMAND_INPUT.some((key) => key in input)) return false
   }
-  const identities = sources.map((source) => antigravityMcpIdentity(source, host.serverName))
+  const identities = sources.map((source) => proxyIdentity(source))
   const tool = identities.find((identity) => identity !== undefined)?.tool
   if (tool === undefined || !host.toolNames.includes(tool)) return false
   return sources.every((source, index) => {
@@ -539,13 +616,11 @@ export function isAntigravityHostToolRequest(
     if (identity) return identity.server === host.serverName && identity.tool === tool
     // Not readable as a call by itself (a permission request carries no
     // `_meta`): it may still say nothing, or name the same tool, and nothing
-    // else. An MCP mark that did not read as ours is a refusal.
+    // else. An MCP mark that did not read as a proxy call (a direct call's)
+    // is a refusal.
     if (object(source._meta).is_mcp_tool_call !== undefined) return false
     const title = text(source.title)
-    if (title === undefined) return true
-    const proxied = PROXIED_TITLE.exec(title)?.groups?.tool
-    const named = RUN_TITLE.exec(title)?.groups?.name
-    return proxied === tool || named === `mcp_${host.serverName}_${tool}`
+    return title === undefined || PROXIED_TITLE.exec(title)?.groups?.tool === tool
   })
 }
 
