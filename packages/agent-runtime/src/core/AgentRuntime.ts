@@ -617,7 +617,7 @@ export class AgentRuntime {
         this.health.observeInitialized(providerId, event.data.agentInfo?.version)
         return
       case 'authenticated':
-        this.health.observeAuthenticated(providerId, event.data.methodId)
+        this.health.observeAuthenticated(providerId, event.data.methodId, event.data.accountLabel)
         return
       case 'auth_required':
         this.health.observeAuthRequired(providerId, event.data.message, event.data.loginHint)

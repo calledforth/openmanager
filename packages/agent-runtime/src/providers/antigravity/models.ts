@@ -13,6 +13,8 @@ import {
   antigravityProfilePaths,
   antigravityTokenPath,
 } from './profile.js'
+import { rememberAntigravityVersion } from '../../session/antigravity/antigravity-usage-read.js'
+import { readAntigravityUsageMemory } from './usage.js'
 
 /**
  * The model that stands for "whatever Antigravity opens on" until a session
@@ -149,6 +151,8 @@ export async function checkAntigravityVersion(
     ...(deps.signal ? { signal: deps.signal } : {}),
   })
   const version = /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1]
+  // The usage read gates on the version; it asks no second process for it.
+  rememberAntigravityVersion(deps.command, stdout)
   if (deps.stateDir) {
     const { geminiDir } = antigravityProfilePaths(deps.stateDir)
     if (!exists(antigravityTokenPath(geminiDir)))
@@ -162,10 +166,14 @@ export async function checkAntigravityVersion(
         }),
       )
   }
+  // The plan a session last named is the account, as `authenticate` gave
+  // it: said here too, so each check does not drop the name a session set.
+  const plan = deps.stateDir ? readAntigravityUsageMemory(deps.stateDir).plan : undefined
   return {
     agentInfo: { name: 'Antigravity CLI', ...(version ? { version } : {}) },
     authMethods: [],
     authenticated: true,
+    ...(plan ? { accountLabel: plan } : {}),
     sessionListAdvertised: false,
     loadSessionAdvertised: true,
   }
@@ -181,12 +189,14 @@ export function versionCommand(
   command: string,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv = process.env,
+  /** Another short-lived CLI run (the usage read's `-p "/usage" ...`). */
+  args: readonly string[] = ['--version'],
 ): [file: string, args: string[], verbatim: boolean] {
-  if (platform !== 'win32') return [command, ['--version'], false]
+  if (platform !== 'win32') return [command, [...args], false]
   const resolved = findOnPath(command, env, platform) ?? command
-  if (!/\.(cmd|bat)$/i.test(resolved)) return [resolved, ['--version'], false]
+  if (!/\.(cmd|bat)$/i.test(resolved)) return [resolved, [...args], false]
   const shell = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe'
-  const line = windowsCommandLine(resolved, ['--version'], () => true)
+  const line = windowsCommandLine(resolved, args, () => true)
   return [shell, ['/d', '/s', '/c', `"${line}"`], true]
 }
 

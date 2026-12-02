@@ -92,7 +92,37 @@ start a chat.
 - Your skills and `GEMINI.md`/`AGENTS.md` from `~/.gemini` are linked into the
   profile, so Antigravity sees them here too.
 
+## Usage limits
+
+The usage page and the sidebar show what Antigravity itself says:
+
+- **Your plan** ("Google AI Pro"), as Antigravity names it when it signs in
+  and opens a session. It is also shown as the signed-in account.
+- **A used-up quota.** When a turn stops because the model's quota is used
+  up, the turn ends with a usage-limit error that says when the quota resets,
+  and that model shows as limited (100%) on the usage page until then. The
+  next turn that runs on that model clears it.
+- **How much of each quota is left**, with its reset time, from Antigravity's
+  own `/usage`. OpenManager asks the CLI for it (`agy -p "/usage"`, which runs
+  no turn and leaves no conversation behind) at most once a minute, only when
+  you open the usage page or the sidebar asks, and only while the profile is
+  signed in. It runs in an empty folder of OpenManager's, never in one of your
+  projects. A CLI that ever answers it with a turn instead is not asked again
+  until it is updated.
+
+To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` (or `false`,
+`off`) in the environment server's environment; Antigravity then shows no
+usage limits, and a turn that runs out of quota still ends with that error.
+
+What is remembered (the plan, used-up quotas) belongs to the account that is
+signed in: signing in with another account starts afresh.
+
 ## Good to know
+
+- Antigravity reports a failed turn (a server error, a used-up quota, a request
+  to verify your Google account) as an ordinary reply. OpenManager reads
+  Antigravity's own record of the turn afterwards and ends such a turn with
+  that error, instead of letting it look finished.
 
 - So that only the profile's sign-in is used, Antigravity runs without your
   shell's Google credentials and Antigravity settings: `GEMINI_API_KEY`,
@@ -105,6 +135,5 @@ start a chat.
   kept running), OpenManager declines it at once; there is no turn to show it
   in yet.
 
-Not yet: Antigravity's own subagents, usage limits,
-and commands Antigravity keeps running after its turn ends (its later reply is
-not shown).
+Not yet: Antigravity's own subagents, and commands Antigravity keeps running
+after its turn ends (its later reply is not shown).

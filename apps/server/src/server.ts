@@ -497,14 +497,21 @@ export async function startServer(config: ServerConfig) {
   let observeProviderCatalog: (providerId: string, result: RuntimeProviderBootstrap) => void = () =>
     undefined
   // Usage limits (CAL-242): Claude Code, read in a throwaway CLI in the most
-  // recent project (or the home directory before there is one), and Codex,
-  // read on its service process (CAL-266).
+  // recent project (or the home directory before there is one), Codex,
+  // read on its service process (CAL-266), and an ACP provider with a
+  // `usageLimits` route (Antigravity: what its sessions said).
   const providerLimitsStore = openProviderLimitsStore(config.dataDir)
   const providerLimits = createProviderLimits({
     providerIds: Object.keys(providers),
     supports: (providerId) => {
-      const kind = providers[providerId as keyof typeof providers]?.kind
-      return config.probeProviders === true && (kind === 'claude' || kind === 'codex')
+      const provider = providers[providerId as keyof typeof providers]
+      return (
+        config.probeProviders === true &&
+        (provider?.kind === 'claude' ||
+          provider?.kind === 'codex' ||
+          // An ACP provider that says how it reports them (Antigravity).
+          (provider?.kind === 'acp' && provider.usageLimits !== undefined))
+      )
     },
     read: (providerId) =>
       runtime.readUsageLimits({

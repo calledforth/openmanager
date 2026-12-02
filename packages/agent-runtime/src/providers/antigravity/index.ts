@@ -26,8 +26,14 @@ import {
   isAntigravityQuestionRequest,
   normalizeAntigravityToolUpdate,
 } from './protocol.js'
+import {
+  antigravityHandshake,
+  createAntigravityTurnTracker,
+  readAntigravityUsage,
+} from './usage.js'
 
 export { ANTIGRAVITY_DEFAULT_MODEL } from './models.js'
+export { ANTIGRAVITY_USAGE_READ_ENV } from './usage.js'
 export {
   ANTIGRAVITY_APP_DATA_DIR,
   ANTIGRAVITY_SIGN_IN_HINT,
@@ -91,6 +97,7 @@ export function antigravitySessionAdapter(context: {
 }): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
+  const turns = createAntigravityTurnTracker()
   const host =
     context.hostServerName !== undefined
       ? {
@@ -128,7 +135,13 @@ export function antigravitySessionAdapter(context: {
         throw error
       }
     },
-    turnEnded: () => reads.reset(),
+    turnEnded: () => {
+      reads.reset()
+      turns.turnEnded()
+    },
+    handshake: antigravityHandshake,
+    turnStarting: turns.turnStarting,
+    turnOutcome: turns.turnOutcome,
   }
 }
 
@@ -201,6 +214,10 @@ export const antigravity: AcpProviderConfig = {
   },
   cancel: { awaitPromptMs: 10_000 },
   health: { via: 'cli', check: checkAntigravityVersion },
+  // The plan and any used-up quota, as sessions found them; never a
+  // process of its own unless the CLI's `/usage` can be trusted to read the
+  // same sign-in (./usage.ts).
+  usageLimits: { read: (deps) => readAntigravityUsage(deps) },
   session: antigravitySessionAdapter,
   // agy tells MCP servers apart by name only, and reads servers from many
   // places a project or plugin can add one to; a name drawn per process is
