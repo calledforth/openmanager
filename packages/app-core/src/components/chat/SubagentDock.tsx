@@ -849,7 +849,7 @@ export function SubagentRail({
                 <div className="flex w-(--rail-width) flex-col px-1 pb-1.5">
                   {pullRequests.length > 0 ? (
                     <section aria-label="Pull requests" className="flex flex-col pt-1">
-                      <div className="px-1.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-[var(--basis-text-faint)] uppercase">
+                      <div className="px-1.5 pb-0.5 text-ui-xs text-[var(--basis-text-muted)]">
                         Pull requests
                       </div>
                       <div id="chat-rail-prs" className="flex flex-col">
@@ -881,7 +881,7 @@ export function SubagentRail({
                       )}
                     >
                       <div className="flex items-baseline justify-between gap-3 px-1.5 pb-0.5 whitespace-nowrap">
-                        <span className="text-[10px] font-medium tracking-[0.06em] text-[var(--basis-text-faint)] uppercase">
+                        <span className="text-ui-xs text-[var(--basis-text-muted)]">
                           {tree ? 'Lineage' : 'Subagents'}
                         </span>
                         <span
