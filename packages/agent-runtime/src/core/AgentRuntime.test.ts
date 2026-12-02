@@ -18,6 +18,7 @@ import {
 } from '../session/codex/testing/index.js'
 import { FakeConnectionFactory, type FakeWire } from '../session/test-connection.js'
 import { AgentRuntime, type AgentRuntimeOptions, type ProviderCatalog } from './AgentRuntime.js'
+import { ProviderHeldError } from './errors.js'
 
 const configs = { cursor, opencode, claude, codex, antigravity }
 const ROUTE = {
@@ -1130,8 +1131,8 @@ describe('AgentRuntime lazy respawn and resume', () => {
 
     await expect(runtime.stopProviderRuntimes(ROUTE.providerId)).resolves.toBe(2)
     expect(connections.connections.map((connection) => connection.terminated)).toEqual([
-      { reason: 'reaped' },
-      { reason: 'reaped' },
+      { reason: 'credential_changed' },
+      { reason: 'credential_changed' },
     ])
     await expect(runtime.stopProviderRuntimes(ROUTE.providerId)).resolves.toBe(0)
 
@@ -1143,6 +1144,42 @@ describe('AgentRuntime lazy respawn and resume', () => {
     })
     expect(connections.connections).toHaveLength(3)
     expect(opened.at(-1)).toEqual({ how: 'load', sessionId: 'session-1' })
+  })
+
+  it('refuses to start a session on a held provider, and starts one once released', async () => {
+    const { wire, opened } = resumableWire()
+    const { runtime, connections } = reapable(wire)
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-1' })
+    const release = runtime.holdProvider(ROUTE.providerId, 'Sign-in is changing; try again.')
+    expect(runtime.isProviderHeld(ROUTE.providerId)).toBe(true)
+    // A live process is not the hold's business; stopping it is.
+    await expect(runtime.ensureSession({ ...ROUTE, threadId: 'thread-1' })).resolves.toBeDefined()
+    await runtime.stopProviderRuntimes(ROUTE.providerId)
+
+    // A respawn (a model change on the stopped thread) and a fresh chat are refused.
+    await expect(
+      runtime.setModel({
+        ...ROUTE,
+        threadId: 'thread-1',
+        sessionId: 'session-1',
+        modelId: 'claude-opus-5',
+      }),
+    ).rejects.toMatchObject({ name: 'ProviderHeldError', message: 'Sign-in is changing; try again.' })
+    await expect(runtime.ensureSession({ ...ROUTE, threadId: 'thread-2' })).rejects.toBeInstanceOf(
+      ProviderHeldError,
+    )
+    expect(connections.connections).toHaveLength(1)
+
+    // Holds nest; the last release opens the provider again.
+    const second = runtime.holdProvider(ROUTE.providerId, 'again')
+    release()
+    release()
+    expect(runtime.isProviderHeld(ROUTE.providerId)).toBe(true)
+    second()
+    expect(runtime.isProviderHeld(ROUTE.providerId)).toBe(false)
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-2' })
+    expect(connections.connections).toHaveLength(2)
+    expect(opened.at(-1)?.how).toBe('new')
   })
 
   it('falls back to session/new when the reaped session was never prompted', async () => {

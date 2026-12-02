@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -58,23 +58,46 @@ let spawned: Array<{ command: string; args: readonly string[]; child: FakeChild 
 let announced: Array<{ clientId: string; state: ProviderAuthState }>
 let runtime: {
   stopProviderRuntimes: ReturnType<typeof vi.fn>
+  holdProvider: ReturnType<typeof vi.fn>
   health: {
     observeAuthenticated: ReturnType<typeof vi.fn>
     observeAuthRequired: ReturnType<typeof vi.fn>
     refresh: ReturnType<typeof vi.fn>
+    onChange: ReturnType<typeof vi.fn>
   }
 }
+/** Holds taken and not yet released, as `AgentRuntime.holdProvider` keeps them. */
+let holds: string[]
+/** Whether a hold was in place each time sessions were stopped. */
+let heldAtStop: boolean[]
+let admins: Set<string>
+let logoutHeld: boolean[] = []
 
 beforeEach(async () => {
   stateDir = await mkdtemp(join(tmpdir(), 'om-provider-auth-'))
   spawned = []
   announced = []
+  holds = []
+  heldAtStop = []
+  logoutHeld = []
+  admins = new Set([OWNER, OTHER])
   runtime = {
-    stopProviderRuntimes: vi.fn(async () => 1),
+    stopProviderRuntimes: vi.fn(async () => {
+      heldAtStop.push(holds.length > 0)
+      return 1
+    }),
+    holdProvider: vi.fn((_providerId: string, message: string) => {
+      const hold = `${message}#${holds.length}`
+      holds.push(hold)
+      return () => {
+        holds = holds.filter((item) => item !== hold)
+      }
+    }),
     health: {
       observeAuthenticated: vi.fn(),
       observeAuthRequired: vi.fn(),
       refresh: vi.fn(async () => ({})),
+      onChange: vi.fn(() => () => undefined),
     },
   }
 })
@@ -99,11 +122,14 @@ function service() {
   }
   const controller = new AntigravityAuthController({
     tempDir: stateDir,
-    helperRuntimePath: '/usr/bin/node',
     timeouts: { signOutMs: 50 },
     spawn: (command, args) => {
       // Sign-out's ACP process is refused, so it removes the files itself.
-      if (!args.includes('--login')) throw new Error('no ACP here')
+      // It runs held: nothing may start on the old sign-in meanwhile.
+      if (!args.includes('--login')) {
+        logoutHeld.push(holds.length > 0)
+        throw new Error('no ACP here')
+      }
       const child = new FakeChild()
       spawned.push({ command, args, child })
       return child
@@ -117,6 +143,7 @@ function service() {
     controller,
     binaryPath: () => '/opt/agy/agy',
     enabled: true,
+    hasAdmin: (clientId) => admins.has(clientId),
   })
 }
 
@@ -189,7 +216,9 @@ describe('provider sign-in service', () => {
   it('stops live sessions, runs --login on the profile, and shows the link to its owner only', async () => {
     const auth = service()
     const { flowId, child } = await waitingSignIn(auth)
-    expect(runtime.stopProviderRuntimes).toHaveBeenCalledWith('antigravity')
+    // Until a code goes the stored sign-in is untouched: nothing is stopped.
+    expect(runtime.stopProviderRuntimes).not.toHaveBeenCalled()
+    expect(holds).toEqual([])
     expect(spawned[0]!.command).toBe('/opt/agy/agy')
     expect(spawned[0]!.args).toEqual([
       'acp',
@@ -257,6 +286,9 @@ describe('provider sign-in service', () => {
     })
     expect(stateOf(sent.result).phase).toBe('verifying')
     expect(child.written).toBe('4/0Ab-code\n')
+    // The exchange runs held, with live sessions stopped first.
+    expect(holds).toHaveLength(1)
+    expect(heldAtStop).toEqual([true])
 
     const token = antigravityTokenPath(geminiDir())
     await mkdir(join(token, '..'), { recursive: true })
@@ -271,6 +303,9 @@ describe('provider sign-in service', () => {
     await vi.waitFor(() =>
       expect(runtime.health.refresh).toHaveBeenCalledWith('antigravity', 'user'),
     )
+    // Stopped again before the hold lifted, and the hold is gone.
+    expect(heldAtStop).toEqual([true, true])
+    expect(holds).toEqual([])
     const done = stateOf(
       (await send(auth, OTHER, 'provider.auth.get', { providerId: 'antigravity' })).result,
     )
@@ -287,6 +322,8 @@ describe('provider sign-in service', () => {
     })
     expect(stateOf(cancelled.result)).toMatchObject({ phase: 'cancelled', authorizationUrl: null })
     expect(child.signalCode).toBe('SIGTERM')
+    // Nothing was stored, so health hears nothing.
+    expect(runtime.health.observeAuthenticated).not.toHaveBeenCalled()
     const stale = await send(auth, OWNER, 'provider.auth.cancel', {
       providerId: 'antigravity',
       flowId,
@@ -301,11 +338,15 @@ describe('provider sign-in service', () => {
     await mkdir(join(token, '..'), { recursive: true })
     await writeFile(token, 'synthetic-token-fixture')
     const { child } = await waitingSignIn(auth)
-    runtime.stopProviderRuntimes.mockClear()
 
     const out = await send(auth, OWNER, 'provider.auth.sign_out', { providerId: 'antigravity' })
     expect(stateOf(out.result)).toMatchObject({ phase: 'idle', signedIn: false, flowId: null })
     expect(runtime.stopProviderRuntimes).toHaveBeenCalledWith('antigravity')
+    // Held for the whole sign-out: stopped before and after, the CLI's logout
+    // ran held, and the hold is released at the end.
+    expect(heldAtStop).toEqual([true, true])
+    expect(logoutHeld).toEqual([true])
+    expect(holds).toEqual([])
     expect(child.signalCode).toBe('SIGTERM')
     expect(existsSync(token)).toBe(false)
     expect(runtime.health.observeAuthRequired).toHaveBeenCalledWith(
@@ -314,6 +355,111 @@ describe('provider sign-in service', () => {
       expect.stringContaining('Settings'),
     )
     await auth.stop()
+  })
+
+  it('stops nothing and releases nothing for a mistyped code', async () => {
+    const auth = service()
+    const { flowId } = await waitingSignIn(auth)
+    const wrong = await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId,
+      authorizationCode: 'two words',
+    })
+    expect(wrong.result).toMatchObject({ type: 'error', error: { code: 'validation' } })
+    expect(runtime.stopProviderRuntimes).not.toHaveBeenCalled()
+    expect(runtime.holdProvider).not.toHaveBeenCalled()
+    await auth.stop()
+  })
+
+  it('follows the sign-in from submit and cancel too, so a reconnected client hears the end', async () => {
+    const auth = service()
+    const { flowId } = await waitingSignIn(auth)
+    const sent = await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId,
+      authorizationCode: '4/0Ab',
+    })
+    expect(sent.follow).toHaveBeenCalledWith('provider_auth_changed')
+    const cancelled = await send(auth, OTHER, 'provider.auth.cancel', {
+      providerId: 'antigravity',
+      flowId,
+    })
+    expect(cancelled.follow).toHaveBeenCalledWith('provider_auth_changed')
+    expect(holds).toEqual([])
+    await auth.stop()
+  })
+
+  it('tells health when a cancelled sign-in had already been stored', async () => {
+    const auth = service()
+    const { flowId } = await waitingSignIn(auth)
+    await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId,
+      authorizationCode: '4/0Ab',
+    })
+    // The CLI stored the sign-in, then the user cancelled before it exited.
+    const token = antigravityTokenPath(geminiDir())
+    await mkdir(join(token, '..'), { recursive: true })
+    await writeFile(token, 'synthetic-token-fixture')
+    const cancelled = await send(auth, OWNER, 'provider.auth.cancel', {
+      providerId: 'antigravity',
+      flowId,
+    })
+    expect(stateOf(cancelled.result)).toMatchObject({ phase: 'cancelled', signedIn: true })
+    expect(runtime.health.observeAuthenticated).toHaveBeenCalledWith(
+      'antigravity',
+      'oauth-personal',
+    )
+    expect(runtime.health.refresh).toHaveBeenCalledWith('antigravity', 'user')
+    expect(holds).toEqual([])
+    await auth.stop()
+  })
+
+  it('reads the stored sign-in fresh, so one made in a terminal shows', async () => {
+    const auth = service()
+    const before = await send(auth, OTHER, 'provider.auth.get', { providerId: 'antigravity' })
+    expect(stateOf(before.result).signedIn).toBe(false)
+    const token = antigravityTokenPath(geminiDir())
+    await mkdir(join(token, '..'), { recursive: true })
+    await writeFile(token, 'synthetic-token-fixture')
+    const after = await send(auth, OTHER, 'provider.auth.get', { providerId: 'antigravity' })
+    expect(stateOf(after.result).signedIn).toBe(true)
+    await auth.stop()
+  })
+
+  it('stops showing the link to an owner whose admin grant was taken away', async () => {
+    const auth = service()
+    await waitingSignIn(auth)
+    admins.delete(OWNER)
+    const state = stateOf(
+      (await send(auth, OWNER, 'provider.auth.get', { providerId: 'antigravity' })).result,
+    )
+    expect(state).toMatchObject({ authorizationUrl: null, ownedByYou: false })
+    await auth.stop()
+  })
+
+  it('refuses commands once stopped, and never leaves a CLI from a start cut by shutdown', async () => {
+    const auth = service()
+    const pending = auth.dispatch(command('provider.auth.start', { providerId: 'antigravity' }), {
+      clientId: OWNER,
+      command: 'provider.auth.start',
+      follow: vi.fn(),
+    })
+    // Shut down while the start is still preparing the profile.
+    await auth.stop()
+    await expect(pending).resolves.toMatchObject({
+      type: 'error',
+      error: { code: 'unavailable' },
+    })
+    expect(spawned.every(({ child }) => child.exitCode !== null || child.signalCode !== null)).toBe(
+      true,
+    )
+    const leftovers = (await readdir(stateDir)).filter((name) =>
+      name.startsWith('openmanager-antigravity-login-'),
+    )
+    expect(leftovers).toEqual([])
+    const after = await send(auth, OWNER, 'provider.auth.get', { providerId: 'antigravity' })
+    expect(after.result).toMatchObject({ type: 'error', error: { code: 'unavailable' } })
   })
 
   it('refuses other providers and malformed requests, and names only Antigravity', async () => {

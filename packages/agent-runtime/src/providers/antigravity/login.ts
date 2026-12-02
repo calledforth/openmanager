@@ -15,7 +15,6 @@ import {
   type TerminableChild,
 } from '../../session/ChildProcessLifecycle.js'
 import {
-  ANTIGRAVITY_BROWSER_MARKER,
   AntigravityLineSplitter,
   antigravityLoginResponse,
   findAntigravityUrlCandidate,
@@ -41,7 +40,7 @@ import { antigravityAcpArgs, antigravityEnvironment, antigravityTokenPath } from
  * provider's sessions get, so the sign-in lands where they look for it and a
  * sign-out never reaches the user's own terminal `agy` (whose sign-in lives
  * in the OS keyring). This module adds only what a sign-in process needs on
- * top: no display, and a BROWSER that prints instead of opening.
+ * top: no display.
  *
  * What runs is `login-url.ts`'s parsing over a child process this module
  * owns; `login.fixtures.ts` holds the real CLI output it was built against. */
@@ -74,81 +73,43 @@ const AUTH_STATE_CACHE = ['cache', 'acp-auth-state.json'] as const
 // ---------------------------------------------------------------------------
 // Environment
 
-/** Taken out of the inherited environment on top of what
- * `antigravityEnvironment` removes. Compared upper-cased (Windows keys are
- * case-insensitive). Without a display the CLI prints the link instead of
- * opening a browser on the host, which may be a headless server nobody is
- * sitting at; the other two this module sets itself or must not inherit. */
-const LOGIN_STRIPPED_KEYS = new Set([
-  'DISPLAY',
-  'WAYLAND_DISPLAY',
-  'ELECTRON_RUN_AS_NODE',
-  // An inherited pipe whose owner exited makes Electron-as-Node print
-  // Crashpad errors to stderr.
-  'CHROME_CRASHPAD_PIPE_NAME',
-])
+/** Taken out of the environment on top of what `antigravityEnvironment`
+ * removes, compared upper-cased (Windows keys are case-insensitive). Without
+ * a display the CLI prints the link instead of opening a browser on the host,
+ * which may be a headless server nobody is sitting at. `BROWSER` is already
+ * gone: the provider's scrub removes it, so nothing is pointed at a browser. */
+const LOGIN_STRIPPED_KEYS = new Set(['DISPLAY', 'WAYLAND_DISPLAY'])
 
-/** The provider's own environment (`antigravityEnvironment`) plus what only a
- * sign-in process needs: no display, and BROWSER pointed at a helper that
- * writes the link to stderr in case a runtime tries to open a browser anyway
- * (Python-era runtimes did; the 1.5.21 `--login` was not seen to, with or
- * without a display). */
+/** The provider's own environment (`antigravityEnvironment`, the same scrub
+ * and isolation its sessions get) without a display.
+ *
+ * There is no BROWSER helper (T3 Code points BROWSER at one that prints the
+ * link): 1.5.21's `--login` was seen to exec nothing, with or without a
+ * display, and xdg-open would not run a quoted helper anyway. The link the CLI
+ * prints on stdout is the one used. */
 export function antigravityLoginEnv(input: {
   baseEnv: Readonly<Record<string, string | undefined>>
   geminiDir: string
-  /** From `antigravityBrowserHelperCommand`; omitted when none could be built. */
-  browserCommand?: string | undefined
 }): Record<string, string> {
   const env = antigravityEnvironment(input.baseEnv, { geminiDir: input.geminiDir })
   for (const key of Object.keys(env)) {
     if (LOGIN_STRIPPED_KEYS.has(key.toUpperCase())) delete env[key]
   }
-  return {
-    ...env,
-    ...(input.browserCommand ? { BROWSER: input.browserCommand } : {}),
-    // The helper runs this process's own runtime, which in the desktop app is
-    // Electron; this makes it behave as Node. Only the sign-in child gets it:
-    // in a session it would leak into tools the agent runs.
-    ELECTRON_RUN_AS_NODE: '1',
-  }
-}
-
-/** Exits 0 on EPIPE so a cancelled sign-in does not make the CLI fall back to
- * another browser. */
-const BROWSER_HELPER_SOURCE =
-  `process.stderr.on("error",()=>process.exit(0)).write(` +
-  `"${ANTIGRAVITY_BROWSER_MARKER}"+JSON.stringify(process.argv[1])+"\\n",` +
-  `()=>process.exit(0))`
-
-function quoteBrowserArgument(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`
-}
-
-/** A BROWSER value that runs `runtimePath -e <helper> -- %s`, or `undefined`
- * when the path cannot be expressed safely.
- *
- * Python's `webbrowser` splits BROWSER on the platform path separator before
- * it parses quotes, so a `:` (POSIX) or `;` (Windows) anywhere would cut the
- * command in two. Windows paths are written with forward slashes for the same
- * shlex-style parsing, which treats a backslash as an escape. */
-export function antigravityBrowserHelperCommand(input: {
-  runtimePath: string
-  platform: NodeJS.Platform
-}): string | undefined {
-  const runtime =
-    input.platform === 'win32' ? input.runtimePath.replaceAll('\\', '/') : input.runtimePath
-  if (/[\r\n\0]/.test(runtime) || runtime.includes('%s')) return undefined
-  const command = [runtime, '-e', BROWSER_HELPER_SOURCE, '--', '%s']
-    .map(quoteBrowserArgument)
-    .join(' ')
-  return command.includes(input.platform === 'win32' ? ';' : ':') ? undefined : command
+  return env
 }
 
 // ---------------------------------------------------------------------------
 // Profile state, without spawning
 
 export type AntigravitySignInStatus =
-  | { signedIn: true; /** Name inside the CLI's app-data folder. */ tokenFile: string }
+  | {
+      signedIn: true
+      /** Name inside the CLI's app-data folder. */
+      tokenFile: string
+      /** When the file was last written (ms): a later value means a new
+       * sign-in, without the contents ever being read. */
+      writtenAt: number
+    }
   | { signedIn: false }
 
 /** Whether the profile holds a stored Google sign-in, from the token file's
@@ -166,7 +127,8 @@ export async function readAntigravitySignInStatus(
   for (const { name, path } of tokenPaths(geminiDir)) {
     try {
       const info = await stat(path)
-      if (info.isFile() && info.size > 0) return { signedIn: true, tokenFile: name }
+      if (info.isFile() && info.size > 0)
+        return { signedIn: true, tokenFile: name, writtenAt: info.mtimeMs }
     } catch {
       // Missing or unreadable: not this one.
     }
@@ -293,6 +255,10 @@ export interface AntigravityLogin {
    * `AntigravityAuthError` without changing the flow when the input is not
    * acceptable. */
   submitCode(input: string): void
+  /** What `submitCode` would refuse, thrown the same way, without sending
+   * anything: lets a caller prepare for the exchange (stop sessions) only
+   * for a code that will go. */
+  checkCode(input: string): void
   /** Stop the flow and its process tree. Resolves with the final result,
    * which is `cancelled` unless the flow had already finished. */
   cancel(): Promise<AntigravityLoginResult>
@@ -356,8 +322,6 @@ export type AntigravityAuthDeps = {
   platform?: NodeJS.Platform
   /** Whole-tree kill; defaults to `taskkill /T` on Windows, none elsewhere. */
   killTree?: (pid: number) => Promise<boolean>
-  /** The JavaScript runtime the BROWSER helper runs with. */
-  helperRuntimePath?: string
   /** Parent of each flow's throwaway working directory. */
   tempDir?: string
   timeouts?: Partial<AntigravityAuthTimeouts>
@@ -546,7 +510,6 @@ export class AntigravityAuthController {
   private readonly log: HostDeps['log']
   private readonly platform: NodeJS.Platform
   private readonly killTree: ((pid: number) => Promise<boolean>) | undefined
-  private readonly helperRuntimePath: string
   private readonly tempDir: string
   private readonly timeouts: AntigravityAuthTimeouts
   private readonly now: () => number
@@ -560,7 +523,6 @@ export class AntigravityAuthController {
     this.killTree =
       deps.killTree ??
       (this.platform === 'win32' ? treeKiller(this.timeouts.terminateGraceMs) : undefined)
-    this.helperRuntimePath = deps.helperRuntimePath ?? process.execPath
     this.tempDir = deps.tempDir ?? tmpdir()
     this.now = deps.now ?? Date.now
     // Never recursive: these are files, and a directory under one of these
@@ -624,15 +586,7 @@ export class AntigravityAuthController {
         'Could not prepare the Antigravity profile for sign-in.',
       )
     }
-    const browserCommand = antigravityBrowserHelperCommand({
-      runtimePath: this.helperRuntimePath,
-      platform: this.platform,
-    })
-    const env = antigravityLoginEnv({
-      baseEnv: input.baseEnv ?? process.env,
-      geminiDir,
-      browserCommand,
-    })
+    const env = antigravityLoginEnv({ baseEnv: input.baseEnv ?? process.env, geminiDir })
     const login = new LoginFlow({
       id: randomUUID(),
       geminiDir,
@@ -774,7 +728,7 @@ export class AntigravityAuthController {
     try {
       const child = this.spawn(spec.command, spec.args, {
         cwd,
-        // No display and no BROWSER helper wanted: logout opens nothing.
+        // No display: logout opens nothing.
         env: antigravityLoginEnv({ baseEnv, geminiDir }),
         shell: spec.shell,
       })
@@ -966,7 +920,21 @@ class LoginFlow implements AntigravityLogin {
     this.emit()
   }
 
+  checkCode(input: string): void {
+    this.acceptedCode(input)
+  }
+
   submitCode(input: string): void {
+    const response = this.acceptedCode(input)
+    this.submitted = response
+    // One line, then EOF: if the CLI ever asked again it would read EOF and
+    // exit rather than wait forever on a pipe nobody writes to.
+    this.child!.stdin.end(`${response}\n`)
+    this.afterSubmit()
+  }
+
+  /** The line to write for `input`, or the refusal. */
+  private acceptedCode(input: string): string {
     if (this.finalResult) {
       throw new AntigravityAuthError('not_active', 'This sign-in is no longer active.')
     }
@@ -986,10 +954,10 @@ class LoginFlow implements AntigravityLogin {
     if (response === undefined) {
       throw new AntigravityAuthError('invalid_code', MESSAGES.invalidCode)
     }
-    this.submitted = response
-    // One line, then EOF: if the CLI ever asked again it would read EOF and
-    // exit rather than wait forever on a pipe nobody writes to.
-    this.child.stdin.end(`${response}\n`)
+    return response
+  }
+
+  private afterSubmit(): void {
     this.options.log({
       scope: 'agent-runtime',
       level: 'info',
@@ -1049,7 +1017,7 @@ class LoginFlow implements AntigravityLogin {
         data: { loginId: this.id, stream },
       })
       // The CLI's own prompt line is the link; a bad one there means nothing
-      // usable is coming. A helper or ACP line is a secondary source.
+      // usable is coming. An ACP-prefixed line is a secondary source.
       if (candidate.kind === 'code' && stream === 'stdout') {
         void this.finish({
           outcome: 'failed',
@@ -1160,6 +1128,19 @@ class LoginFlow implements AntigravityLogin {
   private finish(result: AntigravityLoginResult): Promise<AntigravityLoginResult> {
     if (this.finishing) return this.finishing
     this.finalResult = result
+    // Claimed before anything below can call out (a listener, the log): a
+    // cancel re-entering from there joins this result instead of replacing it.
+    this.finishing = (async () => {
+      // After the state below is published, so the dead link goes first.
+      await Promise.resolve()
+      if (this.lifecycle) {
+        await this.lifecycle.terminate({ reason: 'disposed' }).catch(() => undefined)
+      }
+      await rm(this.options.cwd, { recursive: true, force: true }).catch(() => undefined)
+      this.settled = true
+      this.resolveResult(result)
+      return result
+    })()
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = undefined
@@ -1189,15 +1170,6 @@ class LoginFlow implements AntigravityLogin {
     // lock follows only once the process is gone.
     this.update({ phase, authorizationUrl: null, message: result.message, deadline: null, result })
     this.listeners.clear()
-    this.finishing = (async () => {
-      if (this.lifecycle) {
-        await this.lifecycle.terminate({ reason: 'disposed' }).catch(() => undefined)
-      }
-      await rm(this.options.cwd, { recursive: true, force: true }).catch(() => undefined)
-      this.settled = true
-      this.resolveResult(result)
-      return result
-    })()
     return this.finishing
   }
 

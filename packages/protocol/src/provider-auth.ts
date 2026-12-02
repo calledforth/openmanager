@@ -52,6 +52,9 @@ export const ProviderAuthPhaseSchema = z.enum([
   'failed',
 ])
 
+/** Where every sign-in link must lead (`authorizationUrl`). */
+export const PROVIDER_AUTH_URL_PREFIX = 'https://accounts.google.com/'
+
 /** The longest link or pasted reply carried. Sign-in links run to ~1 KB. */
 export const PROVIDER_AUTH_MAX_URL_LENGTH = 16_384
 
@@ -61,8 +64,18 @@ export const ProviderAuthStateSchema = z.strictObject({
   flowId: z.string().min(1).max(128).nullable(),
   phase: ProviderAuthPhaseSchema,
   /** The sign-in link, validated by the environment. Only to the client that
-   * started the sign-in, and only while it waits for the code. */
-  authorizationUrl: z.string().min(1).max(PROVIDER_AUTH_MAX_URL_LENGTH).nullable(),
+   * started the sign-in, and only while it waits for the code. Always Google's
+   * sign-in page: a client opens it, and on the desktop an opened link goes to
+   * the operating system, which would also run `file:`, `smb:` or an app's
+   * own scheme. */
+  authorizationUrl: z
+    .string()
+    .min(1)
+    .max(PROVIDER_AUTH_MAX_URL_LENGTH)
+    .refine((url) => url.startsWith(PROVIDER_AUTH_URL_PREFIX), {
+      message: `A sign-in link must start with ${PROVIDER_AUTH_URL_PREFIX}.`,
+    })
+    .nullable(),
   /** What to paste back: `code`, the code the provider's page shows (or that
    * page's address); `loopback`, the address the browser was sent on to. */
   redirectKind: z.enum(['code', 'loopback']).nullable(),

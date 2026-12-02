@@ -22,10 +22,6 @@ export const ANTIGRAVITY_GOOGLE_AUTH_PREFIX = 'https://accounts.google.com/'
 export const ANTIGRAVITY_ACP_AUTH_PREFIX =
   'Open the following link to authenticate the ACP server: '
 
-/** Written to stderr by the BROWSER helper (`login.ts`) in place
- * of opening a browser on the host. */
-export const ANTIGRAVITY_BROWSER_MARKER = '__OPENMANAGER_ANTIGRAVITY_AUTH_URL__'
-
 /** Where `agy acp --login` sends Google. That page shows a code for the user
  * to paste back; its own URL carries the same code and is accepted too. */
 export const ANTIGRAVITY_CODE_REDIRECT_URI = 'https://antigravity.google/oauth-callback'
@@ -110,7 +106,7 @@ export function parseAntigravityAuthorizationUrl(
   return { authorizationUrl: candidate, redirectUri, state, kind }
 }
 
-/** Try both redirect kinds: the BROWSER helper and the ACP prefix can carry
+/** Try both redirect kinds: the ACP prefix can carry
  * either, depending on which CLI path produced them. */
 export function parseAnyAntigravityAuthorizationUrl(
   candidate: string,
@@ -165,14 +161,12 @@ export type AntigravityUrlCandidate = {
 
 /** Find a sign-in link candidate in one line of CLI output.
  *
- * Three sources, matching what the CLI and our BROWSER helper print:
+ * Two sources, matching what the CLI prints:
  * - stdout, a line that (once trimmed) starts with the Google prefix — the
  *   1.5.x `--login` prompt, recorded in the fixtures;
- * - either stream, the ACP server's "Open the following link…" line;
- * - stderr, the BROWSER helper's marker followed by a JSON string.
+ * - either stream, the ACP server's "Open the following link…" line.
  *
- * Returns the raw candidate; the caller validates it. Malformed helper JSON
- * yields nothing rather than throwing. */
+ * Returns the raw candidate; the caller validates it. */
 export function findAntigravityUrlCandidate(
   line: string,
   stream: AntigravityOutputStream,
@@ -184,14 +178,6 @@ export function findAntigravityUrlCandidate(
   }
   if (trimmed.startsWith(ANTIGRAVITY_ACP_AUTH_PREFIX)) {
     return { url: trimmed.slice(ANTIGRAVITY_ACP_AUTH_PREFIX.length).trim(), kind: undefined }
-  }
-  if (stream === 'stderr' && trimmed.startsWith(ANTIGRAVITY_BROWSER_MARKER)) {
-    try {
-      const decoded: unknown = JSON.parse(trimmed.slice(ANTIGRAVITY_BROWSER_MARKER.length))
-      return typeof decoded === 'string' ? { url: decoded, kind: undefined } : undefined
-    } catch {
-      return undefined
-    }
   }
   return undefined
 }
@@ -209,9 +195,7 @@ export function validateAntigravityUrlCandidate(
  * past this is not one, and an unbounded buffer is a memory hazard if the CLI
  * (or something wearing its name) streams without newlines. */
 export const MAX_SCANNED_LINE_LENGTH =
-  Math.max(ANTIGRAVITY_BROWSER_MARKER.length, ANTIGRAVITY_ACP_AUTH_PREFIX.length) +
-  MAX_AUTHORIZATION_URL_LENGTH +
-  64
+  ANTIGRAVITY_ACP_AUTH_PREFIX.length + MAX_AUTHORIZATION_URL_LENGTH + 64
 
 /** Split a byte stream's text into lines across chunk boundaries, dropping
  * any line that grows past `MAX_SCANNED_LINE_LENGTH` (and the rest of it, up

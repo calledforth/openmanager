@@ -55,6 +55,27 @@ describe('provider sign-in wire contract', () => {
     }
   })
 
+  it("refuses a link that is not Google's sign-in page", () => {
+    for (const authorizationUrl of [
+      'file:///etc/passwd',
+      'smb://host/share',
+      'vscode://evil',
+      'http://accounts.google.com/o/oauth2/auth',
+      'https://accounts.google.com.evil.example/',
+      'https://evil.example/https://accounts.google.com/',
+    ]) {
+      expect(
+        () =>
+          ProviderAuthChangedEventSchema.parse({
+            type: 'event',
+            name: PROVIDER_AUTH_CHANGED_EVENT,
+            payload: { state: { ...waiting, authorizationUrl } },
+          }),
+        authorizationUrl,
+      ).toThrow()
+    }
+  })
+
   it('bounds the pasted code and requires the flow it answers', () => {
     const submit = ProviderAuthCommandSchemas['provider.auth.submit']
     const base = {

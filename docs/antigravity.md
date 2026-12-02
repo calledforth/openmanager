@@ -36,8 +36,9 @@ Sign in from OpenManager: **Settings → Providers → Antigravity → Sign in w
 Google** (web, desktop or phone). OpenManager runs `agy`'s own sign-in on the
 machine with the environment server and shows you its Google link. Open it in
 any browser, sign in, and paste the code the Antigravity page shows (or that
-page's address) back into OpenManager. Antigravity's running chats stop when
-you sign in or out, and pick up again on their next message.
+page's address) back into OpenManager. When the code goes, and when you sign
+out, Antigravity's running chats stop and pick up again on their next message;
+a chat sent while the sign-in is changing asks you to send again in a moment.
 
 Signing in or out needs the **Admin** permission on the device you use. A
 phone paired with the Read only or Standard preset is told so; sign in from

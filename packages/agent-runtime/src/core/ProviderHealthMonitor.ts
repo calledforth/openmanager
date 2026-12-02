@@ -318,6 +318,11 @@ export class ProviderHealthMonitor {
       ...(methodId ? { methodId } : {}),
       ...(accountLabel ? { accountLabel } : {}),
     }
+    // A sign-in answers the failure "not signed in" was: without this the
+    // provider stays refused as unhealthy until a probe happens to succeed,
+    // which needs a known probe directory and can be minutes away. Any other
+    // failure (a crash, a start that failed) is not answered by a sign-in.
+    if (failing(record) && record.lastFailure?.kind === 'auth') record.healthySeq = this.tick()
     this.publish(providerId)
   }
 

@@ -38,6 +38,10 @@ export type SessionRuntimeStopReason =
   | 'restart'
   /** Spawn/handshake/session bootstrap failed; the half-built process is torn down. */
   | 'start_failed'
+  /** The provider's sign-in is being replaced or removed (`stopProviderRuntimes`).
+   * Unlike `'reaped'` a turn in flight is stopped too: it would otherwise run
+   * on, under the account being signed out. The thread respawns on next use. */
+  | 'credential_changed'
 
 export type TerminationRequest = {
   reason: SessionRuntimeStopReason

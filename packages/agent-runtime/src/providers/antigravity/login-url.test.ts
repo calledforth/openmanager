@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   ANTIGRAVITY_ACP_AUTH_PREFIX,
-  ANTIGRAVITY_BROWSER_MARKER,
   AntigravityLineSplitter,
   MAX_SCANNED_LINE_LENGTH,
   antigravityLoginResponse,
@@ -172,27 +171,15 @@ describe('findAntigravityUrlCandidate', () => {
     }
   })
 
-  it('reads the BROWSER helper marker from stderr only', () => {
-    const line = `${ANTIGRAVITY_BROWSER_MARKER}${JSON.stringify(RECORDED_AUTHORIZATION_URL)}`
-    const candidate = findAntigravityUrlCandidate(line, 'stderr')
-    expect(validateAntigravityUrlCandidate(candidate!)?.state).toBe(RECORDED_STATE)
-    expect(findAntigravityUrlCandidate(line, 'stdout')).toBeUndefined()
-  })
-
-  it('ignores malformed and look-alike helper and prefix lines', () => {
-    for (const line of [
-      `${ANTIGRAVITY_BROWSER_MARKER}not json`,
-      `${ANTIGRAVITY_BROWSER_MARKER}{"url":"${loopbackUrl}"}`,
-      `${ANTIGRAVITY_BROWSER_MARKER}42`,
-      `x${ANTIGRAVITY_BROWSER_MARKER}${JSON.stringify(loopbackUrl)}`,
-    ]) {
-      expect(findAntigravityUrlCandidate(line, 'stderr'), line).toBeUndefined()
-    }
+  it('ignores look-alike prefix lines', () => {
     const lookalike = findAntigravityUrlCandidate(
       `${ANTIGRAVITY_ACP_AUTH_PREFIX}https://evil.example/o/oauth2/auth?state=x`,
       'stdout',
     )
     expect(validateAntigravityUrlCandidate(lookalike!)).toBeUndefined()
+    expect(
+      findAntigravityUrlCandidate(`x${ANTIGRAVITY_ACP_AUTH_PREFIX}${loopbackUrl}`, 'stdout'),
+    ).toBe(undefined)
   })
 })
 

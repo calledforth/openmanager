@@ -320,6 +320,26 @@ describe('ProviderHealthMonitor runtime rollup', () => {
     expect(ui('cursor')).toBe('failed')
   })
 
+  it('clears a "not signed in" failure when a sign-in is observed, and only that', () => {
+    const { monitor } = build()
+    // A session ran, then the next one found the sign-in gone (or it was
+    // signed out on purpose).
+    monitor.observeRuntimeExit('cursor', 'thread-0', { ...unexpectedExit(), expected: true })
+    monitor.observeAuthRequired('cursor', 'not signed in')
+    expect(monitor.health('cursor').runtime.state).toBe('failed')
+
+    monitor.observeAuthenticated('cursor', 'oauth-personal')
+    const health = monitor.health('cursor')
+    expect(health.auth.state).toBe('authenticated')
+    expect(health.runtime.state).not.toBe('failed')
+    expect(health.runtime.failure).toBeUndefined()
+
+    // A crash is not answered by a sign-in.
+    monitor.observeRuntimeExit('cursor', 'thread-1', unexpectedExit())
+    monitor.observeAuthenticated('cursor', 'oauth-personal')
+    expect(monitor.health('cursor').runtime.state).toBe('failed')
+  })
+
   it('does not mark the whole provider dead when one of several sessions exits', async () => {
     const { monitor, census, ui } = build()
     census.cursor = { liveProcesses: 3, readyProcesses: 3, activeTurns: 1 }

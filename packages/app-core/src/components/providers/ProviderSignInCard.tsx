@@ -46,10 +46,20 @@ function ProviderSignInCardBody({
   className?: string
 }) {
   const signIn = useProviderSignIn(providerId)
-  const [code, setCode] = useState('')
+  const [typed, setTyped] = useState<{ flowId: string | null; code: string }>({
+    flowId: null,
+    code: '',
+  })
   const [confirmingSignOut, setConfirmingSignOut] = useState(false)
+  // A code typed for one sign-in is never offered to the next.
+  const flowId = signIn.state?.flowId ?? null
+  const code = typed.flowId === flowId ? typed.code : ''
+  const setCode = (next: string) => setTyped({ flowId, code: next })
   if (!signIn.available) return null
-  const view = describeProviderSignIn(signIn.state, displayName)
+  const view = describeProviderSignIn(signIn.state, displayName, {
+    healthAuth: signIn.healthAuth,
+    readError: signIn.readError,
+  })
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -60,6 +70,7 @@ function ProviderSignInCardBody({
 
   return (
     <div
+      role="group"
       className={cn(
         'rounded-lg border border-[var(--basis-border-muted)] px-3 py-2.5 text-[12px]',
         className,
@@ -71,11 +82,16 @@ function ProviderSignInCardBody({
           aria-hidden
           className={cn('h-1.5 w-1.5 shrink-0 rounded-full', TONE_CLASS[view.tone])}
         />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1" role="status" aria-live="polite">
           <div className="text-[13px] text-foreground">{view.headline}</div>
           {view.detail ? <div className="text-muted-foreground">{view.detail}</div> : null}
         </div>
-        {view.canStart && !view.canSignOut ? (
+        {view.canRetry ? (
+          <Button type="button" size="compact" variant="tertiary" onClick={signIn.reload}>
+            Try again
+          </Button>
+        ) : null}
+        {view.canStart ? (
           <Button type="button" size="compact" disabled={signIn.pending} onClick={signIn.start}>
             Sign in with Google
           </Button>

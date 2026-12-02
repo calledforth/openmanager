@@ -1,18 +1,12 @@
-import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostLogEntry } from '../../host.js'
-import {
-  ANTIGRAVITY_ACP_AUTH_PREFIX,
-  ANTIGRAVITY_BROWSER_MARKER,
-  findAntigravityUrlCandidate,
-  validateAntigravityUrlCandidate,
-} from './login-url.js'
+import { ANTIGRAVITY_ACP_AUTH_PREFIX } from './login-url.js'
 import {
   INVALID_GRANT_OUTPUT,
   NO_CODE_OUTPUT,
@@ -26,7 +20,6 @@ import {
 import {
   AntigravityAuthController,
   AntigravityAuthError,
-  antigravityBrowserHelperCommand,
   antigravityLoginEnv,
   antigravitySpawnCommand,
   readAntigravitySignInStatus,
@@ -128,7 +121,6 @@ function controller(deps: AntigravityAuthDeps = {}): AntigravityAuthController {
     },
     log: (entry) => logs.push(entry),
     platform: 'linux',
-    helperRuntimePath: '/usr/bin/node',
     tempDir,
     ...deps,
   })
@@ -171,86 +163,34 @@ async function waitingLogin(auth = controller()) {
 }
 
 describe('environment', () => {
-  it('is the provider environment, with no display, the BROWSER helper and Node mode', () => {
+  it('is the provider environment without a display, and points nothing at a browser', () => {
     const baseEnv = {
       PATH: '/bin',
       DISPLAY: ':0',
       wayland_display: 'wayland-0',
-      ELECTRON_RUN_AS_NODE: '0',
       GEMINI_API_KEY: 'k1',
       Google_Api_Key: 'k2',
       BROWSER: 'firefox',
     }
-    const env = antigravityLoginEnv({
-      geminiDir: '/p',
-      baseEnv,
-      browserCommand: "'node' '-e' 'x' '--' '%s'",
-    })
+    const env = antigravityLoginEnv({ geminiDir: '/p', baseEnv })
     const provider = antigravityEnvironment(baseEnv, { geminiDir: '/p' })
-    // Everything the sessions get, so the sign-in lands where they look.
+    // Exactly what the sessions get, less the display, so the sign-in lands
+    // where they look and is scrubbed the same way.
+    const withoutDisplay = Object.fromEntries(
+      Object.entries(provider).filter(
+        ([key]) => !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key.toUpperCase()),
+      ),
+    )
+    expect(env).toEqual(withoutDisplay)
     for (const key of Object.keys(antigravityIsolationVars('/p'))) {
       expect(env[key], key).toBe(provider[key])
     }
     expect(env.PATH).toBe('/bin')
     expect(env.GEMINI_API_KEY).toBeUndefined()
     expect(env.Google_Api_Key).toBeUndefined()
-    expect(env.DISPLAY).toBeUndefined()
-    expect(env.wayland_display).toBeUndefined()
-    expect(env.BROWSER).toBe("'node' '-e' 'x' '--' '%s'")
-    expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
-  })
-
-  it('sets no BROWSER at all when no helper could be built', () => {
-    const env = antigravityLoginEnv({ geminiDir: '/p', baseEnv: { BROWSER: 'firefox' } })
     expect(env.BROWSER).toBeUndefined()
+    expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined()
   })
-})
-
-describe('BROWSER helper', () => {
-  it('quotes the runtime and uses forward slashes on Windows', () => {
-    expect(
-      antigravityBrowserHelperCommand({ runtimePath: "/opt/it's/node", platform: 'linux' }),
-    ).toMatch(/^'\/opt\/it'"'"'s\/node' '-e' '.+' '--' '%s'$/)
-    const windows = antigravityBrowserHelperCommand({
-      runtimePath: 'C:\\Program Files\\nodejs\\node.exe',
-      platform: 'win32',
-    })
-    expect(windows).toMatch(/^'C:\/Program Files\/nodejs\/node\.exe' /)
-  })
-
-  it('refuses paths Python would split or substitute into', () => {
-    for (const [runtimePath, platform] of [
-      ['/opt/a:b/node', 'linux'],
-      ['C:\\a;b\\node.exe', 'win32'],
-      ['/opt/%s/node', 'darwin'],
-      ['/opt/a\nb/node', 'linux'],
-    ] as const) {
-      expect(antigravityBrowserHelperCommand({ runtimePath, platform })).toBeUndefined()
-    }
-  })
-
-  it.skipIf(process.platform === 'win32')(
-    'prints the marker and the URL to stderr when a shell runs it',
-    () => {
-      const command = antigravityBrowserHelperCommand({
-        runtimePath: process.execPath,
-        platform: process.platform,
-      })!
-      // How a BROWSER consumer runs it: `%s` replaced by the quoted URL.
-      const line = command.replace("'%s'", `'${RECORDED_AUTHORIZATION_URL}'`)
-      const result = spawnSync('/bin/sh', ['-c', line], {
-        encoding: 'utf8',
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      })
-      expect(result.status).toBe(0)
-      expect(result.stdout).toBe('')
-      expect(result.stderr).toBe(
-        `${ANTIGRAVITY_BROWSER_MARKER}${JSON.stringify(RECORDED_AUTHORIZATION_URL)}\n`,
-      )
-      const candidate = findAntigravityUrlCandidate(result.stderr.trimEnd(), 'stderr')
-      expect(validateAntigravityUrlCandidate(candidate!)?.state).toBe(RECORDED_STATE)
-    },
-  )
 })
 
 describe('antigravitySpawnCommand', () => {
@@ -287,10 +227,17 @@ describe('profile state', () => {
     await storeToken('acp_token.json')
     expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
     await storeToken()
-    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({
+    const status = await readAntigravitySignInStatus(geminiDir)
+    expect(status).toEqual({
       signedIn: true,
       tokenFile: 'antigravity-oauth-token',
+      writtenAt: expect.any(Number),
     })
+    // A rewrite (a new sign-in) moves the write time.
+    const written = status.signedIn ? status.writtenAt : 0
+    await utimes(antigravityTokenPath(geminiDir), new Date(), new Date(written + 5_000))
+    const again = await readAntigravitySignInStatus(geminiDir)
+    expect(again.signedIn && again.writtenAt).toBeGreaterThan(written + 4_000)
   })
 
   it('does not count a directory planted under the token name', async () => {
@@ -328,7 +275,7 @@ describe('sign-in', () => {
     })
     expect(call!.options.env.DISPLAY).toBeUndefined()
     expect(call!.options.env.GEMINI_API_KEY).toBeUndefined()
-    expect(call!.options.env.BROWSER).toContain(ANTIGRAVITY_BROWSER_MARKER)
+    expect(call!.options.env.BROWSER).toBeUndefined()
     expect(login.snapshot()).toMatchObject({ phase: 'starting', authorizationUrl: null })
     await login.cancel()
     expect(existsSync(call!.options.cwd)).toBe(false)
@@ -371,6 +318,12 @@ describe('sign-in', () => {
     }
     expect(child.written).toBe('')
     expect(login.snapshot().phase).toBe('waiting_for_code')
+    // Checking sends nothing, and refuses what submitting would.
+    expect(() => login.checkCode('two words')).toThrow(
+      expect.objectContaining({ code: 'invalid_code' }),
+    )
+    login.checkCode(page)
+    expect(child.written).toBe('')
     login.submitCode(page)
     expect(child.written).toBe(`${page}\n`)
     expect(() => login.submitCode('4/0Ab-again')).toThrow(
@@ -400,6 +353,22 @@ describe('sign-in', () => {
     expect(result.detail).toBe(
       'couldn\'t log in: token exchange failed: oauth2: "invalid_grant" "Bad Request"',
     )
+  })
+
+  it('keeps the first result when a listener cancels from inside the final update', async () => {
+    const { login, child } = await waitingLogin()
+    const cancels: Array<Promise<unknown>> = []
+    login.subscribe((snapshot) => {
+      if (snapshot.phase === 'failed') cancels.push(login.cancel())
+    })
+    login.submitCode('4/0Ab-synthetic-code')
+    child.print(INVALID_GRANT_OUTPUT)
+    child.die(1)
+    const result = await login.result
+    expect(result).toMatchObject({ outcome: 'failed', reason: 'rejected_code' })
+    expect(cancels).toHaveLength(1)
+    await expect(cancels[0]).resolves.toBe(result)
+    expect(login.snapshot()).toMatchObject({ phase: 'failed', result })
   })
 
   it('treats the CLI reading EOF without a code as a cancellation', async () => {
@@ -547,24 +516,17 @@ describe('sign-in links', () => {
     expect(JSON.stringify(logs)).not.toContain('evil.example')
   })
 
-  it('ignores an invalid link from the BROWSER helper and keeps waiting', async () => {
+  it('does not take a link from stderr, where the CLI logs', async () => {
     const auth = controller()
     const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
-    lastChild().print(`${ANTIGRAVITY_BROWSER_MARKER}"https://evil.example/"\n`, 'stderr')
+    lastChild().print(PROMPT_OUTPUT, 'stderr')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(login.snapshot()).toMatchObject({ phase: 'starting', authorizationUrl: null })
     lastChild().print(PROMPT_OUTPUT)
-    const snapshot = await untilPhase(login, 'waiting_for_code')
-    expect(snapshot.authorizationUrl).toBe(RECORDED_AUTHORIZATION_URL)
-    await login.cancel()
-  })
-
-  it('takes a link from the BROWSER helper, and a repeat of it is harmless', async () => {
-    const auth = controller()
-    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
-    const helperLine = `${ANTIGRAVITY_BROWSER_MARKER}${JSON.stringify(RECORDED_AUTHORIZATION_URL)}\n`
-    lastChild().print(helperLine.slice(0, 40), 'stderr')
-    lastChild().print(helperLine.slice(40), 'stderr')
-    const snapshot = await untilPhase(login, 'waiting_for_code')
-    expect(snapshot.authorizationUrl).toBe(RECORDED_AUTHORIZATION_URL)
+    expect((await untilPhase(login, 'waiting_for_code')).authorizationUrl).toBe(
+      RECORDED_AUTHORIZATION_URL,
+    )
+    // The same link again is harmless.
     lastChild().print(PROMPT_OUTPUT)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(login.snapshot().phase).toBe('waiting_for_code')
@@ -739,13 +701,7 @@ describe('sign-out', () => {
     const result = await auth.signOut({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     expect(result).toEqual({ via: 'acp', removed: [] })
     expect(methods).toEqual(['initialize', 'logout'])
-    expect(spawns[0]!.args).toEqual([
-      'acp',
-      '--gemini-dir',
-      geminiDir,
-      '--app-data-dir',
-      APP_DATA,
-    ])
+    expect(spawns[0]!.args).toEqual(['acp', '--gemini-dir', geminiDir, '--app-data-dir', APP_DATA])
     expect(spawns[0]!.options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
     expect(spawns[0]!.child.signals).toEqual(['SIGTERM'])
     expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
@@ -769,10 +725,7 @@ describe('sign-out', () => {
     expect(methods).toEqual(['initialize'])
     expect(result).toMatchObject({
       via: 'files',
-      removed: [
-        `${APP_DATA}/antigravity-oauth-token`,
-        `${APP_DATA}/cache/acp-auth-state.json`,
-      ],
+      removed: [`${APP_DATA}/antigravity-oauth-token`, `${APP_DATA}/cache/acp-auth-state.json`],
       acpError: expect.stringContaining('does not support sign-out'),
     })
     // Only the sign-in goes; the profile's other state stays.

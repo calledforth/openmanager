@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { ProviderAuthState } from '@openmanager/protocol'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ProviderAuthState, ProviderHealth } from '@openmanager/protocol'
 import { isEnvironmentClientError, type EnvironmentState } from '@openmanager/environment-client'
 import {
   useConnectionState,
@@ -32,22 +32,52 @@ export type ProviderSignInView = {
   /** A second line, when the environment said something specific. */
   detail?: string
   tone: ProviderSignInTone
-  /** The link to open, for the client that started the sign-in. */
+  /** The link to open, for the client that started the sign-in. Only ever
+   * Google's sign-in page (`safeSignInLink`). */
   link: string | null
   /** Ask for the code: this client started the sign-in and it waits for it. */
   askForCode: boolean
   /** What the code field is for. */
   codeLabel: string
+  /** Offer "Sign in with Google". */
   canStart: boolean
   canCancel: boolean
   canSignOut: boolean
+  /** The state could not be read; offer to read it again. */
+  canRetry: boolean
   /** A sign-in or sign-out is running somewhere. */
   busy: boolean
+}
+
+/** `url` when it is Google's sign-in page over https, else null. The protocol
+ * already refuses anything else; this is the second check, at the place the
+ * link is opened, where a desktop hands it to the operating system. */
+export function safeSignInLink(url: string | null | undefined): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' &&
+      parsed.hostname === 'accounts.google.com' &&
+      parsed.port === '' &&
+      parsed.username === '' &&
+      parsed.password === ''
+      ? url
+      : null
+  } catch {
+    return null
+  }
 }
 
 export function describeProviderSignIn(
   state: ProviderAuthState | undefined,
   displayName: string,
+  context: {
+    /** The provider's health `auth`: a stored sign-in the provider refuses
+     * (revoked, expired) reads as expired, not signed in. */
+    healthAuth?: ProviderHealth['auth'] | undefined
+    /** Why the state could not be read, when it could not. */
+    readError?: string | null | undefined
+  } = {},
 ): ProviderSignInView {
   const base = {
     link: null,
@@ -56,14 +86,53 @@ export function describeProviderSignIn(
       state?.redirectKind === 'loopback'
         ? 'Address of the page Google sent you to'
         : `Code from the ${displayName} page`,
-    canStart: true,
+    canStart: false,
     canCancel: false,
-    canSignOut: state?.signedIn === true,
+    canSignOut: false,
+    canRetry: false,
     busy: false,
   }
   const detail = (text: string | null | undefined) => (text ? { detail: text } : {})
   if (!state) {
-    return { ...base, headline: 'Checking sign-in…', tone: 'muted', canStart: false }
+    return context.readError
+      ? {
+          ...base,
+          headline: 'Could not read the sign-in',
+          detail: context.readError,
+          tone: 'error',
+          canRetry: true,
+        }
+      : { ...base, headline: 'Checking sign-in…', tone: 'muted' }
+  }
+  const expired = state.signedIn === true && context.healthAuth === 'unauthenticated'
+  /** At rest: whatever the last flow did, what the profile holds now. */
+  const atRest = (extra: string | null): ProviderSignInView => {
+    if (expired) {
+      return {
+        ...base,
+        headline: 'Sign-in expired',
+        detail: `${displayName} no longer accepts this Google sign-in. Sign in again.`,
+        tone: 'error',
+        canStart: true,
+        canSignOut: true,
+      }
+    }
+    if (state.signedIn) {
+      return {
+        ...base,
+        headline: 'Signed in with Google',
+        ...detail(extra),
+        tone: 'ready',
+        canSignOut: true,
+      }
+    }
+    return {
+      ...base,
+      headline: 'Not signed in',
+      detail: extra ?? `Sign in with the Google account you use for ${displayName}.`,
+      tone: state.phase === 'failed' || state.phase === 'timeout' ? 'error' : 'warning',
+      canStart: true,
+    }
   }
   switch (state.phase) {
     case 'starting':
@@ -72,55 +141,43 @@ export function describeProviderSignIn(
         headline: state.ownedByYou ? 'Starting Google sign-in…' : 'Signing in on another device',
         ...detail(state.message),
         tone: 'muted',
-        canStart: false,
         canCancel: true,
-        canSignOut: false,
         busy: true,
       }
-    case 'waiting_for_code':
+    case 'waiting_for_code': {
+      const link = state.ownedByYou ? safeSignInLink(state.authorizationUrl) : null
+      const replacing =
+        state.ownedByYou && state.signedIn
+          ? ` Continuing replaces the current sign-in and stops ${displayName}'s running chats.`
+          : ''
       return {
         ...base,
         headline: state.ownedByYou ? 'Waiting for your code' : 'Signing in on another device',
-        ...detail(state.message),
+        ...detail(state.message ? `${state.message}${replacing}` : null),
         tone: 'warning',
-        link: state.ownedByYou ? state.authorizationUrl : null,
-        askForCode: state.ownedByYou && state.authorizationUrl !== null,
-        canStart: false,
+        link,
+        askForCode: link !== null,
         canCancel: true,
-        canSignOut: false,
         busy: true,
       }
+    }
     case 'verifying':
       return {
         ...base,
         headline: 'Finishing sign-in with Google…',
         ...detail(state.message),
         tone: 'muted',
-        canStart: false,
         canCancel: true,
-        canSignOut: false,
         busy: true,
       }
     case 'signed_in':
-      return { ...base, headline: 'Signed in with Google', tone: 'ready', canSignOut: true }
+      return atRest(null)
     case 'cancelled':
     case 'timeout':
     case 'failed':
-      return {
-        ...base,
-        headline: state.signedIn ? 'Signed in with Google' : 'Not signed in',
-        ...detail([state.message, state.detail].filter(Boolean).join(' ') || null),
-        tone: state.phase === 'cancelled' ? (state.signedIn ? 'ready' : 'warning') : 'error',
-      }
+      return atRest([state.message, state.detail].filter(Boolean).join(' ') || null)
     case 'idle':
-      return state.signedIn
-        ? { ...base, headline: 'Signed in with Google', ...detail(state.message), tone: 'ready' }
-        : {
-            ...base,
-            headline: 'Not signed in',
-            detail: `Sign in with the Google account you use for ${displayName}.`,
-            tone: 'warning',
-          }
+      return atRest(state.message)
   }
 }
 
@@ -140,10 +197,16 @@ export type ProviderSignInControls = {
   /** The environment can run sign-ins and this provider is one it can sign in. */
   available: boolean
   state: ProviderAuthState | undefined
+  /** The provider's health `auth`, for `describeProviderSignIn`. */
+  healthAuth: ProviderHealth['auth'] | undefined
   /** A command this client sent is waiting for its answer. */
   pending: boolean
   /** Why the last command was refused, for the user. */
   error: string | null
+  /** Why reading the state failed, while it has never been read. */
+  readError: string | null
+  /** Read the state again. */
+  reload: () => void
   start: () => void
   /** Resolves true when the environment took the code. */
   submit: (code: string) => Promise<boolean>
@@ -157,35 +220,65 @@ const selectAuth = (providerId: string) => (state: EnvironmentState) =>
 const selectSignIn = (providerId: string) => (state: EnvironmentState) =>
   state.providers[providerId]?.signIn !== undefined
 
-/** Drive one provider's sign-in through the open environment. Reads the state
- * once on mount, which also has the environment send later changes here. */
+const selectHealthAuth = (providerId: string) => (state: EnvironmentState) =>
+  state.providers[providerId]?.health.auth
+
+/** Drive one provider's sign-in through the open environment.
+ *
+ * The state is read on every (re)connect, not only on mount: reading is what
+ * has the environment send later changes to this connection, and that ends
+ * with the connection. A phone sent to the browser for the Google page is
+ * usually reconnected by the time the user is back; without a fresh read it
+ * would never hear how its sign-in ended. A command answered `not_found` (a
+ * sign-in that ended, or a server that restarted, meanwhile) reads it again
+ * too, so the card shows what is true instead of a dead link. */
 export function useProviderSignIn(providerId: string): ProviderSignInControls {
   const client = useEnvironmentClient()
-  const capabilities = useConnectionState().capabilities
+  const connection = useConnectionState()
+  const connected = connection.phase === 'connected'
   const offered = useEnvironmentState(useMemo(() => selectSignIn(providerId), [providerId]))
   const state = useEnvironmentState(useMemo(() => selectAuth(providerId), [providerId]))
-  const available = offered && capabilities.includes(PROVIDER_SIGN_IN_CAPABILITY)
+  const healthAuth = useEnvironmentState(useMemo(() => selectHealthAuth(providerId), [providerId]))
+  const available = offered && connection.capabilities.includes(PROVIDER_SIGN_IN_CAPABILITY)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [readError, setReadError] = useState<string | null>(null)
+  const reads = useRef(0)
+
+  const reload = useCallback(() => {
+    const read = ++reads.current
+    client.commands.getProviderAuth(providerId).then(
+      () => {
+        if (read === reads.current) setReadError(null)
+      },
+      (caught: unknown) => {
+        if (read === reads.current) setReadError(signInErrorText(caught))
+      },
+    )
+  }, [client, providerId])
 
   useEffect(() => {
-    if (!available) return
-    void client.commands.getProviderAuth(providerId).catch(() => undefined)
-  }, [available, client, providerId])
+    if (available && connected) reload()
+  }, [available, connected, reload])
 
-  const run = useCallback(async (task: () => Promise<unknown>): Promise<boolean> => {
-    setPending(true)
-    setError(null)
-    try {
-      await task()
-      return true
-    } catch (caught) {
-      setError(signInErrorText(caught))
-      return false
-    } finally {
-      setPending(false)
-    }
-  }, [])
+  const run = useCallback(
+    async (task: () => Promise<unknown>): Promise<boolean> => {
+      setPending(true)
+      setError(null)
+      try {
+        await task()
+        return true
+      } catch (caught) {
+        setError(signInErrorText(caught))
+        // The sign-in this client was acting on is gone: show what is.
+        if (isEnvironmentClientError(caught) && caught.code === 'not_found') reload()
+        return false
+      } finally {
+        setPending(false)
+      }
+    },
+    [reload],
+  )
 
   const start = useCallback(() => {
     void run(() => client.commands.startProviderSignIn(providerId))
@@ -213,5 +306,17 @@ export function useProviderSignIn(providerId: string): ProviderSignInControls {
     void run(() => client.commands.signOutProvider(providerId))
   }, [client, providerId, run])
 
-  return { available, state, pending, error, start, submit, cancel, signOut }
+  return {
+    available,
+    state,
+    healthAuth,
+    pending,
+    error,
+    readError: state ? null : readError,
+    reload,
+    start,
+    submit,
+    cancel,
+    signOut,
+  }
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Linking, TextInput, View } from 'react-native'
 import { describeProviderSignIn, useProviderSignIn } from '@openmanager/app-core/logic'
 
@@ -18,6 +18,9 @@ import { SettingsRow } from './SettingsRow'
  * told so when it tries, rather than offered nothing, so the owner learns
  * where to go.
  */
+/** How long "Tap again to sign out" waits for the second tap. */
+const SIGN_OUT_CONFIRM_MS = 5_000
+
 export function ProviderSignInRows({
   providerId,
   displayName,
@@ -27,10 +30,26 @@ export function ProviderSignInRows({
 }) {
   const theme = usePhoneTheme()
   const signIn = useProviderSignIn(providerId)
-  const [code, setCode] = useState('')
+  const [typed, setTyped] = useState<{ flowId: string | null; code: string }>({
+    flowId: null,
+    code: '',
+  })
   const [confirmingSignOut, setConfirmingSignOut] = useState(false)
+  // A second tap must follow the first soon, or the row goes back to asking.
+  useEffect(() => {
+    if (!confirmingSignOut) return
+    const timer = setTimeout(() => setConfirmingSignOut(false), SIGN_OUT_CONFIRM_MS)
+    return () => clearTimeout(timer)
+  }, [confirmingSignOut])
   if (!signIn.available) return null
-  const view = describeProviderSignIn(signIn.state, displayName)
+  // A code typed for one sign-in is never offered to the next.
+  const flowId = signIn.state?.flowId ?? null
+  const code = typed.flowId === flowId ? typed.code : ''
+  const setCode = (next: string) => setTyped({ flowId, code: next })
+  const view = describeProviderSignIn(signIn.state, displayName, {
+    healthAuth: signIn.healthAuth,
+    readError: signIn.readError,
+  })
   const icon = <ProviderMark providerId={providerId} size={17} />
   const submit = async () => {
     const value = code.trim()
@@ -47,7 +66,8 @@ export function ProviderSignInRows({
         {...(view.detail ? { sub: view.detail } : {})}
         accessibilityLabel={`${displayName} sign-in: ${view.headline}${view.detail ? `, ${view.detail}` : ''}`}
       />
-      {view.canStart && !view.canSignOut ? (
+      {view.canRetry ? <SettingsRow icon={null} title="Try again" onPress={signIn.reload} /> : null}
+      {view.canStart ? (
         <SettingsRow
           icon={null}
           title={signIn.pending ? 'Starting…' : 'Sign in with Google'}
@@ -109,7 +129,11 @@ export function ProviderSignInRows({
         />
       ) : null}
       {view.canCancel ? (
-        <SettingsRow icon={null} title="Cancel sign-in" onPress={signIn.cancel} />
+        <SettingsRow
+          icon={null}
+          title={signIn.pending ? 'Working…' : 'Cancel sign-in'}
+          onPress={signIn.pending ? undefined : signIn.cancel}
+        />
       ) : null}
       {view.canSignOut ? (
         <SettingsRow

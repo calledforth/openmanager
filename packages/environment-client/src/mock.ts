@@ -64,6 +64,7 @@ import {
   applyConnection,
   applyEnvironment,
   applyProviderAuth,
+  applyProviderHealth,
   applyEvent,
   applyProviderCatalog,
   applyProviderProbe,
@@ -800,6 +801,19 @@ export function createMockEnvironmentClient(
   const putAuth = (next: ProviderAuthState) => {
     store.update((state) => applyProviderAuth(state, next))
     return next
+  }
+  /** What the environment's health says after a sign-in or sign-out. */
+  const putAuthHealth = (providerId: string, signedIn: boolean) => {
+    const entry = store.getState().providers[providerId]
+    if (!entry) return
+    store.update((state) =>
+      applyProviderHealth(state, providerId, {
+        ...entry.health,
+        auth: signedIn ? 'authenticated' : 'unauthenticated',
+        summary: signedIn ? 'ready' : 'error',
+        available: signedIn,
+      }),
+    )
   }
   /** The environment's own checks, so a view cannot do here what it could not do there. */
   const requireAdmin = () => {
@@ -1916,6 +1930,7 @@ export function createMockEnvironmentClient(
             "Paste the code from the Antigravity page, or that page's full address.",
           )
         }
+        putAuthHealth(input.providerId, true)
         return putAuth({
           ...held,
           phase: 'signed_in',
@@ -1941,7 +1956,9 @@ export function createMockEnvironmentClient(
     signOutProvider: (providerId) =>
       run('signOutProvider', { providerId }, () => {
         requireAdmin()
-        return putAuth({ ...mockAuthState(providerId), ...MOCK_AUTH_IDLE, signedIn: false })
+        const held = mockAuthState(providerId)
+        putAuthHealth(providerId, false)
+        return putAuth({ ...held, ...MOCK_AUTH_IDLE, signedIn: false })
       }),
     // Seeded limits stand; a mock has no CLI to read them again.
     refreshProviderLimits: (input) =>

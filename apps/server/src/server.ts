@@ -526,6 +526,8 @@ export async function startServer(config: ServerConfig) {
   const providerAuth = createProviderAuth({
     runtime,
     stateDir: config.dataDir,
+    // Read at each use: a grant narrowed mid-sign-in stops showing the link.
+    hasAdmin: (clientId) => clients.get(clientId)?.capabilities.includes('admin') ?? false,
     sockets: () => {
       if (!clientSockets) throw new Error('The socket server is not ready.')
       return clientSockets

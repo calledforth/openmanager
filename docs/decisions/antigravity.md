@@ -135,8 +135,10 @@ event `provider_auth_changed`, and `signIn: { kind: "google" }` on the provider 
 (`apps/server/src/provider-auth.ts`) runs `AntigravityAuthController` (`providers/antigravity/
 login.ts`, ported from T3 Code): `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-cli
 --login` in a throwaway directory with `antigravityEnvironment` (the sessions' own scrub and
-isolation), no `DISPLAY`, and a BROWSER helper that prints instead of opening. Every path it
-touches comes from `antigravityAcpArgs` and `antigravityTokenPath`.
+isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs` and
+`antigravityTokenPath`. There is no BROWSER helper (T3 Code's prints the link from a Python-era
+`webbrowser` call): 1.5.21's `--login` was seen to exec nothing, and the provider's scrub removes
+`BROWSER` anyway; the link the CLI prints on stdout is the one used.
 
 - The link is relayed only after strict validation (`login-url.ts`): `accounts.google.com`,
   `/o/oauth2/auth`, the Antigravity code redirect, exactly one `state`. Anything else fails the
@@ -151,10 +153,16 @@ touches comes from `antigravityAcpArgs` and `antigravityTokenPath`.
 - Changing a sign-in needs `admin`, as linking the environment's account does; reading it needs
   `read`. Only the client that started a sign-in gets its link and may answer it; any admin may
   cancel it. One sign-in or sign-out at a time.
-- Live Antigravity sessions are stopped once the sign-in has started
-  (`AgentRuntime.stopProviderRuntimes`); each resumes on its next use. When the profile goes from
-  no sign-in to one (whatever the flow's outcome), health is marked authenticated, which clears an
-  earlier auth failure, and re-checked at once. Sign-out marks it as needing sign-in.
+- While the credential changes, Antigravity is held (`AgentRuntime.holdProvider`): from the code
+  being sent until the CLI is done, and for the whole of a sign-out. A session that tries to start
+  meanwhile fails its turn with "sign-in is changing; send again" (`ProviderHeldError`) instead of
+  starting on the account being replaced. Live sessions are stopped once held
+  (`stopProviderRuntimes`, reason `credential_changed`, which ends a turn in flight) and again
+  before the hold lifts; each resumes on its next use. Starting a sign-in stops nothing: until a
+  code goes the stored sign-in is untouched, and the card says that continuing replaces it.
+- When the token file is newly written (its write time moved; contents never read), whatever the
+  flow's outcome, health is marked authenticated, which clears an earlier auth failure, and
+  re-checked at once. Sign-out marks it as needing sign-in.
 - A client re-reads the state on every reconnect, and on a `not_found` answer: the follow that
   carries `provider_auth_changed` ends with the socket (a phone backgrounded while the user is in
   the browser), and so does a sign-in when the server restarts.

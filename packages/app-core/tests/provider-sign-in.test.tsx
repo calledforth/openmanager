@@ -9,7 +9,11 @@ import {
   type ProviderCatalogEntry,
 } from '@openmanager/environment-client'
 import { EnvironmentClientProvider } from '../src/providers/environment-client'
-import { describeProviderSignIn, signInErrorText } from '../src/lib/provider-sign-in'
+import {
+  describeProviderSignIn,
+  safeSignInLink,
+  signInErrorText,
+} from '../src/lib/provider-sign-in'
 import { ProviderSignInCard } from '../src/components/providers/ProviderSignInCard'
 
 const IDLE: ProviderAuthState = {
@@ -47,6 +51,7 @@ describe('describeProviderSignIn', () => {
     expect(describeProviderSignIn({ ...IDLE, signedIn: true }, 'Antigravity')).toMatchObject({
       headline: 'Signed in with Google',
       tone: 'ready',
+      canStart: false,
       canSignOut: true,
     })
   })
@@ -94,6 +99,62 @@ describe('describeProviderSignIn', () => {
     expect(
       describeProviderSignIn({ ...IDLE, phase: 'cancelled', signedIn: true }, 'Antigravity'),
     ).toMatchObject({ headline: 'Signed in with Google', tone: 'ready' })
+  })
+
+  it('says a stored sign-in the provider refuses has expired, and offers a new one', () => {
+    const view = describeProviderSignIn({ ...IDLE, signedIn: true }, 'Antigravity', {
+      healthAuth: 'unauthenticated',
+    })
+    expect(view).toMatchObject({
+      headline: 'Sign-in expired',
+      tone: 'error',
+      canStart: true,
+      canSignOut: true,
+    })
+    expect(
+      describeProviderSignIn({ ...IDLE, signedIn: true }, 'Antigravity', {
+        healthAuth: 'authenticated',
+      }),
+    ).toMatchObject({ headline: 'Signed in with Google', canStart: false })
+  })
+
+  it('offers a retry when the state could not be read', () => {
+    expect(
+      describeProviderSignIn(undefined, 'Antigravity', { readError: 'Not connected.' }),
+    ).toMatchObject({
+      headline: 'Could not read the sign-in',
+      detail: 'Not connected.',
+      canRetry: true,
+      canStart: false,
+    })
+    expect(describeProviderSignIn(undefined, 'Antigravity')).toMatchObject({
+      headline: 'Checking sign-in…',
+      canRetry: false,
+    })
+  })
+
+  it("never offers a link that is not Google's sign-in page", () => {
+    for (const authorizationUrl of [
+      'file:///etc/passwd',
+      'smb://host/share',
+      'http://accounts.google.com/o/oauth2/auth',
+      'https://accounts.google.com:8443/o/oauth2/auth',
+      'https://user@accounts.google.com/o/oauth2/auth',
+      'https://accounts.google.com.evil.example/',
+      'not a url',
+    ]) {
+      const view = describeProviderSignIn({ ...WAITING, authorizationUrl }, 'Antigravity')
+      expect(view.link, authorizationUrl).toBeNull()
+      expect(view.askForCode).toBe(false)
+    }
+    expect(safeSignInLink(LINK)).toBe(LINK)
+  })
+
+  it('warns that continuing replaces a current sign-in', () => {
+    expect(describeProviderSignIn({ ...WAITING, signedIn: true }, 'Antigravity').detail).toContain(
+      "stops Antigravity's running chats",
+    )
+    expect(describeProviderSignIn(WAITING, 'Antigravity').detail).not.toContain('running chats')
   })
 
   it('explains a refusal for want of admin', () => {
@@ -163,6 +224,16 @@ const settle = async () => {
   }
 }
 
+function render(client: ReturnType<typeof createMockEnvironmentClient>) {
+  act(() =>
+    root.render(
+      <EnvironmentClientProvider client={client}>
+        <ProviderSignInCard providerId="antigravity" displayName="Antigravity" />
+      </EnvironmentClientProvider>,
+    ),
+  )
+}
+
 function button(text: string): HTMLButtonElement {
   const found = [...container.querySelectorAll('button')].find(
     (element) => element.textContent === text,
@@ -225,6 +296,69 @@ describe('ProviderSignInCard', () => {
     )
     await settle()
     expect(container.innerHTML).toBe('')
+  })
+
+  it('reads the state again on every reconnect: the follow ends with the connection', async () => {
+    const client = createMockEnvironmentClient({ seed: { providers: [ANTIGRAVITY] } })
+    client.connect()
+    render(client)
+    await settle()
+    const reads = () => client.calls.filter((call) => call.command === 'getProviderAuth').length
+    const before = reads()
+    expect(before).toBe(1)
+    act(() => client.setConnection({ phase: 'reconnecting' }))
+    await settle()
+    expect(reads()).toBe(before)
+    act(() => client.setConnection({ phase: 'connected' }))
+    await settle()
+    expect(reads()).toBe(before + 1)
+  })
+
+  it('reads again when the sign-in it acts on is gone, and offers a new one', async () => {
+    const client = createMockEnvironmentClient({ seed: { providers: [ANTIGRAVITY] } })
+    client.connect()
+    render(client)
+    await settle()
+    act(() => button('Sign in with Google').click())
+    await settle()
+    expect(container.querySelector('a')).not.toBeNull()
+    // The server restarted: its sign-in is gone, and it says so. Reading
+    // again shows a sign-in that is over.
+    const commands = client.commands as unknown as Record<string, unknown>
+    const realCancel = client.commands.cancelProviderSignIn
+    const realGet = client.commands.getProviderAuth
+    const flowId = client.getState().providerAuth!.antigravity!.flowId!
+    commands.cancelProviderSignIn = async () => {
+      throw new EnvironmentClientError('not_found', 'This sign-in is no longer active here.')
+    }
+    commands.getProviderAuth = async (providerId: string) => {
+      await realCancel({ providerId, flowId })
+      return realGet(providerId)
+    }
+    act(() => button('Cancel').click())
+    await settle()
+    expect(container.querySelector('a')).toBeNull()
+    expect(button('Sign in with Google')).toBeDefined()
+    expect(container.textContent).toContain('no longer active')
+  })
+
+  it('shows a failed first read with a way to try again', async () => {
+    const client = createMockEnvironmentClient({ seed: { providers: [ANTIGRAVITY] } })
+    const commands = client.commands as unknown as Record<string, unknown>
+    let fail = true
+    const real = client.commands.getProviderAuth
+    commands.getProviderAuth = (providerId: string) =>
+      fail
+        ? Promise.reject(new EnvironmentClientError('unavailable', 'Not connected.'))
+        : real(providerId)
+    client.connect()
+    render(client)
+    await settle()
+    expect(container.textContent).toContain('Could not read the sign-in')
+    fail = false
+    act(() => button('Try again').click())
+    await settle()
+    expect(container.textContent).toContain('Not signed in')
   })
 
   it('renders nothing without an environment', () => {

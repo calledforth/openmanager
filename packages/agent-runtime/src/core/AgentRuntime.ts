@@ -58,7 +58,7 @@ import type { SessionRuntimeEntry } from '../session/SessionRuntimeRegistry.js'
 import { isRuntimeAlive } from '../session/lifecycle.js'
 import { InteractionBroker, type InteractionSettlement } from './InteractionBroker.js'
 import { PermissionBroker } from './PermissionBroker.js'
-import { CapabilityMissingError } from './errors.js'
+import { CapabilityMissingError, ProviderHeldError } from './errors.js'
 import {
   ProviderHealthMonitor,
   type ProviderHealthMonitorDeps,
@@ -853,6 +853,8 @@ export class AgentRuntime {
    * read takes up to a minute and must not sit on a runtime a turn is using.
    * `unsupported` for a provider whose probe has no route to its limits. */
   async readUsageLimits(args: RuntimeRoute): Promise<UsageLimitsResult> {
+    // A usage read starts the provider's CLI on the stored sign-in too.
+    this.assertNotHeld(args.providerId)
     const probe = this.probeRuntime(args, false)
     try {
       if (!probe.readUsageLimits) return { outcome: 'unsupported' }
@@ -978,6 +980,12 @@ export class AgentRuntime {
       )
     this.bindProvider(args.threadId, args.providerId)
     if (args.sessionId) this.require(args, 'canLoadSession', 'load session')
+    // A live runtime is reused as is; only a start is refused. A held
+    // provider has had its runtimes stopped, so in practice this is every
+    // open while the hold lasts.
+    const live = this.registry.get(args.threadId)
+    if (!live || live.providerId !== args.providerId || !isRuntimeAlive(live.runtime.phase))
+      this.assertNotHeld(args.providerId)
     const desired = this.desiredFor(args)
     const opening = this.startOrRebind(args, this.desiredFor(args, 'start'))
     this.opening.set(args.threadId, opening)
@@ -1355,26 +1363,59 @@ export class AgentRuntime {
     await entry.runtime.stopSubtask(args.taskId)
   }
 
+  /** Stop every live session process of a provider, for a change that
+   * pulls the ground from under them (a sign-in or sign-out replacing the
+   * credential they started with). A turn in flight is stopped with it.
+   * Threads stay: each respawns and resumes on its next use. Starts still
+   * opening are waited for and stopped too. Resolves with how many were
+   * stopped. Pair with `holdProvider`, or a client can start a session again
+   * before the change is done. */
+  async stopProviderRuntimes(providerId: ProviderId): Promise<number> {
+    await Promise.all([...this.opening.values()].map((opening) => opening.catch(() => undefined)))
+    const entries = this.registry.forProvider(providerId)
+    await Promise.all(
+      entries.map((entry) =>
+        this.registry.remove(entry.threadId, { reason: 'credential_changed' }),
+      ),
+    )
+    return entries.length
+  }
+
+  /** Refuse every new session (and usage read) on a provider until the
+   * returned release is called: `ProviderHeldError` with `message`, which a
+   * retry after the change gets past. Holds nest; the provider opens again
+   * once every hold is released. Release is idempotent. Live processes are
+   * not touched; stop them with `stopProviderRuntimes` once held. */
+  holdProvider(providerId: ProviderId, message: string): () => void {
+    const holds = this.holds.get(providerId) ?? []
+    const hold = { message }
+    this.holds.set(providerId, [...holds, hold])
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const rest = (this.holds.get(providerId) ?? []).filter((item) => item !== hold)
+      if (rest.length > 0) this.holds.set(providerId, rest)
+      else this.holds.delete(providerId)
+    }
+  }
+
+  /** Whether `holdProvider` holds the provider now. */
+  isProviderHeld(providerId: ProviderId): boolean {
+    return this.holds.has(providerId)
+  }
+
+  private assertNotHeld(providerId: ProviderId): void {
+    const hold = this.holds.get(providerId)?.at(-1)
+    if (hold) throw new ProviderHeldError(providerId, hold.message)
+  }
+
   /** The thread is gone for good — the user deleted the session.
    *
    * Stops its process now rather than leaving a CLI holding a session nobody
    * can reach until the idle reaper notices half an hour later, and forgets
    * every map entry keyed by the dead thread id. Resolves once the child is
    * actually gone; a thread with no runtime is a no-op, not an error. */
-  /** Stop every live session process of a provider, for a change that
-   * pulls the ground from under them (a sign-in or sign-out replacing the
-   * credential they started with). Threads stay: each respawns and resumes
-   * on its next use, as after the idle reaper. Starts still opening are
-   * waited for and stopped too. Resolves with how many were stopped. */
-  async stopProviderRuntimes(providerId: ProviderId): Promise<number> {
-    await Promise.all([...this.opening.values()].map((opening) => opening.catch(() => undefined)))
-    const entries = this.registry.forProvider(providerId)
-    await Promise.all(
-      entries.map((entry) => this.registry.remove(entry.threadId, { reason: 'reaped' })),
-    )
-    return entries.length
-  }
-
   async closeThread(args: { providerId: ProviderId; threadId: string }): Promise<void> {
     const entry = this.registry.get(args.threadId)
     if (entry && entry.providerId === args.providerId)
@@ -1456,6 +1497,8 @@ export class AgentRuntime {
 
   /** Opens in flight per thread, from before they reach the registry. */
   private readonly opening = new Map<string, Promise<unknown>>()
+  /** `holdProvider`'s holds, by provider, newest last. */
+  private readonly holds = new Map<ProviderId, Array<{ message: string }>>()
 
   // Permissions and raw extension requests live entirely in the app-wide
   // brokers, keyed by requestId; only questions and plans need the runtime that
