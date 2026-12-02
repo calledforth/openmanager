@@ -241,7 +241,7 @@ export function choiceLabel(choices: readonly ComposerChoice[], id: string): str
 export const FAST_COLOR = '#4d7cff'
 
 /** Tab order after Favourites: web's picker order. */
-const PROVIDER_ORDER: readonly string[] = ['claude', 'cursor', 'opencode', 'codex']
+const PROVIDER_ORDER: readonly string[] = ['claude', 'cursor', 'opencode', 'codex', 'antigravity']
 
 export interface ModelRow {
   key: FavoriteModelKey

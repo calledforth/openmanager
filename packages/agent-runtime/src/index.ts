@@ -109,7 +109,14 @@ export type {
   TerminationRequest,
   ThreadId,
 } from './session/index.js'
-export { acpCommandBin, cursor, opencode, providers, requireAcpConfig } from './providers/index.js'
+export {
+  acpCommandBin,
+  antigravity,
+  cursor,
+  opencode,
+  providers,
+  requireAcpConfig,
+} from './providers/index.js'
 // For running a provider's CLI outside any session, as the environment's
 // session titles do: the same binary a session would spawn, and the same way
 // of taking down everything it started.

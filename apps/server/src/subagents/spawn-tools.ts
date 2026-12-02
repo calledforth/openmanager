@@ -276,7 +276,7 @@ export function createSpawnAgentTools(host: SpawnHost): readonly AgentTool[] {
         .string()
         .min(1)
         .max(64)
-        .describe('Provider id, e.g. `opencode`, `cursor`, `claude`, `codex`.'),
+        .describe('Provider id, e.g. `opencode`, `cursor`, `claude`, `codex`, `antigravity`.'),
       model: z
         .string()
         .min(1)

@@ -1,5 +1,6 @@
 import type { AgentEvent, PromptInput, SessionConfigOption } from '@agentpack/contract'
 import { describe, expect, it, vi } from 'vitest'
+import { antigravity } from '../providers/antigravity/index.js'
 import { claude } from '../providers/claude.js'
 import { codex } from '../providers/codex.js'
 import { cursor } from '../providers/cursor.js'
@@ -18,7 +19,7 @@ import {
 import { FakeConnectionFactory, type FakeWire } from '../session/test-connection.js'
 import { AgentRuntime, type AgentRuntimeOptions, type ProviderCatalog } from './AgentRuntime.js'
 
-const configs = { cursor, opencode, claude, codex }
+const configs = { cursor, opencode, claude, codex, antigravity }
 const ROUTE = {
   providerId: 'cursor' as const,
   workspaceId: 'C:/workspace',
@@ -577,6 +578,7 @@ describe('AgentRuntime desired config', () => {
         opencode,
         claude,
         codex,
+        antigravity,
       },
       { connections: new FakeConnectionFactory(wire) },
     )
@@ -1224,7 +1226,7 @@ describe('AgentRuntime provider dispatch', () => {
     })
     const runtime = new AgentRuntime(
       { emitEvent: () => undefined, log: vi.fn() },
-      { cursor: config, opencode, claude, codex },
+      { cursor: config, opencode, claude, codex, antigravity },
       { connections },
     )
     return { runtime, connections }

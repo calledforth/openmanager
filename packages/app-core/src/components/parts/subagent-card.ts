@@ -198,6 +198,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   cursor: 'Cursor',
   opencode: 'OpenCode',
   codex: 'Codex',
+  antigravity: 'Antigravity',
 }
 
 /** The name a provider goes by, for one the catalog has not named. */

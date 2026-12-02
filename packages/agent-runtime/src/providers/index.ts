@@ -1,6 +1,7 @@
 import type { ModelListing, ProviderCapabilities, ProviderId } from '@agentpack/contract'
 import type { ExtensionHandlers, SubtaskAdapter } from '../backends/acp/extensions.js'
 import type { HostDeps } from '../host.js'
+import { antigravity } from './antigravity/index.js'
 import { claude } from './claude.js'
 import { codex } from './codex.js'
 import { cursor } from './cursor.js'
@@ -200,5 +201,6 @@ export const providers: Readonly<Record<ProviderId, ProviderConfig>> = {
   opencode,
   claude,
   codex,
+  antigravity,
 }
-export { claude, codex, cursor, opencode }
+export { antigravity, claude, codex, cursor, opencode }

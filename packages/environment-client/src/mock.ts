@@ -2470,7 +2470,7 @@ const followUpPayload = (input: QueueMessageInput & { commandId: string }) => ({
 })
 
 /** The providers an environment of this product can run, for a mock seeded with no catalog. */
-const MOCK_RUNNABLE_PROVIDERS: readonly string[] = ['opencode', 'cursor', 'claude', 'codex']
+const MOCK_RUNNABLE_PROVIDERS: readonly string[] = ['opencode', 'cursor', 'claude', 'codex', 'antigravity']
 
 /** Every effort level Codex's frontier models accept, cheapest first. */
 const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh']
