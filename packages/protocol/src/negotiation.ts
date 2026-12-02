@@ -119,7 +119,11 @@ import {
 // notice can carry `review` (a review turn's markers); and a provider's
 // capabilities can carry `operations`, which a v25 client's strict schema
 // refuses along with every provider entry.
-export const PROTOCOL_VERSION = 26 as const
+// v27: signing a provider in from a client (`provider.auth.start`, `.submit`,
+// `.cancel`, `.get`, `.sign_out`, and `provider_auth_changed`), first for
+// Antigravity's Google sign-in. A provider entry can carry `signIn`, which a
+// v26 client's strict schema refuses along with every provider entry.
+export const PROTOCOL_VERSION = 27 as const
 
 export const ProtocolVersionSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
 export const CapabilitySchema = MessageNameSchema

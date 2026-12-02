@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { runMigrations } from '../src/db/migrate.js'
 import { MIGRATIONS } from '../src/db/migrations.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SessionUnknownError, type AgentRuntime } from '@agentpack/runtime/node'
+import { AuthRequiredError, SessionUnknownError, type AgentRuntime } from '@agentpack/runtime/node'
 import {
   ERROR_RETRY_POLICY,
   ProofEventSchemas,
@@ -711,6 +711,62 @@ describe('thread command provider routing', () => {
     expect(wire).not.toContain('provider-exit')
     expect(wire).not.toContain('"seq":42')
   })
+  it('carries a missing sign-in’s instruction as the failed turn’s detail', async () => {
+    const hint = 'In a terminal on the machine running OpenManager, run: agy acp --login'
+    const runtime = {
+      ensureSession: vi.fn().mockResolvedValue({ sessionId: 'provider-session', state: 'created' }),
+      prompt: vi.fn(() =>
+        Promise.reject(new AuthRequiredError('antigravity', 'Authentication required', hint)),
+      ),
+      cancel: vi.fn(),
+    } as unknown as Pick<AgentRuntime, 'ensureSession' | 'prompt' | 'cancel'>
+    const events: EventEnvelope[] = []
+    const service = createThreadService(
+      runtime,
+      { rejection: () => undefined },
+      (event) => events.push(event),
+      undefined,
+      registered,
+    )
+    service.setEnvironmentId('environment-1')
+    const created = ProofResponseSchemas['session.create'].parse(
+      service.dispatch({
+        type: 'command',
+        requestId: 'create-1',
+        name: 'session.create',
+        payload: {
+          environmentId: 'environment-1',
+          providerId: 'opencode',
+          workspaceId: '/workspace/project',
+        },
+      }),
+    )
+    const sent = ProofResponseSchemas['turn.send'].parse(
+      service.dispatch({
+        type: 'command',
+        requestId: 'send-1',
+        name: 'turn.send',
+        payload: {
+          sessionId: created.payload.session.sessionId,
+          threadId: created.payload.thread.threadId,
+          text: 'Run',
+        },
+      }),
+    )
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          name: 'turn.failed',
+          payload: expect.objectContaining({
+            turnId: sent.payload.turn.turnId,
+            reason: 'authentication_required',
+            action: 'sign_in',
+            detail: hint,
+          }),
+        }),
+      ),
+    )
+  })
 })
 
 describe('session summaries and paginated history', () => {
@@ -1346,7 +1402,8 @@ describe('sends deduplicated by command id', () => {
           'SELECT provider_id, provider_session_id, updated_at FROM sessions WHERE session_id = ?',
         )
         .get(sessionId) as
-        { provider_id: string; provider_session_id: string | null; updated_at: number } | undefined
+        | { provider_id: string; provider_session_id: string | null; updated_at: number }
+        | undefined
 
     const created = create('create-1')
     await vi.waitFor(() => expect(runtime.ensureSession).toHaveBeenCalledTimes(1))

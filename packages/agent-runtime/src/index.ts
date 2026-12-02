@@ -16,7 +16,12 @@ export type {
   InteractionResolution,
   InteractionSettlement,
 } from './core/InteractionBroker.js'
-export { AuthRequiredError, CapabilityMissingError, SessionUnknownError } from './core/errors.js'
+export {
+  AuthRequiredError,
+  CapabilityMissingError,
+  ProviderHeldError,
+  SessionUnknownError,
+} from './core/errors.js'
 export {
   PROVIDER_CATALOG_REFRESH_INTERVAL_MS,
   PROVIDER_CATALOG_TIMEOUT_MS,
@@ -109,7 +114,15 @@ export type {
   TerminationRequest,
   ThreadId,
 } from './session/index.js'
-export { acpCommandBin, cursor, opencode, providers, requireAcpConfig } from './providers/index.js'
+export {
+  acpCommandBin,
+  antigravity,
+  cursor,
+  opencode,
+  providerSubtasksDetached,
+  providers,
+  requireAcpConfig,
+} from './providers/index.js'
 // For running a provider's CLI outside any session, as the environment's
 // session titles do: the same binary a session would spawn, and the same way
 // of taking down everything it started.
@@ -135,7 +148,12 @@ export {
 } from './session/codex/CodexService.js'
 export type { CodexAccountState, CodexProviderState } from './session/codex/codex-account.js'
 export type {
+  AcpHealthCheck,
+  AcpLaunch,
+  AcpLaunchContext,
+  AcpPermissionQuestion,
   AcpProviderConfig,
+  AcpSessionAdapter,
   ClaudeProviderConfig,
   ModelCatalogSource,
   ModelImageInputLookup,
@@ -154,9 +172,44 @@ export type {
   OpencodeModelLookupOptions,
 } from './providers/opencode-models.js'
 export type { HostDeps, HostLogEntry, SessionHistoryMessage } from './host.js'
+// Antigravity's isolated profile and how its CLI is run against it, for the
+// host's sign-in flow and anything else that must use the same profile.
+export {
+  ANTIGRAVITY_APP_DATA_DIR,
+  ANTIGRAVITY_DEFAULT_MODEL,
+  antigravityAcpArgs,
+  antigravityEnvironment,
+  antigravityLoginCommand,
+  antigravityLoginInstruction,
+  antigravityProfilePaths,
+  antigravitySessionAdapter,
+  isAntigravitySignInRequired,
+  prepareAntigravityProfile,
+  sameToolText,
+  type AntigravityProfilePaths,
+  ANTIGRAVITY_SIGN_IN_HINT,
+  antigravityIsolationVars,
+  antigravityTokenPath,
+  AntigravityAuthController,
+  AntigravityAuthError,
+  readAntigravitySignInStatus,
+  type AntigravityAuthErrorCode,
+  type AntigravityLogin,
+  type AntigravityLoginPhase,
+  type AntigravityLoginResult,
+  type AntigravityLoginSnapshot,
+  type AntigravitySignInStatus,
+  type AntigravitySignOutResult,
+} from './providers/antigravity/index.js'
+export { findOnPath, resolveAcpLaunch, resolveStateDir } from './providers/acp-launch.js'
 export { projectAgentEvent, ToolCallTracker } from './protocol/projectAgentEvent.js'
 export type { ProtocolEventContext } from './protocol/projectAgentEvent.js'
-export { callAgentTool, claudeToolName, serveAgentToolsHttp } from './tools/agent-tools.js'
+export {
+  callAgentTool,
+  claudeToolName,
+  isSpawnAgentCall,
+  serveAgentToolsHttp,
+} from './tools/agent-tools.js'
 export type {
   AgentTool,
   AgentToolContext,

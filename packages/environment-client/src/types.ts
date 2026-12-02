@@ -25,6 +25,7 @@ import type {
   PairingLink,
   PairingRedeemResponse,
   ProviderBootstrap,
+  ProviderAuthState,
   ProviderLimits,
   ProviderCatalogEntry,
   PullRequestDetail,
@@ -351,6 +352,12 @@ export interface EnvironmentState {
    */
   pullRequestDetails?: Record<string, PullRequestDetail>
   /**
+   * Each provider's sign-in state, by provider ID, as `getProviderAuth`, the
+   * sign-in commands and `provider_auth_changed` last stated it. Absent until
+   * one is read.
+   */
+  providerAuth?: Record<string, ProviderAuthState>
+  /**
    * Threads with a catch-up under way: asked for, or the server said the
    * subscription is lagging. The transport's own state, for the UI alone. Read
    * it through `selectOpenChatCatchingUp`.
@@ -600,6 +607,17 @@ export interface ProbeProviderInput {
   workspaceId: string
 }
 
+export interface SubmitProviderSignInCodeInput {
+  providerId: string
+  flowId: string
+  authorizationCode: string
+}
+
+export interface CancelProviderSignInInput {
+  providerId: string
+  flowId: string
+}
+
 export interface RefreshProviderLimitsInput {
   providerId: string
   /** Keep a reading younger than this. The environment holds its own floor
@@ -719,6 +737,25 @@ export interface EnvironmentCommands {
    * lands on the provider entry when `provider_limits_changed` arrives.
    */
   refreshProviderLimits(input: RefreshProviderLimitsInput): Promise<ProviderLimits>
+  /**
+   * A provider's sign-in state (`provider.auth.*`), and this connection told
+   * of every later change until it closes. Kept in `state.providerAuth`. The
+   * link is only in the state of the client that started the sign-in.
+   */
+  getProviderAuth(providerId: string): Promise<ProviderAuthState>
+  /**
+   * Start signing a provider in (`signIn` on its entry). The environment
+   * stops the provider's live sessions first. Asking again from the same
+   * client answers with the same sign-in. Needs `admin`.
+   */
+  startProviderSignIn(providerId: string): Promise<ProviderAuthState>
+  /** Send the code (or the page address) the provider's sign-in page showed.
+   * Only the client that started the sign-in may. Needs `admin`. */
+  submitProviderSignInCode(input: SubmitProviderSignInCodeInput): Promise<ProviderAuthState>
+  /** Stop a running sign-in, wherever it was started. Needs `admin`. */
+  cancelProviderSignIn(input: CancelProviderSignInInput): Promise<ProviderAuthState>
+  /** Sign the provider out; its live sessions stop first. Needs `admin`. */
+  signOutProvider(providerId: string): Promise<ProviderAuthState>
   setComposerPreference(input: SetComposerPreferenceInput): Promise<WorkspaceComposerPreference>
   /**
    * The session setters change the live session and remember the choice for

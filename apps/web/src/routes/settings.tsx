@@ -10,6 +10,7 @@ import {
   TabsSubtlePanel,
 } from '@openmanager/app-core/components/fluid/ui/tabs-subtle'
 import { ProviderIcon } from '@openmanager/app-core/components/providers/ProviderIcon'
+import { ProviderSignInCard } from '@openmanager/app-core/components/providers/ProviderSignInCard'
 import {
   describeProviderHealth,
   type ProviderHealthTone,
@@ -355,34 +356,42 @@ function ProvidersPanel({ name }: { name: string }) {
       ) : (
         <ul className="mt-3 flex flex-col gap-1">
           {rows.map((row) => (
-            <li key={row.id} className="flex items-center gap-3 rounded-lg bg-hover/70 px-3 py-2.5">
-              <ProviderIcon providerId={row.id} className="h-4 w-4 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] text-foreground">{row.name}</div>
-                <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-                  <span
-                    aria-hidden
-                    className={cn(
-                      'h-1.5 w-1.5 shrink-0 rounded-full',
-                      PROVIDER_TONE_CLASS[row.health.tone],
-                    )}
-                  />
-                  <span className="truncate">
-                    {row.health.label}
-                    {row.health.detail ? ` · ${row.health.detail}` : ''}
-                  </span>
+            <li key={row.id} className="rounded-lg bg-hover/70 px-3 py-2.5">
+              <div className="flex items-center gap-3">
+                <ProviderIcon providerId={row.id} className="h-4 w-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] text-foreground">{row.name}</div>
+                  <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'h-1.5 w-1.5 shrink-0 rounded-full',
+                        PROVIDER_TONE_CLASS[row.health.tone],
+                      )}
+                    />
+                    <span className="truncate">
+                      {row.health.label}
+                      {row.health.detail ? ` · ${row.health.detail}` : ''}
+                    </span>
+                  </div>
                 </div>
+                {row.health.canRetry ? (
+                  <Button
+                    type="button"
+                    variant="tertiary"
+                    aria-label={`Retry ${row.displayName}`}
+                    onClick={() => void platform.retryProvider(row.id, activeWorkspacePath ?? '')}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
               </div>
-              {row.health.canRetry ? (
-                <Button
-                  type="button"
-                  variant="tertiary"
-                  aria-label={`Retry ${row.displayName}`}
-                  onClick={() => void platform.retryProvider(row.id, activeWorkspacePath ?? '')}
-                >
-                  Retry
-                </Button>
-              ) : null}
+              {/* Only for a provider the environment can sign in from here. */}
+              <ProviderSignInCard
+                providerId={row.id}
+                displayName={row.displayName}
+                className="mt-2"
+              />
             </li>
           ))}
         </ul>

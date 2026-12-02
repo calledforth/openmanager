@@ -6,6 +6,7 @@ import type { BackendEvent } from '../backends/Backend.js'
 import { AgentRuntime } from '../core/AgentRuntime.js'
 import { InteractionBroker } from '../core/InteractionBroker.js'
 import { PermissionBroker } from '../core/PermissionBroker.js'
+import { antigravity } from '../providers/antigravity/index.js'
 import { claude } from '../providers/claude.js'
 import { codex } from '../providers/codex.js'
 import { cursor } from '../providers/cursor.js'
@@ -193,7 +194,7 @@ describe('the host deciding the instructions', () => {
     const sessionInstructions = vi.fn(() => note)
     const runtime = new AgentRuntime(
       { emitEvent: (_event: AgentEvent) => undefined, log: vi.fn(), sessionInstructions },
-      { cursor, opencode, claude, codex },
+      { cursor, opencode, claude, codex, antigravity },
       { claudeSdk: sdk },
     )
     vi.stubEnv('CLAUDE_CODE_BIN', process.execPath)

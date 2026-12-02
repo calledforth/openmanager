@@ -74,6 +74,20 @@ function ClaudeIcon({ className }: { className?: string }) {
   )
 }
 
+const ANTIGRAVITY_ARCH = 'M12 2.5L21.5 21.5H17.3L12 10.9L6.7 21.5H2.5Z'
+
+/** An original mark, not Google's artwork: an open arch with a dot held
+ * beneath it, floating. Drawn in the theme's ink like Cursor's. */
+function AntigravityIcon({ dark, className }: { dark: boolean; className?: string }) {
+  const ink = dark ? '#edecec' : '#26251e'
+  return (
+    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden>
+      <path fill={ink} d={ANTIGRAVITY_ARCH} />
+      <circle fill={ink} cx="12" cy="17.6" r="2.1" />
+    </svg>
+  )
+}
+
 export function ProviderIcon({
   providerId,
   className,
@@ -94,6 +108,8 @@ export function ProviderIcon({
       return <ClaudeIcon className={sizeClass} />
     case 'codex':
       return <OpenAiLogoIcon aria-hidden className={cn(sizeClass, 'text-foreground')} />
+    case 'antigravity':
+      return <AntigravityIcon dark={dark} className={sizeClass} />
     default: {
       const label = String(providerId).slice(0, 1)
       return (

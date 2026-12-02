@@ -72,4 +72,13 @@ export type HostDeps = {
    * actions, such as linking a pull request to the session). Absent, agents
    * get none. The probe runtimes never get them: a probe is no session. */
   agentTools?: AgentToolsHost
+  /** A directory the runtime may keep provider-private state in, such as
+   * the isolated profile Antigravity's CLI signs in to. Absent, the
+   * environment server's default data directory (`OPENMANAGER_DATA_DIR`,
+   * else `~/.openmanager`). */
+  stateDir?: string
+  /** The host's own version, which an agent is told on `initialize`
+   * (`clientInfo.version`) where the provider introduces the client by name.
+   * Absent: the runtime package's. */
+  clientVersion?: string
 }

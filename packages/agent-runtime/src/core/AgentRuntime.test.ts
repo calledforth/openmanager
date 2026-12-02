@@ -1,5 +1,6 @@
 import type { AgentEvent, PromptInput, SessionConfigOption } from '@agentpack/contract'
 import { describe, expect, it, vi } from 'vitest'
+import { antigravity } from '../providers/antigravity/index.js'
 import { claude } from '../providers/claude.js'
 import { codex } from '../providers/codex.js'
 import { cursor } from '../providers/cursor.js'
@@ -17,8 +18,9 @@ import {
 } from '../session/codex/testing/index.js'
 import { FakeConnectionFactory, type FakeWire } from '../session/test-connection.js'
 import { AgentRuntime, type AgentRuntimeOptions, type ProviderCatalog } from './AgentRuntime.js'
+import { ProviderHeldError } from './errors.js'
 
-const configs = { cursor, opencode, claude, codex }
+const configs = { cursor, opencode, claude, codex, antigravity }
 const ROUTE = {
   providerId: 'cursor' as const,
   workspaceId: 'C:/workspace',
@@ -577,6 +579,7 @@ describe('AgentRuntime desired config', () => {
         opencode,
         claude,
         codex,
+        antigravity,
       },
       { connections: new FakeConnectionFactory(wire) },
     )
@@ -1119,6 +1122,66 @@ describe('AgentRuntime lazy respawn and resume', () => {
     ])
   })
 
+  it('stops every live process of a provider, and each thread respawns on its next use', async () => {
+    const { wire, opened } = resumableWire()
+    const { runtime, connections } = reapable(wire)
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-1' })
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-2' })
+    expect(connections.connections).toHaveLength(2)
+
+    await expect(runtime.stopProviderRuntimes(ROUTE.providerId)).resolves.toBe(2)
+    expect(connections.connections.map((connection) => connection.terminated)).toEqual([
+      { reason: 'credential_changed' },
+      { reason: 'credential_changed' },
+    ])
+    await expect(runtime.stopProviderRuntimes(ROUTE.providerId)).resolves.toBe(0)
+
+    await runtime.setModel({
+      ...ROUTE,
+      threadId: 'thread-1',
+      sessionId: 'session-1',
+      modelId: 'claude-opus-5',
+    })
+    expect(connections.connections).toHaveLength(3)
+    expect(opened.at(-1)).toEqual({ how: 'load', sessionId: 'session-1' })
+  })
+
+  it('refuses to start a session on a held provider, and starts one once released', async () => {
+    const { wire, opened } = resumableWire()
+    const { runtime, connections } = reapable(wire)
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-1' })
+    const release = runtime.holdProvider(ROUTE.providerId, 'Sign-in is changing; try again.')
+    expect(runtime.isProviderHeld(ROUTE.providerId)).toBe(true)
+    // A live process is not the hold's business; stopping it is.
+    await expect(runtime.ensureSession({ ...ROUTE, threadId: 'thread-1' })).resolves.toBeDefined()
+    await runtime.stopProviderRuntimes(ROUTE.providerId)
+
+    // A respawn (a model change on the stopped thread) and a fresh chat are refused.
+    await expect(
+      runtime.setModel({
+        ...ROUTE,
+        threadId: 'thread-1',
+        sessionId: 'session-1',
+        modelId: 'claude-opus-5',
+      }),
+    ).rejects.toMatchObject({ name: 'ProviderHeldError', message: 'Sign-in is changing; try again.' })
+    await expect(runtime.ensureSession({ ...ROUTE, threadId: 'thread-2' })).rejects.toBeInstanceOf(
+      ProviderHeldError,
+    )
+    expect(connections.connections).toHaveLength(1)
+
+    // Holds nest; the last release opens the provider again.
+    const second = runtime.holdProvider(ROUTE.providerId, 'again')
+    release()
+    release()
+    expect(runtime.isProviderHeld(ROUTE.providerId)).toBe(true)
+    second()
+    expect(runtime.isProviderHeld(ROUTE.providerId)).toBe(false)
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-2' })
+    expect(connections.connections).toHaveLength(2)
+    expect(opened.at(-1)?.how).toBe('new')
+  })
+
   it('falls back to session/new when the reaped session was never prompted', async () => {
     // `session/load` answers "Session not found" for a session that was
     // created but never prompted, so resume cannot assume load works.
@@ -1224,7 +1287,7 @@ describe('AgentRuntime provider dispatch', () => {
     })
     const runtime = new AgentRuntime(
       { emitEvent: () => undefined, log: vi.fn() },
-      { cursor: config, opencode, claude, codex },
+      { cursor: config, opencode, claude, codex, antigravity },
       { connections },
     )
     return { runtime, connections }

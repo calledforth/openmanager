@@ -132,8 +132,11 @@ describe('a provider nobody has opened', () => {
     expect(spawnedIn(connections)).toEqual([`cursor@${root}`, `opencode@${root}`])
     // Only Cursor's, for its modes: it keeps no record of an unprompted one.
     expect(newSession).toHaveBeenCalledTimes(1)
-    // The listing already said whether each model reads images.
-    expect(execFile).toHaveBeenCalledTimes(1)
+    // The listing already said whether each model reads images. (Antigravity's
+    // health check runs its CLI too, for its version alone.)
+    expect(
+      execFile.mock.calls.filter((call) => (call as unknown[])[1]?.toString().startsWith('models')),
+    ).toHaveLength(1)
     expect(host.server.composerStore.getProfile('cursor')?.promptCapabilities).toEqual({
       image: true,
       audio: false,

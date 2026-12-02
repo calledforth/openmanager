@@ -1,7 +1,7 @@
 # OpenManager
 
 OpenManager is one app for running and managing AI coding agent sessions:
-**OpenCode**, **Cursor** and **Claude Code** (Codex is planned).
+**OpenCode**, **Cursor**, **Claude Code**, **Codex** and **Google Antigravity**.
 
 Instead of juggling a separate terminal or editor for each agent, you get a single
 chat-style UI to start sessions in your projects, watch them work, answer their
@@ -14,12 +14,18 @@ questions and permission prompts, and pick up where you left off, from any devic
  ┌──────────────────┐   WebSocket   ┌─────────────────────────┐
  │  OpenManager UI  │ ────────────▶ │  Environment server     │──▶ OpenCode
  └──────────────────┘               │  (Node, SQLite)         │──▶ Cursor
-                                    └─────────────────────────┘──▶ Claude Code
+                                    │                         │──▶ Claude Code
+                                    │                         │──▶ Codex
+                                    └─────────────────────────┘──▶ Google Antigravity
 ```
 
 - The **environment server** runs on the machine where your code lives. It owns
   your projects, starts the agent CLIs, and stores sessions and history in a
-  local SQLite database. Your code and provider logins never leave that machine.
+  local SQLite database. Your code stays on that machine, and so do the
+  providers' stored sign-ins: OpenManager never reads them. Signing a provider
+  in from the app (Antigravity) relays Google's sign-in link to your device and
+  the one-time code you paste back to the CLI on that machine; the code passes
+  through the app, the sign-in it creates does not.
 - The **web app** is the client. It connects to one or more environments.
 - Other devices (a phone, another laptop) join by **pairing**: create a link or
   QR code in Settings → Devices and open it on the new device.
@@ -39,7 +45,9 @@ questions and permission prompts, and pick up where you left off, from any devic
 ## Getting started
 
 You need **Node 24**, **pnpm** (`corepack enable`), and at least one provider
-CLI installed and logged in (`opencode`, `cursor-agent` or `claude`).
+CLI installed and logged in (`opencode`, `cursor-agent`, `claude`, `codex` or
+Antigravity's `agy`; see [docs/antigravity.md](docs/antigravity.md) for
+Antigravity, which signs in separately for OpenManager).
 
 ```bash
 pnpm install

@@ -193,7 +193,7 @@ export const cursor: AcpProviderConfig = {
   // Cursor sends `cursor/ask_question` and `cursor/create_plan` with a
   // toolCallId but no sessionId. One process owns one session, so the
   // correlation target is unambiguous and no quirk is needed.
-  quirks: {},
+  quirks: { hostToolMark: 'providerIdentifier', autoAllowAlways: true },
   capabilities: {
     canSetModel: true,
     canSetMode: true,

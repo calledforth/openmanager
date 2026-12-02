@@ -58,7 +58,7 @@ import type { SessionRuntimeEntry } from '../session/SessionRuntimeRegistry.js'
 import { isRuntimeAlive } from '../session/lifecycle.js'
 import { InteractionBroker, type InteractionSettlement } from './InteractionBroker.js'
 import { PermissionBroker } from './PermissionBroker.js'
-import { CapabilityMissingError } from './errors.js'
+import { CapabilityMissingError, ProviderHeldError } from './errors.js'
 import {
   ProviderHealthMonitor,
   type ProviderHealthMonitorDeps,
@@ -254,6 +254,9 @@ export type AgentRuntimeOptions = {
  * There is no longer one backend per provider: a thread gets its own child
  * process, so two threads on the same provider cannot see each other's model,
  * config or extension traffic. */
+/** A prompt accepted and not yet handed to its process; a cancel marks it. */
+type UndispatchedPrompt = { cancelled: boolean }
+
 export class AgentRuntime {
   /** Continuously-refreshed provider health. Public so the desktop host can
    * read snapshots, subscribe, hydrate the boot cache and force a refresh. */
@@ -392,23 +395,26 @@ export class AgentRuntime {
     this.probes = {
       create: (providerId, cwd, probeOptions) => {
         const probe = probes.create(providerId, cwd, probeOptions)
+        const learn = (result: ProbeResult): ProbeResult => {
+          if (result.models) this.modelsByProvider.set(providerId, result.models)
+          if (result.modes) this.modesByProvider.set(providerId, result.modes)
+          this.announceCatalog(providerId, {
+            ...(result.agentInfo ? { agentInfo: result.agentInfo } : {}),
+            ...(result.promptCapabilities
+              ? { promptCapabilities: result.promptCapabilities }
+              : {}),
+            ...(result.models ? { models: result.models } : {}),
+            ...(result.modes ? { modes: result.modes } : {}),
+            ...(result.policy ? { policy: result.policy } : {}),
+          })
+          return result
+        }
         return {
           providerId: probe.providerId,
-          probe: async () => {
-            const result = await probe.probe()
-            if (result.models) this.modelsByProvider.set(providerId, result.models)
-            if (result.modes) this.modesByProvider.set(providerId, result.modes)
-            this.announceCatalog(providerId, {
-              ...(result.agentInfo ? { agentInfo: result.agentInfo } : {}),
-              ...(result.promptCapabilities
-                ? { promptCapabilities: result.promptCapabilities }
-                : {}),
-              ...(result.models ? { models: result.models } : {}),
-              ...(result.modes ? { modes: result.modes } : {}),
-              ...(result.policy ? { policy: result.policy } : {}),
-            })
-            return result
-          },
+          probe: async () => learn(await probe.probe()),
+          // The health monitor's check: the cheaper one where the provider
+          // has one, learned from the same way.
+          check: async () => learn(await (probe.check ? probe.check() : probe.probe())),
           listSessions: (dir) => probe.listSessions(dir),
           listModels: async (dir) => {
             const { modes, ...models } = await probe.listModels(dir)
@@ -614,7 +620,7 @@ export class AgentRuntime {
         this.health.observeInitialized(providerId, event.data.agentInfo?.version)
         return
       case 'authenticated':
-        this.health.observeAuthenticated(providerId, event.data.methodId)
+        this.health.observeAuthenticated(providerId, event.data.methodId, event.data.accountLabel)
         return
       case 'auth_required':
         this.health.observeAuthRequired(providerId, event.data.message, event.data.loginHint)
@@ -850,11 +856,17 @@ export class AgentRuntime {
    * read takes up to a minute and must not sit on a runtime a turn is using.
    * `unsupported` for a provider whose probe has no route to its limits. */
   async readUsageLimits(args: RuntimeRoute): Promise<UsageLimitsResult> {
+    // A usage read starts the provider's CLI on the stored sign-in too.
+    this.assertNotHeld(args.providerId)
     const probe = this.probeRuntime(args, false)
+    const reads = this.usageReads.get(args.providerId) ?? new Set<ProbeRuntime>()
+    reads.add(probe)
+    this.usageReads.set(args.providerId, reads)
     try {
       if (!probe.readUsageLimits) return { outcome: 'unsupported' }
       return await probe.readUsageLimits()
     } finally {
+      reads.delete(probe)
       await probe.dispose()
     }
   }
@@ -1080,6 +1092,16 @@ export class AgentRuntime {
     this.rememberCwd(args)
     const rebound = await this.rebind(args)
     if (rebound) return rebound
+    // Only a spawn is refused on a held provider: a live process in the same
+    // folder is reused, and a rebind (above) starts nothing. A live process in
+    // another folder would be replaced by a new one, which is a spawn.
+    const live = this.registry.get(args.threadId)
+    const reused =
+      live !== undefined &&
+      live.providerId === args.providerId &&
+      live.cwd === args.cwd &&
+      isRuntimeAlive(live.runtime.phase)
+    if (!reused) this.assertNotHeld(args.providerId)
     const instructions = this.instructionsFor(args)
     try {
       const started = await this.registry.ensureStarted({
@@ -1205,10 +1227,26 @@ export class AgentRuntime {
     const operation = args.operation
     if (operation && !this.configs[args.providerId].capabilities.operations?.includes(operation.kind))
       this.missing(args, 'operations', `run ${operation.kind}`)
-    const session = await this.openSession(args, false)
+    // Counted before anything is awaited: a Stop pressed while the session is
+    // still opening (a cold start or resume can take a minute) finds it, and
+    // it is never sent (`cancel`).
+    const pending: UndispatchedPrompt = { cancelled: false }
     const key = args.threadId
+    const waiting = this.undispatched.get(key) ?? new Set<UndispatchedPrompt>()
+    waiting.add(pending)
+    this.undispatched.set(key, waiting)
+    let session: SessionResult
+    try {
+      session = await this.openSession(args, false)
+    } catch (error) {
+      this.dispatchedPrompt(key, pending)
+      throw error
+    }
     const previous = this.promptQueues.get(key) ?? Promise.resolve()
-    const run = previous.catch(() => undefined).then(() => this.runPrompt(args))
+    const run = previous
+      .catch(() => undefined)
+      .then(() => this.runPrompt(args, pending))
+      .finally(() => this.dispatchedPrompt(key, pending))
     const queued = run.finally(() => {
       if (this.promptQueues.get(key) === queued) this.promptQueues.delete(key)
     })
@@ -1222,14 +1260,30 @@ export class AgentRuntime {
     return session
   }
 
-  private async runPrompt(args: RuntimeSessionArgs & PromptArgs): Promise<void> {
-    const entry = this.entry(args)
+  private async runPrompt(
+    args: RuntimeSessionArgs & PromptArgs,
+    pending: UndispatchedPrompt,
+  ): Promise<void> {
     const userMessageId = args.userMessageId ?? `agent_usr_${crypto.randomUUID()}`
+    if (pending.cancelled) return this.endUndispatched(args, userMessageId)
+    // The process this prompt was queued behind may be gone by now (a
+    // cancelled turn whose process was replaced, a crash): reopen the
+    // session the way any other use of a dead thread does.
+    const existing = this.registry.get(args.threadId)
+    const entry =
+      existing && isRuntimeAlive(existing.runtime.phase)
+        ? this.entry(args)
+        : await this.liveEntry(args)
+    if (pending.cancelled)
+      return this.endUndispatched(args, userMessageId, entry.runtime.sessionId)
     // Re-resolved here rather than reused from `openSession`: this runs when
     // the turn ahead of it has finished, which may be minutes later, and the
     // answer that matters is the one that is current at dispatch.
     const desired = this.desiredFor(args)
     this.registry.beginTurn(args.threadId, { userMessageId, startedAt: Date.now() })
+    // Handed to the process from here: a cancel now goes to it, which stops
+    // the prompt itself where the provider can (`config.cancel`).
+    this.dispatchedPrompt(args.threadId, pending)
     try {
       await entry.runtime.prompt({
         prompt: args.prompt,
@@ -1240,6 +1294,39 @@ export class AgentRuntime {
     } finally {
       this.registry.endTurn(args.threadId)
     }
+  }
+
+  /** Prompts accepted for each thread and not yet handed to its process, in
+   * the order they were accepted. */
+  private readonly undispatched = new Map<string, Set<UndispatchedPrompt>>()
+
+  private dispatchedPrompt(threadId: string, pending: UndispatchedPrompt): void {
+    const waiting = this.undispatched.get(threadId)
+    if (!waiting) return
+    waiting.delete(pending)
+    if (waiting.size === 0) this.undispatched.delete(threadId)
+  }
+
+  /** A prompt cancelled before it reached the agent: its turn opens and ends
+   * here, as cancelled, so whoever waits on it sees it end; nothing is sent. */
+  private endUndispatched(
+    args: RuntimeSessionArgs & PromptArgs,
+    userMessageId: string,
+    sessionId: string | undefined = args.sessionId,
+  ): void {
+    const route = { threadId: args.threadId, workspaceId: args.workspaceId, sessionId }
+    this.forward(args.providerId, {
+      ...route,
+      category: 'lifecycle',
+      event: 'prompt_started',
+      data: { prompt: args.prompt.text, userMessageId, attachments: args.prompt.attachments },
+    } as BackendEvent)
+    this.forward(args.providerId, {
+      ...route,
+      category: 'lifecycle',
+      event: 'prompt_completed',
+      data: { stopReason: 'cancelled' },
+    } as BackendEvent)
   }
 
   sendPrompt(args: RuntimeSessionArgs & PromptArgs): Promise<SessionResult> {
@@ -1266,6 +1353,18 @@ export class AgentRuntime {
   async cancel(args: RuntimeRoute & { sessionId: string }): Promise<void> {
     this.require(args, 'canCancelPrompt', 'cancel prompt')
     const entry = this.registry.get(args.threadId)
+    // No turn on the process: the turn being stopped is the first prompt not
+    // yet handed to it (its session still opening, a cold start or resume,
+    // or its process being reopened). It is stopped here, for every
+    // provider, and ends as cancelled without being sent. Prompts queued
+    // behind it are not this turn and still run, as they do behind a turn
+    // the agent cancels.
+    const first = this.undispatched.get(args.threadId)?.values().next().value
+    if (first && (!entry || entry.activeTurn === null)) {
+      first.cancelled = true
+      // An idle agent has nothing more to cancel.
+      if (!entry || entry.runtime.busy !== true) return
+    }
     if (!entry || !isRuntimeAlive(entry.runtime.phase)) {
       this.host.log({
         scope: 'agent-runtime',
@@ -1343,6 +1442,66 @@ export class AgentRuntime {
     if (!entry.runtime.stopSubtask)
       throw new Error(`Provider ${args.providerId} cannot stop one subagent`)
     await entry.runtime.stopSubtask(args.taskId)
+  }
+
+  /** Stop every live session process of a provider, for a change that
+   * pulls the ground from under them (a sign-in or sign-out replacing the
+   * credential they started with). A turn in flight is stopped with it.
+   * Threads stay: each respawns and resumes on its next use. Starts still
+   * opening are waited for and stopped too. Resolves with how many were
+   * stopped. Pair with `holdProvider`, or a client can start a session again
+   * before the change is done. */
+  async stopProviderRuntimes(providerId: ProviderId): Promise<number> {
+    // Only this provider's starts: another provider's slow start is none of
+    // a sign-in's business, and waiting on it would hold the sign-in up.
+    const openings = [...this.opening].flatMap(([threadId, opening]) =>
+      this.threadProviders.get(threadId) === providerId ? [opening] : [],
+    )
+    await Promise.all(openings.map((opening) => opening.catch(() => undefined)))
+    // A usage read already running (Antigravity's `/usage` print) runs the
+    // CLI on the stored sign-in too: end it, and wait until its process is
+    // gone, so a sign-out never runs beside it.
+    await Promise.all(
+      [...(this.usageReads.get(providerId) ?? [])].map((probe) =>
+        probe.dispose().catch(() => undefined),
+      ),
+    )
+    const entries = this.registry.forProvider(providerId)
+    await Promise.all(
+      entries.map((entry) =>
+        this.registry.remove(entry.threadId, { reason: 'credential_changed' }),
+      ),
+    )
+    return entries.length
+  }
+
+  /** Refuse every new session (and usage read) on a provider until the
+   * returned release is called: `ProviderHeldError` with `message`, which a
+   * retry after the change gets past. Holds nest; the provider opens again
+   * once every hold is released. Release is idempotent. Live processes are
+   * not touched; stop them with `stopProviderRuntimes` once held. */
+  holdProvider(providerId: ProviderId, message: string): () => void {
+    const holds = this.holds.get(providerId) ?? []
+    const hold = { message }
+    this.holds.set(providerId, [...holds, hold])
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const rest = (this.holds.get(providerId) ?? []).filter((item) => item !== hold)
+      if (rest.length > 0) this.holds.set(providerId, rest)
+      else this.holds.delete(providerId)
+    }
+  }
+
+  /** Whether `holdProvider` holds the provider now. */
+  isProviderHeld(providerId: ProviderId): boolean {
+    return this.holds.has(providerId)
+  }
+
+  private assertNotHeld(providerId: ProviderId): void {
+    const hold = this.holds.get(providerId)?.at(-1)
+    if (hold) throw new ProviderHeldError(providerId, hold.message)
   }
 
   /** The thread is gone for good — the user deleted the session.
@@ -1432,6 +1591,10 @@ export class AgentRuntime {
 
   /** Opens in flight per thread, from before they reach the registry. */
   private readonly opening = new Map<string, Promise<unknown>>()
+  /** Usage reads in progress, by provider: `stopProviderRuntimes` ends them. */
+  private readonly usageReads = new Map<ProviderId, Set<ProbeRuntime>>()
+  /** `holdProvider`'s holds, by provider, newest last. */
+  private readonly holds = new Map<ProviderId, Array<{ message: string }>>()
 
   // Permissions and raw extension requests live entirely in the app-wide
   // brokers, keyed by requestId; only questions and plans need the runtime that

@@ -1256,6 +1256,86 @@ describe('websocket environment client', () => {
     expect(client.getState()).toBe(before)
   })
 
+  it('runs a provider sign-in and keeps its state from answers and events', async () => {
+    const authCommands = [
+      'provider.auth.get',
+      'provider.auth.start',
+      'provider.auth.submit',
+      'provider.auth.cancel',
+      'provider.auth.sign_out',
+    ]
+    const { client, socket } = await connected([...FULL_CAPABILITIES, ...authCommands])
+    expect(client.supports('startProviderSignIn')).toBe(true)
+    const idle = {
+      providerId: 'antigravity',
+      flowId: null,
+      phase: 'idle',
+      authorizationUrl: null,
+      redirectKind: null,
+      message: null,
+      detail: null,
+      deadline: null,
+      ownedByYou: false,
+      signedIn: false,
+    }
+    const waiting = {
+      ...idle,
+      flowId: 'flow-1',
+      phase: 'waiting_for_code',
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/auth?state=s&response_type=code',
+      redirectKind: 'code',
+      message: 'Open the Google sign-in link.',
+      ownedByYou: true,
+    }
+
+    const started = client.commands.startProviderSignIn('antigravity')
+    socket.respond('provider.auth.start', { state: waiting })
+    await expect(started).resolves.toEqual(waiting)
+    expect(socket.sent.at(-1)).toMatchObject({
+      name: 'provider.auth.start',
+      payload: { providerId: 'antigravity' },
+    })
+    expect(client.getState().providerAuth?.antigravity).toEqual(waiting)
+
+    const submitted = client.commands.submitProviderSignInCode({
+      providerId: 'antigravity',
+      flowId: 'flow-1',
+      authorizationCode: '4/0Ab',
+    })
+    socket.respond('provider.auth.submit', {
+      state: { ...waiting, phase: 'verifying', authorizationUrl: null },
+    })
+    await submitted
+    expect(socket.sent.at(-1)).toMatchObject({
+      name: 'provider.auth.submit',
+      payload: { providerId: 'antigravity', flowId: 'flow-1', authorizationCode: '4/0Ab' },
+    })
+
+    const signedIn = { ...waiting, phase: 'signed_in', authorizationUrl: null, signedIn: true }
+    socket.receive({ type: 'event', name: 'provider_auth_changed', payload: { state: signedIn } })
+    expect(client.getState().providerAuth?.antigravity).toEqual(signedIn)
+    // A state that carries anything unknown is refused, not half-applied.
+    socket.receive({
+      type: 'event',
+      name: 'provider_auth_changed',
+      payload: { state: { ...signedIn, phase: 'idle', token: 'x' } },
+    })
+    expect(client.getState().providerAuth?.antigravity).toEqual(signedIn)
+
+    const out = client.commands.signOutProvider('antigravity')
+    socket.respond('provider.auth.sign_out', { state: idle })
+    await expect(out).resolves.toEqual(idle)
+    expect(client.getState().providerAuth?.antigravity).toEqual(idle)
+  })
+
+  it('does not offer provider sign-in to an environment that cannot run it', async () => {
+    const { client } = await connected(FULL_CAPABILITIES)
+    expect(client.supports('startProviderSignIn')).toBe(false)
+    await expect(client.commands.startProviderSignIn('antigravity')).rejects.toMatchObject({
+      code: 'capability_missing',
+    })
+  })
+
   it('manages the device list and hears it change', async () => {
     const clientCommands = [
       'client.list',

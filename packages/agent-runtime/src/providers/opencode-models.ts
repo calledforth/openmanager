@@ -25,6 +25,8 @@ export type ExecFile = (
     timeout?: number
     cwd?: string
     signal?: AbortSignal
+    /** Windows: pass the arguments as written (a `cmd.exe /s /c` line). */
+    windowsVerbatimArguments?: boolean
   },
 ) => Promise<{ stdout: string }>
 
@@ -46,14 +48,18 @@ const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 
 const KILL_GRACE_MS = 2_000
 
-/** Runs a provider's CLI, and settles only once everything it started is gone.
+/** Runs a provider's CLI. A stopped run settles once the CLI has exited, and
+ * on Windows once its whole process tree is gone.
  *
  * Neither the signal nor the timeout is handed to Node. Node kills the
  * process it spawned and nothing else, and on Windows `opencode` is a
  * launcher: the process doing the work is its child, which would carry on
- * after the launcher died. So both go through `killTree`, and a stopped run
- * rejects only after that has finished *and* the launcher has closed,
- * whichever is later. */
+ * after the launcher died. So both go through `killTree` (`taskkill /T` on
+ * Windows; on POSIX only the spawned process is signalled, so a child it
+ * started may outlive it), and a stopped run rejects only after that has
+ * finished *and* the launcher has closed, whichever is later. A CLI whose
+ * children must die with it uses a runner that kills the process group
+ * (`runPrint` in `session/antigravity/antigravity-usage-read.ts`). */
 export const execCli: ExecFile = (command, args, { signal, timeout, ...options }) =>
   new Promise((resolve, reject) => {
     let stopped: { reason: unknown; tree: Promise<void> } | undefined

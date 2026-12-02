@@ -42,6 +42,31 @@ export const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : 'ACP operation failed'
 export const isAuthRequired = (error: unknown): boolean => errorCode(error) === -32002
 
+/** A provider's own reading of "not signed in". `phase` says whether the
+ * error came from opening the session (handshake, sign-in, session/new or
+ * reopen) or from a live session's turn or control request. */
+export type AuthRequiredPredicate = (
+  error: { code?: number; message: string },
+  phase: 'open' | 'turn',
+) => boolean
+
+/** `isAuthRequired`, widened by a provider that says "not signed in" in its
+ * own words (`AcpProviderConfig.auth.isAuthRequired`). ACP's own code always
+ * counts. An unanswered request never does: it is not an answer at all. */
+export function authRequiredBy(
+  predicate: AuthRequiredPredicate | undefined,
+): (error: unknown, phase: 'open' | 'turn') => boolean {
+  return (error, phase) => {
+    if (isAuthRequired(error)) return true
+    if (!predicate || error instanceof RpcTimeoutError) return false
+    try {
+      return predicate({ code: errorCode(error), message: errorMessage(error) }, phase)
+    } catch {
+      return false
+    }
+  }
+}
+
 /** How agents say "I have never heard of that session id". ACP reserves no
  * code for it, so the message is the only signal there is. */
 const SESSION_NOT_FOUND = [/session not found/i, /unknown session/i, /no such session/i]
@@ -67,18 +92,36 @@ export const ACP_ELICITATION_METHOD = acp.methods.client.elicitation.create
 export const PLAN_REVIEW_TIMEOUT_MS = 30 * 60 * 1000
 
 /** Client capabilities sent on `initialize`. Identical for session and probe
- * processes so an agent cannot behave differently between the two. */
-export function initializeRequest() {
+ * processes so an agent cannot behave differently between the two; a
+ * provider's `client` config is the only thing that varies them.
+ *
+ * Writes are never advertised: an agent that may write through the client
+ * stops reporting its edits as diffs (Antigravity swaps them for whole-file
+ * client edits), and the host has nothing to write with anyway. */
+export function initializeRequest(
+  client: { info?: { name: string; title?: string; version: string }; readTextFile?: boolean } = {},
+  /** The host's version, for a client introduced by name (`client.info`). */
+  hostVersion?: string,
+) {
   return {
     protocolVersion: acp.PROTOCOL_VERSION,
     clientCapabilities: {
-      fs: { readTextFile: false, writeTextFile: false },
+      fs: { readTextFile: client.readTextFile === true, writeTextFile: false },
       terminal: false,
       elicitation: { form: {} },
       _meta: { parameterizedModelPicker: true },
     },
-    clientInfo: { name: '@agentpack/runtime', version: '0.1.0' },
+    clientInfo: client.info
+      ? { ...client.info, ...(hostVersion ? { version: hostVersion } : {}) }
+      : { name: '@agentpack/runtime', version: '0.1.0' },
   }
+}
+
+/** Whether the agent's `initialize` advertised `sessionCapabilities.resume`.
+ * Like `list`, `{}` is advertising it. */
+export function sessionResumeAdvertised(response: RecordValue): boolean {
+  const resume = object(object(response.agentCapabilities).sessionCapabilities).resume
+  return resume !== undefined && resume !== null && resume !== false
 }
 
 export type SessionInitialState = {
@@ -161,12 +204,14 @@ export function normalizeModeListing(value: unknown): ModeListing {
 export function modelListingFromConfig(
   options: readonly SessionConfigOption[],
 ): ModelListing | undefined {
-  const control = options.find(
-    (option) =>
-      option.type === 'select' &&
-      (option.category === 'model' ||
-        (option.category === undefined && /\bmodel\b/i.test(option.name))),
-  )
+  const control =
+    options.find((option) => option.type === 'select' && option.category === 'model') ??
+    options.find(
+      (option) =>
+        option.type === 'select' &&
+        option.category === undefined &&
+        (option.id === 'model' || /\bmodel\b/i.test(option.name)),
+    )
   if (!control || control.type !== 'select') return undefined
   return {
     currentModelId: control.currentValue,
@@ -310,9 +355,7 @@ export async function listSessionsPaged(
   let cursor: string | undefined
 
   do {
-    const response = object(
-      await connection.listSessions({ cwd, ...(cursor ? { cursor } : {}) }),
-    )
+    const response = object(await connection.listSessions({ cwd, ...(cursor ? { cursor } : {}) }))
     const page = Array.isArray(response.sessions) ? response.sessions : []
     for (const value of page) {
       const info = object(value)

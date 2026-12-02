@@ -1,5 +1,11 @@
 import type * as acp from '@agentclientprotocol/sdk'
-import type { AuthMethod, ModelListing, ProviderId, ProviderSessionInfo } from '@agentpack/contract'
+import type {
+  AuthMethod,
+  ModelListing,
+  ProviderId,
+  ProviderSessionInfo,
+  UsageLimitsResult,
+} from '@agentpack/contract'
 import type { BackendEvent, BackendRoute } from '../backends/Backend.js'
 import { AuthRequiredError } from '../core/errors.js'
 import type { HostDeps } from '../host.js'
@@ -10,6 +16,7 @@ import {
   type ModelCatalogSource,
   type ProviderConfig,
 } from '../providers/index.js'
+import { resolveAcpLaunch, resolveStateDir } from '../providers/acp-launch.js'
 import type { ExecFile } from '../providers/opencode-models.js'
 import type { AcpConnection, AcpConnectionFactory } from './AcpConnection.js'
 import type {
@@ -25,10 +32,10 @@ import { RpcTimeoutError, withTimeout } from './timeout.js'
 import {
   agentInfo,
   authMethods,
+  authRequiredBy,
   errorMessage,
   initialState,
   initializeRequest,
-  isAuthRequired,
   listSessionsPaged,
   normalizePromptCapabilities,
   object,
@@ -48,7 +55,7 @@ export type AcpProbeSpec = {
 
 export type AcpProbeDeps = {
   config: AcpProviderConfig
-  host: Pick<HostDeps, 'log'>
+  host: Pick<HostDeps, 'log' | 'stateDir' | 'clientVersion'>
   connections: AcpConnectionFactory
   timeouts?: Partial<RuntimeTimeouts>
   /** How a provider asked through its own CLI is run; tests inject a fake. */
@@ -77,13 +84,59 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
   /** CLI reads still running. `dispose()` waits for them to be gone. */
   private readonly cliReads = new Set<Promise<unknown>>()
   private readonly timeouts: RuntimeTimeouts
+  private readonly isAuthError: (error: unknown, phase: 'open' | 'turn') => boolean
+  /** `auth.loginInstruction` as this process's launch put it. */
+  private loginInstruction: string
+  /** The plan's limits, for a provider with a way to report them
+   * (`usageLimits`); absent otherwise, so it reads as unable to. Never
+   * starts the ACP server. */
+  readonly readUsageLimits?: () => Promise<UsageLimitsResult>
 
   constructor(
     private readonly spec: AcpProbeSpec,
     private readonly deps: AcpProbeDeps,
   ) {
     this.providerId = spec.providerId
-    this.timeouts = { ...DEFAULT_RUNTIME_TIMEOUTS, ...deps.timeouts }
+    this.timeouts = { ...DEFAULT_RUNTIME_TIMEOUTS, ...deps.config.timeouts, ...deps.timeouts }
+    this.isAuthError = authRequiredBy(deps.config.auth.isAuthRequired)
+    this.loginInstruction = deps.config.auth.loginInstruction
+    const usageLimits = deps.config.usageLimits
+    if (usageLimits) {
+      this.readUsageLimits = async () => {
+        this.cli.signal.throwIfAborted()
+        const read = usageLimits.read(this.cliDeps(this.spec.cwd))
+        this.cliReads.add(read)
+        const forget = (): void => void this.cliReads.delete(read)
+        read.then(forget, forget)
+        return read
+      }
+    }
+  }
+
+  /** The health check: the provider's cheap one when it has one (`health`),
+   * otherwise the full handshake. Never spawns the ACP server for a provider
+   * whose server is too costly to start every few minutes. */
+  async check(): Promise<ProbeResult> {
+    const health = this.deps.config.health
+    if (!health) return this.probe()
+    if (this.result) return this.result
+    this.cli.signal.throwIfAborted()
+    const read = health.check(this.cliDeps(this.spec.cwd))
+    this.cliReads.add(read)
+    const forget = (): void => void this.cliReads.delete(read)
+    read.then(forget, forget)
+    return read
+  }
+
+  private cliDeps(cwd: string) {
+    return {
+      command: acpCommandBin(this.deps.config.command),
+      log: this.deps.host.log,
+      stateDir: resolveStateDir(this.deps.host.stateDir),
+      cwd,
+      signal: this.cli.signal,
+      ...(this.deps.execFile ? { execFile: this.deps.execFile } : {}),
+    }
   }
 
   async probe(): Promise<ProbeResult> {
@@ -112,14 +165,19 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
         await this.rpc(
           'initialize',
           this.timeouts.initializeMs,
-          this.connection().initialize(initializeRequest()),
+          this.connection().initialize(
+            initializeRequest(this.deps.config.client, this.deps.host.clientVersion),
+          ),
         ),
       )
     } catch (error) {
-      if (isAuthRequired(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       throw error
     }
-    const advertised = sessionListAdvertised(response, this.deps.config.capabilities.canListSessions)
+    const advertised = sessionListAdvertised(
+      response,
+      this.deps.config.capabilities.canListSessions,
+    )
     const methods = authMethods(response)
     const promptCapabilities = normalizePromptCapabilities(response.agentCapabilities)
     this.emit(
@@ -170,7 +228,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
         listSessionsPaged(this.connection(), cwd),
       )
     } catch (error) {
-      if (isAuthRequired(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       throw error
     }
   }
@@ -187,13 +245,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
     if (source.via === 'cli') {
       // No connection needed, and none is opened for it.
       this.cli.signal.throwIfAborted()
-      const read = source.list({
-        command: acpCommandBin(this.deps.config.command),
-        log: this.deps.host.log,
-        cwd,
-        signal: this.cli.signal,
-        ...(this.deps.execFile ? { execFile: this.deps.execFile } : {}),
-      })
+      const read = source.list(this.cliDeps(cwd))
       this.cliReads.add(read)
       const forget = (): void => void this.cliReads.delete(read)
       read.then(forget, forget)
@@ -233,7 +285,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
       listing = await ask()
       if (!listing.availableModels?.length && !source.sessionFallback) return listing
     } catch (error) {
-      if (isAuthRequired(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       if (!source.sessionFallback) throw error
     }
     if (listing.availableModels?.length) {
@@ -244,14 +296,13 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
         const { modes } = await openSession()
         return { ...listing, ...(modes?.availableModes?.length ? { modes } : {}) }
       } catch (error) {
-        if (isAuthRequired(error)) throw this.authRequired(undefined, errorMessage(error))
+        if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
         return listing
       }
     }
     const state = await openSession()
-    const modes = source.modesFromSession && state.modes?.availableModes?.length
-      ? { modes: state.modes }
-      : {}
+    const modes =
+      source.modesFromSession && state.modes?.availableModes?.length ? { modes: state.modes } : {}
     try {
       const retried = await ask()
       if (retried.availableModels?.length) return { ...retried, ...modes }
@@ -276,8 +327,9 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
 
   private async connect(): Promise<void> {
     if (this.transport) return
-    const command = this.deps.config.command
-    const bin = acpCommandBin(command)
+    const launch = await resolveAcpLaunch(this.deps.config, 'probe', this.deps.host)
+    this.loginInstruction = launch.loginInstruction
+    const bin = launch.command
     // A probe answers nothing: it never owns a session, so any agent-initiated
     // traffic is declined rather than routed.
     const client: acp.Client = {
@@ -286,21 +338,28 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
       extMethod: async () => ({}),
       extNotification: async () => undefined,
     }
-    this.transport = await this.deps.connections.connect({
+    if (this.cli.signal.aborted) throw new Error(`${this.providerId} probe was disposed`)
+    const transport = await this.deps.connections.connect({
       providerId: this.providerId,
       command: bin,
-      args: command.args,
+      args: launch.args,
       cwd: this.spec.cwd,
-      env: probeEnvironment(command.env),
+      env: launch.env,
       client,
       spawnTimeoutMs: this.timeouts.spawnMs,
       terminateGraceMs: this.timeouts.terminateGraceMs,
     })
+    // Disposed while it was starting: `dispose()` had no process to end.
+    if (this.cli.signal.aborted) {
+      await transport.terminate({ reason: 'disposed' })
+      throw new Error(`${this.providerId} probe was disposed`)
+    }
+    this.transport = transport
     this.emit(
       routeEvent(this.route(), undefined, 'lifecycle', 'process_spawned', {
         cwd: this.spec.cwd,
         command: bin,
-        args: command.args,
+        args: launch.args,
         processId: this.transport.pid,
       }),
     )
@@ -344,22 +403,16 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
       routeEvent(this.route(), undefined, 'error', 'auth_required', {
         message,
         authMethods: methods,
-        loginHint: this.deps.config.auth.loginInstruction,
+        loginHint: this.loginInstruction,
       }),
     )
-    return new AuthRequiredError(this.providerId, message, this.deps.config.auth.loginInstruction)
+    return new AuthRequiredError(this.providerId, message, this.loginInstruction)
   }
-}
-
-function probeEnvironment(overrides: Record<string, string> | undefined): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value
-  return { ...env, ...overrides }
 }
 
 export type AcpProbeRuntimeFactoryDeps = {
   configs: Readonly<Record<ProviderId, ProviderConfig>>
-  host: Pick<HostDeps, 'log'>
+  host: Pick<HostDeps, 'log' | 'stateDir' | 'clientVersion'>
   connections: AcpConnectionFactory
   timeouts?: Partial<RuntimeTimeouts>
   execFile?: ExecFile

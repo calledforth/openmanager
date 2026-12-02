@@ -136,7 +136,9 @@ export interface SpawnHost {
   markDelivered(parentSessionId: string, subagentId: string): void
   /** Send a follow-up: run now when the child is idle, queued after its turn when not. */
   send(parentSessionId: string, subagentId: string, message: string): Promise<'started' | 'queued'>
-  stop(parentSessionId: string, subagentId: string): Promise<void>
+  /** Stop a child. Answers a note for the caller when part of its work runs
+   * on regardless (its provider's own subagents that cannot be stopped). */
+  stop(parentSessionId: string, subagentId: string): Promise<string | void>
 }
 
 const fail = (text: string): AgentToolResult => ({ text, isError: true })
@@ -270,13 +272,13 @@ export function createSpawnAgentTools(host: SpawnHost): readonly AgentTool[] {
   const spawn: AgentTool = {
     name: SPAWN_AGENT_TOOL,
     description:
-      'Start a subagent on any provider OpenManager runs (Claude, Codex, Cursor, OpenCode) to do one task. It starts with only `prompt`, none of your history, in your working directory. The user sees it as a card in this chat and can open it and talk to it. Runs in the background by default and you are told when it finishes. For work on your own provider, your own subagent tool is usually better; use this for another provider, or a child the user may want to talk to. `list_agents` lists providers and models; `send_agent`, `wait_agent` and `stop_agent` work on a child on any of them.',
+      'Start a subagent on any provider OpenManager runs (Claude, Codex, Cursor, OpenCode, Antigravity) to do one task. It starts with only `prompt`, none of your history, in your working directory. The user sees it as a card in this chat and can open it and talk to it. Runs in the background by default and you are told when it finishes. For work on your own provider, your own subagent tool is usually better; use this for another provider, or a child the user may want to talk to. `list_agents` lists providers and models; `send_agent`, `wait_agent` and `stop_agent` work on a child on any of them.',
     inputSchema: {
       provider: z
         .string()
         .min(1)
         .max(64)
-        .describe('Provider id, e.g. `opencode`, `cursor`, `claude`, `codex`.'),
+        .describe('Provider id, e.g. `opencode`, `cursor`, `claude`, `codex`, `antigravity`.'),
       model: z
         .string()
         .min(1)
@@ -424,7 +426,7 @@ export function createSpawnAgentTools(host: SpawnHost): readonly AgentTool[] {
   const list: AgentTool = {
     name: LIST_AGENTS_TOOL,
     description:
-      "List this session's subagents as a tree: the ones it started with spawn_agent on any provider (Claude, Codex, Cursor, OpenCode) and its provider's own (Claude's Agent tool and the like), with any they started nested under them. Each shows its id and session id, status, provider/model, title, what it was asked, what it is doing now, how long it ran, and whether you can act on it with send_agent, wait_agent and stop_agent. Also lists the providers and models spawn_agent can use. Prefer this over your own task or agent listing tool: it shows the titles, providers and states the user sees in OpenManager. For agents outside this session, use list_active_agents.",
+      "List this session's subagents as a tree: the ones it started with spawn_agent on any provider (Claude, Codex, Cursor, OpenCode, Antigravity) and its provider's own (Claude's Agent tool and the like), with any they started nested under them. Each shows its id and session id, status, provider/model, title, what it was asked, what it is doing now, how long it ran, and whether you can act on it with send_agent, wait_agent and stop_agent. Also lists the providers and models spawn_agent can use. Prefer this over your own task or agent listing tool: it shows the titles, providers and states the user sees in OpenManager. For agents outside this session, use list_active_agents.",
     inputSchema: {},
     async call(_input, context) {
       const caller = callerOr(context.threadId)
@@ -473,7 +475,7 @@ export function createSpawnAgentTools(host: SpawnHost): readonly AgentTool[] {
   const listActive: AgentTool = {
     name: LIST_ACTIVE_AGENTS_TOOL,
     description:
-      'List every agent running right now in this OpenManager environment: top-level sessions and subagents of every provider (Claude, Codex, Cursor, OpenCode) and origin, as trees by project. Each shows the id to refer to it by, title, provider/model, status (running, waiting on the user, in background), how long it has run, what it is for, what it is doing now, and how it relates to you (you, your subagent, your parent, sibling). An idle agent above a live one is shown for context. Use it to see what else is at work, e.g. in the same folder before you change files. Read-only: you can only message or stop your own subagents (list_agents).',
+      'List every agent running right now in this OpenManager environment: top-level sessions and subagents of every provider (Claude, Codex, Cursor, OpenCode, Antigravity) and origin, as trees by project. Each shows the id to refer to it by, title, provider/model, status (running, waiting on the user, in background), how long it has run, what it is for, what it is doing now, and how it relates to you (you, your subagent, your parent, sibling). An idle agent above a live one is shown for context. Use it to see what else is at work, e.g. in the same folder before you change files. Read-only: you can only message or stop your own subagents (list_agents).',
     inputSchema: {
       scope: z
         .enum(['project', 'all'])
@@ -501,13 +503,14 @@ export function createSpawnAgentTools(host: SpawnHost): readonly AgentTool[] {
       const id = child.subagentId
       if (isSettledSubagentStatus(child.status))
         return { text: `${line(child)} had already finished.` }
+      let note: string | void
       try {
-        await host.stop(caller.sessionId, id)
+        note = await host.stop(caller.sessionId, id)
       } catch (error) {
         return fail(`Not stopped: ${error instanceof Error ? error.message : String(error)}`)
       }
       host.markDelivered(caller.sessionId, id)
-      return { text: `Stopped ${line(child)}.` }
+      return { text: `Stopped ${line(child)}.${note ? ` ${note}` : ''}` }
     },
   }
 

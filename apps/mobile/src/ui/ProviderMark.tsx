@@ -1,6 +1,6 @@
 import { OpenAiLogoIcon } from 'phosphor-react-native'
 import { View } from 'react-native'
-import Svg, { Path } from 'react-native-svg'
+import Svg, { Circle, Path } from 'react-native-svg'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
@@ -18,6 +18,10 @@ const CLAUDE_PATH =
 
 const CURSOR_PATH =
   'M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z'
+
+/** Web's original Antigravity mark (not Google's artwork): an open arch with
+ * a dot floating beneath it. */
+const ANTIGRAVITY_ARCH = 'M12 2.5L21.5 21.5H17.3L12 10.9L6.7 21.5H2.5Z'
 
 export function ProviderMark({ providerId, size = 14 }: { providerId: string; size?: number }) {
   const theme = usePhoneTheme()
@@ -49,6 +53,13 @@ export function ProviderMark({ providerId, size = 14 }: { providerId: string; si
       )
     case 'codex':
       return <OpenAiLogoIcon size={size} color={theme.fg} />
+    case 'antigravity':
+      return (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+          <Path fill={theme.fg} d={ANTIGRAVITY_ARCH} />
+          <Circle fill={theme.fg} cx="12" cy="17.6" r="2.1" />
+        </Svg>
+      )
     default:
       // A tool with no mark yet: its initial on a fill, as web does.
       return (
