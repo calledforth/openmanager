@@ -127,6 +127,12 @@ function fakeController(): AntigravityAuthController {
   return new AntigravityAuthController({
     tempDir: stateDir,
     timeouts: { signOutMs: 50 },
+    // The same on every host, as in the runtime's own login tests. Left to the
+    // host, a Windows run ends the fake child with the real `taskkill /PID
+    // 4242 /T /F`: it never reaches the fake (whose exit never comes, so every
+    // cancel and stop hung), and it could kill whatever real process has that
+    // pid. Windows resolution and the tree kill are covered in login.test.ts.
+    platform: 'linux',
     spawn: (command, args) => {
       // Sign-out's ACP process is refused, so it removes the files itself.
       // It runs held: nothing may start on the old sign-in meanwhile.
