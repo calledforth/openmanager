@@ -18,7 +18,7 @@ function UsagePage() {
       <div className="mx-auto w-full max-w-2xl">
         <h1 className="text-[18px] font-medium text-foreground">Usage</h1>
         <p className="mt-1 text-[13px] text-muted-foreground">
-          How much of each plan limit is used, read from this environment’s sign-in.
+          How much of each plan limit is left, read from this environment’s sign-in.
         </p>
         {client ? (
           <ConnectedUsage />

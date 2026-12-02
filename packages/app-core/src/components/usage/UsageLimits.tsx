@@ -23,6 +23,8 @@ import {
   formatUpdated,
   headlineWindow,
   limitsStatusLine,
+  meterSegments,
+  remainingPercent,
   ringLabel,
   usageLevel,
   type UsageLevel,
@@ -126,8 +128,9 @@ const LEVEL_WORD: Partial<Record<UsageLevel, string>> = {
   critical: 'Almost out',
 }
 
-/** A ring that fills with one window's usage. The track stays visible at any
- * percent so a low reading never looks like a loading spinner. */
+/** A ring that starts whole and empties as one window is used. The track
+ * stays visible at any percent so a low reading never looks like a loading
+ * spinner. */
 export function UsageRing({
   window,
   size = 16,
@@ -140,8 +143,7 @@ export function UsageRing({
   const level = usageLevel(window)
   const radius = 6.25
   const circumference = 2 * Math.PI * radius
-  const used = window?.status === 'limited' ? 100 : (window?.usedPercent ?? 0)
-  const length = Math.max(0, Math.min(100, used)) / 100
+  const length = (remainingPercent(window) ?? 0) / 100
   return (
     <svg
       viewBox="0 0 16 16"
@@ -177,7 +179,13 @@ export function UsageRing({
   )
 }
 
-/** One window: label, percent, a thin bar, and when it resets. */
+/** How many segments a meter has: enough that one is a few percent. */
+const SEGMENTS = { compact: 24, comfortable: 40 } as const
+
+/**
+ * One window as a fuel gauge: its label, how much is left, a row of
+ * segments that starts full and empties from the right, and when it resets.
+ */
 export function UsageMeter({
   window,
   now,
@@ -189,7 +197,7 @@ export function UsageMeter({
 }) {
   const level = usageLevel(window)
   const word = LEVEL_WORD[level]
-  const used = window.status === 'limited' ? 100 : window.usedPercent
+  const left = remainingPercent(window)
   const reset = formatResetsAt(window.resetsAt, now)
   const comfortable = size === 'comfortable'
   return (
@@ -207,7 +215,8 @@ export function UsageMeter({
           </span>
         ) : null}
         <span className="ml-auto shrink-0 tabular-nums text-foreground">
-          {window.status === 'limited' ? '100%' : formatPercent(window.usedPercent)}
+          {formatPercent(left)}
+          {left !== null ? <span className="text-faint"> left</span> : null}
         </span>
       </div>
       <div
@@ -215,20 +224,24 @@ export function UsageMeter({
         aria-label={window.label}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={used ?? undefined}
-        aria-valuetext={used === null ? 'Unknown' : `${Math.round(used)}% used`}
-        className={cn(
-          'mt-1.5 overflow-hidden rounded-full bg-foreground/10',
-          comfortable ? 'h-1.5' : 'h-1',
-        )}
+        aria-valuenow={left ?? undefined}
+        aria-valuetext={left === null ? 'Unknown' : `${Math.round(left)}% left`}
+        className={cn('mt-1.5 flex', comfortable ? 'h-3 gap-[3px]' : 'h-2 gap-[2px]')}
       >
-        <div
-          className={cn(
-            'h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none',
-            LEVEL_FILL[level],
-          )}
-          style={{ width: `${used ?? 0}%` }}
-        />
+        {meterSegments(left, SEGMENTS[size]).map((fill, index) => (
+          <span
+            key={index}
+            className="h-full min-w-0 flex-1 overflow-hidden rounded-[2px] bg-foreground/10"
+          >
+            <span
+              className={cn(
+                'block h-full transition-[width] duration-300 ease-out motion-reduce:transition-none',
+                LEVEL_FILL[level],
+              )}
+              style={{ width: `${fill * 100}%` }}
+            />
+          </span>
+        ))}
       </div>
       {reset ? (
         <div className={cn('mt-1 text-faint', comfortable ? 'text-[12px]' : 'text-[11px]')}>
@@ -344,7 +357,7 @@ export function ProviderLimitsCard({
           <span className="ml-auto tabular-nums">
             {extra.enabled
               ? extra.usedPercent !== null
-                ? `${formatPercent(extra.usedPercent)} of monthly limit`
+                ? `${formatPercent(Math.max(0, 100 - extra.usedPercent))} of monthly limit left`
                 : 'On'
               : 'Off'}
           </span>
@@ -370,7 +383,7 @@ const OPEN_DELAY_MS = 250
 const CLOSE_DELAY_MS = 160
 
 /**
- * The sidebar's Usage control: a ring for the headline window. Hovering (or
+ * The sidebar's Usage control: a ring for what is left of the headline window. Hovering (or
  * focusing) shows every window in a small card; clicking opens the Usage page.
  */
 export function UsageDockButton({

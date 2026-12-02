@@ -79,6 +79,7 @@ import {
   SidebarSource,
 } from './environments-sidebar'
 import { EnvironmentNotifications } from './session-notifications'
+import { BackButton } from './back-button'
 import { SidebarDock } from './sidebar-dock'
 import { ServerTooOldCallout, ServerUpdateToasts } from './server-update'
 import { ServerUpdatesProvider } from '../providers/server-updates'
@@ -474,7 +475,11 @@ export function AppShell() {
             </>
           }
         >
-          {client && isSessionPath(pathname) ? <SessionTrail /> : null}
+          {client && isSessionPath(pathname) ? (
+            <SessionTrail />
+          ) : pathname === '/settings' || pathname === '/usage' ? (
+            <BackButton />
+          ) : null}
         </SidebarInsetTopbar>
         {/* Floats over the page under the topbar, so the session stays where it was. */}
         <div className="pointer-events-none absolute inset-x-0 top-11 z-30 flex flex-col items-center gap-1.5 px-3">

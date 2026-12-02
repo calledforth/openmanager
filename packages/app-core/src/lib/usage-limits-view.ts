@@ -36,6 +36,30 @@ export function headlineWindow(limits: ProviderLimits | undefined): ProviderLimi
   return best ?? windows[0] ?? null
 }
 
+/**
+ * How much of a window is left, 0 to 100: the screen counts down from a full
+ * allowance rather than up to the limit. Null when the provider gave no
+ * number and has not said the limit is reached.
+ */
+export function remainingPercent(
+  window: Pick<ProviderLimitWindow, 'usedPercent' | 'status'> | null,
+): number | null {
+  if (!window) return null
+  if (window.status === 'limited') return 0
+  if (window.usedPercent === null) return null
+  return Math.max(0, Math.min(100, 100 - window.usedPercent))
+}
+
+/**
+ * A meter of `count` segments for `left` percent: each is 1 while wholly
+ * left, 0 once spent, and a fraction for the one being spent now. They empty
+ * from the last one back.
+ */
+export function meterSegments(left: number | null, count: number): number[] {
+  const filled = ((left ?? 0) / 100) * count
+  return Array.from({ length: count }, (_, index) => Math.max(0, Math.min(1, filled - index)))
+}
+
 /** Whole percent for display; null reads as an em dash. */
 export function formatPercent(value: number | null): string {
   return value === null ? '—' : `${Math.round(value)}%`
@@ -92,7 +116,7 @@ export function limitsStatusLine(limits: ProviderLimits): string | null {
 /** The ring's accessible name, which is also its hover title. */
 export function ringLabel(window: ProviderLimitWindow | null, now: number): string {
   if (!window) return 'Usage'
-  const parts = [`Usage: ${window.label} ${formatPercent(window.usedPercent)} used`]
+  const parts = [`Usage: ${window.label} ${formatPercent(remainingPercent(window))} left`]
   const reset = formatResetsAt(window.resetsAt, now)
   if (reset) parts.push(reset.toLowerCase())
   return parts.join(', ')

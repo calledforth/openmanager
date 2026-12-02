@@ -528,7 +528,9 @@ describe('usage limits in settings', () => {
     expect(text()).toContain('Plus plan')
     expect(text()).toContain('Updated 2m ago')
     expect(text()).toContain('5-hour limit')
-    expect(text()).toContain('42%')
+    // Counted down: 42% used reads as 58% left.
+    expect(text()).toContain('58% left')
+    expect(text()).toContain('7% left')
     expect(text()).toContain('Almost out')
     expect(text()).toContain('Credits')
     expect(text()).toContain('120 left')

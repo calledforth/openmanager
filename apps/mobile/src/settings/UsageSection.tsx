@@ -19,6 +19,8 @@ import {
   formatResetsAt,
   formatUpdated,
   limitsStatusLine,
+  meterSegments,
+  remainingPercent,
   usageLevel,
   type UsageLevel,
 } from '@openmanager/app-core/lib/usage-limits-view'
@@ -59,12 +61,16 @@ const LEVEL_WORD: Partial<Record<UsageLevel, string>> = {
   critical: 'Almost out',
 }
 
-/** One window, as web's `UsageMeter`: its label and percent, a thin bar, when it resets. */
+/** How many segments the meter has. */
+const SEGMENTS = 24
+
+/** One window, as web's `UsageMeter`: its label, how much is left, a row of segments that
+ * starts full and empties from the right, and when it resets. */
 function UsageMeter({ window, now }: { window: ProviderLimitWindow; now: number }) {
   const theme = usePhoneTheme()
   const level = usageLevel(window)
   const limited = window.status === 'limited'
-  const used = limited ? 100 : window.usedPercent
+  const left = remainingPercent(window)
   const word = limited ? 'Limit reached' : LEVEL_WORD[level]
   const reset = formatResetsAt(window.resetsAt, now)
   const color = levelColor(theme, level)
@@ -73,7 +79,9 @@ function UsageMeter({ window, now }: { window: ProviderLimitWindow; now: number 
       accessibilityRole="progressbar"
       accessibilityLabel={window.label}
       accessibilityValue={
-        used === null ? { text: 'Unknown' } : { min: 0, max: 100, now: Math.round(used) }
+        left === null
+          ? { text: 'Unknown' }
+          : { min: 0, max: 100, now: Math.round(left), text: `${Math.round(left)}% left` }
       }
       style={{ gap: 5 }}
     >
@@ -94,21 +102,25 @@ function UsageMeter({ window, now }: { window: ProviderLimitWindow; now: number 
           variant="text-13-regular"
           style={{ color: theme.fg, marginLeft: 'auto', fontVariant: ['tabular-nums'] }}
         >
-          {limited ? '100%' : formatPercent(window.usedPercent)}
+          {left === null ? formatPercent(null) : `${formatPercent(left)} left`}
         </AppText>
       </View>
-      <View
-        style={{ height: 4, borderRadius: 2, backgroundColor: theme.hover, overflow: 'hidden' }}
-      >
-        <View
-          style={{
-            width: `${Math.max(0, Math.min(100, used ?? 0))}%`,
-            height: '100%',
-            borderRadius: 2,
-            backgroundColor: color,
-            opacity: level === 'normal' ? 0.8 : 1,
-          }}
-        />
+      <View style={{ flexDirection: 'row', gap: 2, height: 8 }}>
+        {meterSegments(left, SEGMENTS).map((fill, index) => (
+          <View
+            key={index}
+            style={{ flex: 1, borderRadius: 2, backgroundColor: theme.hover, overflow: 'hidden' }}
+          >
+            <View
+              style={{
+                width: `${fill * 100}%`,
+                height: '100%',
+                backgroundColor: color,
+                opacity: level === 'normal' ? 0.8 : 1,
+              }}
+            />
+          </View>
+        ))}
       </View>
       {reset ? (
         <AppText variant="text-12-regular" style={{ color: theme.faint }}>
@@ -222,7 +234,7 @@ export function UsageSection() {
                     value={
                       extra.enabled
                         ? extra.usedPercent !== null
-                          ? `${formatPercent(extra.usedPercent)} of monthly limit`
+                          ? `${formatPercent(Math.max(0, 100 - extra.usedPercent))} of monthly limit left`
                           : 'On'
                         : 'Off'
                     }
