@@ -174,6 +174,47 @@ An explicit `provider.probe` (a client checking a provider it does not know work
 full handshake. Handshake budgets are generous (`timeouts`): a cold first start of the bundle can
 take a minute.
 
+## Usage limits
+
+Only what the CLI says, and nothing that calls Google: no token is read and no endpoint is
+asked, from the CLI's files or otherwise. `usageLimits` on the config gives the environment's
+provider limits a route (`ProbeRuntime.readUsageLimits`), and two generic session-adapter hooks
+feed it:
+
+- **Plan (`handshake`).** `authenticate` and every session setup answer with
+  `_meta.antigravity.tier = { name, id, upgradeUri }` (read from the 1.5.21 binary's own type
+  information; `initialize` advertises it as `tier: true`). The name is remembered in
+  `<root>/openmanager-usage.json` and, on `authenticate`, given as the account
+  (`authenticated.accountLabel`), as Codex gives "ChatGPT Plus" without an email.
+- **Quota (`turnOutcome`).** agy reports a used-up quota as an ordinary reply and `end_turn`
+  (or as `refusal`); only its session log
+  (`<geminiDir>/antigravity-acp/conversations/<sessionId>.db`, an error step last) says so.
+  After each prompt answers, before the turn is reported complete, the log's last step is read
+  once, read-only, bounded to `TURN_OUTCOME_TIMEOUT_MS` (2 s); a hook that is slow or throws
+  changes nothing about the turn. A quota error (ported from T3 Code) ends the turn as
+  `rpc_error` with `problem.code: 'usage_limit'` and the reset the error names, and sends a
+  `usage_limits_update` marking the model's window (`model:<id>`, "Quota · <name>") limited; it
+  is remembered until that reset. A short rate limit is `rate_limited` and leaves the limits
+  alone. The next clean turn on that model releases the window. Each error step is reported
+  once per process.
+- **Full read (`usageLimits.read`).** Answers from that memory: the plan and every quota not
+  yet reset, as an `ok` reading (an empty one, with the plan, when nothing is used up). Not
+  `unavailable`: that reads as "this account has no plan limits", which is wrong. With no
+  sign-in file the read fails, so the last reading stays up with its age.
+
+**The CLI's own `/usage` is not run.** `agy -p "/usage" --output-format json` answers without a
+turn since 1.1.11 (`{ groups: [{ name, buckets: [{ id, name, window, remaining_fraction,
+reset_time }] }] }` under `command.data`). But print mode takes no `--gemini-dir` or
+`--app-data-dir`: with `HOME` = `root` and file token storage it signs in from
+`<root>/.gemini/antigravity-cli/antigravity-oauth-token` (strace, 1.5.21), not the sessions'
+`antigravity-acp/` file, and no variable moves it. It would find no sign-in, or one that is not
+the sessions'. The route (`readAntigravityUsageLimits`, its own process with `HOME`/`USERPROFILE`
+= `root` and the isolation variables, never on a CLI older than 1.1.11, which would take the
+command as a prompt) runs only where print mode signs in from the very file sessions use
+(`printModeSharesSignIn`), which today it never does. `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0`
+turns it off for good. Its rate is the provider limits' own: at most one read a minute, five
+minutes for a passive ask.
+
 ## Clients that predate the provider
 
 The wire carries provider ids as free strings, so no protocol change was needed and
@@ -189,7 +230,6 @@ since the server routes by the session's own provider. Updating the client fixes
   `antigravityIsolationVars`, `antigravityAcpArgs` + `--login`).
 - Antigravity's own subagents and swarm (a separate change; hook: `AcpProviderConfig.subtasks`,
   and `antigravitySessionAdapter` for any wire rewriting they need).
-- Usage limits (a separate change; it can run print mode with `HOME` = `root`).
 - Title generation: every title would start the CLI; Antigravity is not offered there.
 - Commands agy keeps running after a turn, and its own reply when they end: the ACP runtime has
   no background-turn support yet, so that reply is not shown.

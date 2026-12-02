@@ -23,8 +23,14 @@ import {
   isAntigravityHostToolRequest,
   normalizeAntigravityToolUpdate,
 } from './protocol.js'
+import {
+  antigravityHandshake,
+  createAntigravityTurnOutcome,
+  readAntigravityUsage,
+} from './usage.js'
 
 export { ANTIGRAVITY_DEFAULT_MODEL } from './models.js'
+export { ANTIGRAVITY_USAGE_READ_ENV } from './usage.js'
 export {
   ANTIGRAVITY_APP_DATA_DIR,
   antigravityAcpArgs,
@@ -86,6 +92,8 @@ export function antigravitySessionAdapter(context: {
       }
     },
     turnEnded: () => reads.reset(),
+    handshake: antigravityHandshake,
+    turnOutcome: createAntigravityTurnOutcome(),
   }
 }
 
@@ -161,6 +169,10 @@ export const antigravity: AcpProviderConfig = {
   },
   cancel: { awaitPromptMs: 10_000 },
   health: { via: 'cli', check: checkAntigravityVersion },
+  // The plan and any used-up quota, as sessions found them; never a
+  // process of its own unless the CLI's `/usage` can be trusted to read the
+  // same sign-in (./usage.ts).
+  usageLimits: { read: (deps) => readAntigravityUsage(deps) },
   session: antigravitySessionAdapter,
   capabilities: {
     canSetModel: true,

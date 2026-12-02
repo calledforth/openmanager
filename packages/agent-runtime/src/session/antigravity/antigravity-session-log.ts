@@ -22,6 +22,8 @@ import { join } from 'node:path'
 
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE in the CLI's trajectory. */
 export const ANTIGRAVITY_ERROR_STEP = 17
+/** CORTEX_STEP_TYPE_USER_INPUT: a turn's prompt. */
+export const ANTIGRAVITY_USER_INPUT_STEP = 14
 /** CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered. */
 export const ANTIGRAVITY_PLANNER_RESPONSE_STEP = 15
 /** The harness's error text leads the payload; a Go stack trace follows. */
@@ -91,13 +93,7 @@ export async function antigravityTurnErrorStep(
         .get(MAX_PAYLOAD_BYTES, options.afterIndex),
     )
     if (row?.type !== ANTIGRAVITY_ERROR_STEP) return undefined
-    const payload = row.payload
-    const text =
-      payload instanceof Uint8Array
-        ? new TextDecoder('utf-8', { fatal: false }).decode(payload)
-        : typeof payload === 'string'
-          ? payload.slice(0, MAX_PAYLOAD_BYTES)
-          : ''
+    const text = payloadText(row.payload)
     const reachedModel =
       database
         .prepare('SELECT 1 AS hit FROM steps WHERE idx > ? AND step_type = ? LIMIT 1')
@@ -105,6 +101,55 @@ export async function antigravityTurnErrorStep(
     return { text, reachedModel }
   })
 }
+
+/** The session's last step, read after a turn with no baseline taken
+ * before it: its index, and when it is an error past `afterIndex` (the last
+ * step an earlier turn of this process already looked at), the error.
+ * Undefined when the log cannot be read; `{ index: -1 }` when there is none. */
+export async function antigravityLastStep(
+  options: SessionLogOptions & { afterIndex: number },
+): Promise<{ index: number; error?: AntigravityTurnErrorStep } | undefined> {
+  if (!Number.isSafeInteger(options.afterIndex)) return undefined
+  const file = await sessionLogFile(options)
+  if (file === null) return { index: -1 }
+  if (!file) return undefined
+  return withDatabase(file, options.open, (database) => {
+    if (!hasStepsTable(database)) return { index: -1 }
+    if (!hasColumns(database, ['idx', 'step_type', 'step_payload'])) return undefined
+    const row = record(
+      database
+        .prepare(
+          `SELECT idx, step_type AS type, substr(step_payload, 1, ?) AS payload
+           FROM steps ORDER BY idx DESC LIMIT 1`,
+        )
+        .get(MAX_PAYLOAD_BYTES),
+    )
+    if (!row) return { index: -1 }
+    const index = typeof row.idx === 'number' && Number.isSafeInteger(row.idx) ? row.idx : undefined
+    if (index === undefined) return undefined
+    if (row.type !== ANTIGRAVITY_ERROR_STEP || index <= options.afterIndex) return { index }
+    // The turn began at its user's input; whether the model answered is
+    // asked of the steps since.
+    const input = record(
+      database
+        .prepare('SELECT max(idx) AS idx FROM steps WHERE step_type = ? AND idx < ?')
+        .get(ANTIGRAVITY_USER_INPUT_STEP, index),
+    )
+    const start = typeof input?.idx === 'number' ? input.idx : -1
+    const reachedModel =
+      database
+        .prepare('SELECT 1 AS hit FROM steps WHERE idx > ? AND idx < ? AND step_type = ? LIMIT 1')
+        .get(start, index, ANTIGRAVITY_PLANNER_RESPONSE_STEP) !== undefined
+    return { index, error: { text: payloadText(row.payload), reachedModel } }
+  })
+}
+
+const payloadText = (payload: unknown): string =>
+  payload instanceof Uint8Array
+    ? new TextDecoder('utf-8', { fatal: false }).decode(payload)
+    : typeof payload === 'string'
+      ? payload.slice(0, MAX_PAYLOAD_BYTES)
+      : ''
 
 /** The session's log file, proven to be a plain file at its literal path
  * under the canonical profile: no component a link (one could point at

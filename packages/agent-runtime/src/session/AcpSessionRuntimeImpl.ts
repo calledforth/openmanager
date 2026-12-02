@@ -50,9 +50,11 @@ import type { RemoteAgentTools } from '../tools/agent-tools.js'
 import { OpenCodeQuestions, type OpenCodeQuestionRequest } from '../providers/opencode-questions.js'
 import {
   requireAcpConfig,
+  type AcpHandshakeMethod,
   type AcpPermissionQuestion,
   type AcpProviderConfig,
   type AcpSessionAdapter,
+  type AcpTurnOutcome,
   type ProviderConfig,
 } from '../providers/index.js'
 import { resolveAcpLaunch, type ResolvedAcpLaunch } from '../providers/acp-launch.js'
@@ -103,6 +105,11 @@ import {
   string,
   toolContent,
 } from './wire.js'
+
+/** How long a turn waits, after its prompt answered, for the adapter's
+ * `turnOutcome` (a read of the agent's own files). Past this the turn is
+ * reported as the agent answered it. */
+export const TURN_OUTCOME_TIMEOUT_MS = 2_000
 
 /** What an ACP session runtime needs from the outside world.
  *
@@ -614,12 +621,18 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const methodId = this.pickAuthMethod(methods)
     if (!methodId) return
     try {
-      await this.rpc(
+      const response = await this.rpc(
         'authenticate',
         this.timeouts.authenticateMs,
         this.connection().authenticate({ methodId }),
       )
-      this.emit(routeEvent(this.route(), undefined, 'lifecycle', 'authenticated', { methodId }))
+      const accountLabel = this.handshakeSaid('authenticate', response)?.accountLabel
+      this.emit(
+        routeEvent(this.route(), undefined, 'lifecycle', 'authenticated', {
+          methodId,
+          ...(accountLabel ? { accountLabel } : {}),
+        }),
+      )
     } catch (error) {
       const authError = this.authRequired(methods, errorMessage(error))
       if (!this.config.auth.tolerateAuthenticateFailure) throw authError
@@ -653,6 +666,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
               : this.connection().loadSession(request),
           ),
         )
+        this.handshakeSaid(method, response)
         const state = this.presentState(initialState(response))
         this.appliedCache.refresh(state.configOptions, method)
         this.emit(
@@ -709,6 +723,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       )
       const sessionId = string(response.sessionId)
       if (!sessionId) throw new Error('ACP session/new returned no sessionId')
+      this.handshakeSaid('session/new', response)
       const state = this.presentState(initialState(response))
       this.sessionIdValue = sessionId
       this.resumeCursorValue = this.spec.resumeCursor
@@ -976,17 +991,26 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       })
       return { inFlight }
     })
+    let failure: AcpTurnOutcome['failure']
     try {
       const result = object(await dispatched.inFlight)
-      const usage = this.adapter.usage
-        ? this.hook('usage', () => this.adapter.usage?.(result.usage))
-        : result.usage
-      this.emit(
-        routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
-          stopReason: string(result.stopReason),
-          ...(usage !== undefined ? { usage } : {}),
-        }),
-      )
+      const outcome = await this.turnOutcome(sessionId, string(result.stopReason))
+      for (const observation of outcome?.usageLimits ?? [])
+        this.emit(
+          routeEvent(this.route(), sessionId, 'session', 'usage_limits_update', observation),
+        )
+      failure = outcome?.failure
+      if (!failure) {
+        const usage = this.adapter.usage
+          ? this.hook('usage', () => this.adapter.usage?.(result.usage))
+          : result.usage
+        this.emit(
+          routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
+            stopReason: string(result.stopReason),
+            ...(usage !== undefined ? { usage } : {}),
+          }),
+        )
+      }
     } catch (error) {
       throw this.rpcError(sessionId, 'session/prompt', error)
     } finally {
@@ -994,6 +1018,74 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       this.toolKinds.clear()
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
     }
+    if (failure) {
+      // The agent answered the prompt, but its own record says the turn
+      // failed (a used-up quota it reported as a reply): the turn ends as
+      // that failure, after whatever it streamed.
+      this.emit(
+        routeEvent(this.route(), sessionId, 'error', 'rpc_error', {
+          source: 'session/prompt',
+          message: failure.message,
+          problem: failure.problem,
+        }),
+      )
+      throw new Error(failure.message)
+    }
+  }
+
+  /** The adapter's `turnOutcome`, bounded: it reads the agent's own files
+   * after the turn, and a slow disk or a failing read must cost the turn
+   * nothing but the wait. */
+  private async turnOutcome(
+    sessionId: string,
+    stopReason: string | undefined,
+  ): Promise<AcpTurnOutcome | undefined> {
+    const read = this.adapter.turnOutcome
+    const stateDir = this.launch?.stateDir
+    if (!read || !stateDir) return undefined
+    const listing = modelListingFromConfig(this.configOptions())
+    const current = listing?.availableModels?.find((model) => model.id === listing.currentModelId)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() =>
+          read({
+            sessionId,
+            stopReason,
+            ...(current
+              ? {
+                  model: {
+                    id: current.id,
+                    ...(current.displayName ? { name: current.displayName } : {}),
+                  },
+                }
+              : {}),
+            stateDir,
+          }),
+        ),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), TURN_OUTCOME_TIMEOUT_MS)
+          timer.unref?.()
+        }),
+      ])
+    } catch (error) {
+      this.logHookFailure('turnOutcome', error)
+      return undefined
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  /** A handshake response handed to the adapter's `handshake`. */
+  private handshakeSaid(
+    method: AcpHandshakeMethod,
+    response: unknown,
+  ): { accountLabel?: string } | undefined {
+    const stateDir = this.launch?.stateDir
+    if (!this.adapter.handshake || !stateDir) return undefined
+    return this.hook('handshake', () =>
+      this.adapter.handshake?.(method, object(response), { stateDir }),
+    )
   }
 
   async cancel(): Promise<void> {

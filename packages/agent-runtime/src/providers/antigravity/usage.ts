@@ -1,0 +1,363 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type {
+  ProviderProblem,
+  UsageLimitObservation,
+  UsageLimitWindow,
+  UsageLimitsResult,
+} from '@agentpack/contract'
+import { antigravityLastStep } from '../../session/antigravity/antigravity-session-log.js'
+import { readAntigravityUsageLimits } from '../../session/antigravity/antigravity-usage-read.js'
+import {
+  ANTIGRAVITY_QUOTA_WINDOW,
+  antigravityQuotaFailure,
+  antigravityQuotaObservation,
+  antigravityTier,
+  type AntigravityQuotaWindow,
+} from '../../session/antigravity/antigravity-usage-limits.js'
+import type { AcpHandshakeMethod, AcpTurn, AcpTurnOutcome, ProviderCliDeps } from '../index.js'
+import { execCli } from '../opencode-models.js'
+import { antigravityEnvironment, antigravityProfilePaths, antigravityTokenPath } from './profile.js'
+
+/**
+ * Antigravity's plan limits, from what Google's CLI says and nothing else.
+ *
+ * - The plan: `_meta.antigravity.tier` on `authenticate` and session setup,
+ *   remembered beside the profile (`handshake`), and shown as the account
+ *   in health, the way Codex shows "ChatGPT Plus" when it has no email.
+ * - A used-up quota: after each turn, the session's own log is read once
+ *   (`turnOutcome`); a turn that ended on the quota is reported as such, its
+ *   window marked limited until the reset the error names, and remembered so
+ *   a full read keeps it until then.
+ * - A full read (`readAntigravityUsage`) answers from that memory. The CLI's
+ *   own `/usage` (print mode) is asked only where it is sure to read the
+ *   same sign-in as the sessions, and that is not the case with 1.5.21: print
+ *   mode reads its sign-in from `$HOME/.gemini/antigravity-cli/
+ *   antigravity-oauth-token` (seen with strace on 2026-12-02, with
+ *   `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and `HOME` the profile's root),
+ *   while sessions sign in to `antigravity-acp/`. It takes neither
+ *   `--gemini-dir` nor `--app-data-dir`, nor any variable that moves it. So
+ *   it would find no sign-in, or one that is not the sessions'; it is not
+ *   run, and the route stays ready for a CLI or a profile where the two meet.
+ *   `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` turns that route off for good.
+ */
+
+/** Where print mode keeps its sign-in under file token storage, below
+ * `$HOME/.gemini`: its default app data folder. */
+export const ANTIGRAVITY_PRINT_APP_DATA_DIR = 'antigravity-cli'
+/** Turns the print-mode `/usage` read off (`0`). On by default. */
+export const ANTIGRAVITY_USAGE_READ_ENV = 'OPENMANAGER_ANTIGRAVITY_USAGE_READ'
+/** A quota hit that named no reset is taken to stand this long. */
+const UNTIMED_QUOTA_MS = 60 * 60_000
+const MEMORY_FILE = 'openmanager-usage.json'
+const MAX_REMEMBERED_QUOTAS = 16
+
+type RememberedQuota = { observation: UsageLimitObservation; at: number }
+export type AntigravityUsageMemory = {
+  plan?: string
+  /** By window id. */
+  quotas: Record<string, RememberedQuota>
+}
+
+export function antigravityUsageMemoryPath(stateDir: string): string {
+  return join(antigravityProfilePaths(stateDir).root, MEMORY_FILE)
+}
+
+/** What sessions said, read defensively: anything malformed is forgotten. */
+export function readAntigravityUsageMemory(stateDir: string): AntigravityUsageMemory {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(antigravityUsageMemoryPath(stateDir), 'utf8'))
+  } catch {
+    return { quotas: {} }
+  }
+  const root = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
+  const plan = typeof root.plan === 'string' && root.plan.trim() ? root.plan.trim() : undefined
+  const quotas: Record<string, RememberedQuota> = {}
+  const raw = root.quotas && typeof root.quotas === 'object' ? root.quotas : {}
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    const entry = (value ?? {}) as { observation?: Record<string, unknown>; at?: unknown }
+    const observation = entry.observation
+    if (
+      !observation ||
+      observation.windowId !== id ||
+      typeof observation.label !== 'string' ||
+      !['session', 'weekly', 'other'].includes(observation.group as string) ||
+      typeof entry.at !== 'number' ||
+      !Number.isFinite(entry.at)
+    )
+      continue
+    const resetsAt =
+      typeof observation.resetsAt === 'string' && Number.isFinite(Date.parse(observation.resetsAt))
+        ? observation.resetsAt
+        : undefined
+    quotas[id] = {
+      observation: {
+        windowId: id,
+        label: observation.label,
+        group: observation.group as UsageLimitWindow['group'],
+        status: 'limited',
+        usedPercentAtLeast: 100,
+        ...(resetsAt ? { resetsAt } : {}),
+      },
+      at: entry.at,
+    }
+  }
+  return { ...(plan ? { plan } : {}), quotas }
+}
+
+/** Change what is remembered: read, changed, written whole and renamed, so
+ * a reader never sees half of it. Never throws: memory is a convenience. */
+function updateAntigravityUsageMemory(
+  stateDir: string,
+  change: (memory: AntigravityUsageMemory) => AntigravityUsageMemory | undefined,
+): void {
+  try {
+    const next = change(readAntigravityUsageMemory(stateDir))
+    if (!next) return
+    const entries = Object.entries(next.quotas)
+      .sort(([, a], [, b]) => b.at - a.at)
+      .slice(0, MAX_REMEMBERED_QUOTAS)
+    const file = antigravityUsageMemoryPath(stateDir)
+    mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
+    const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+    writeFileSync(
+      temporary,
+      JSON.stringify({
+        version: 1,
+        ...(next.plan ? { plan: next.plan } : {}),
+        quotas: Object.fromEntries(entries),
+      }),
+      { mode: 0o600 },
+    )
+    renameSync(temporary, file)
+  } catch {
+    // The next turn or sign-in says it again.
+  }
+}
+
+/** The session adapter's `handshake`: the plan, remembered from any
+ * response that names it, and given as the account by `authenticate`. */
+export function antigravityHandshake(
+  method: AcpHandshakeMethod,
+  response: Record<string, unknown>,
+  context: { stateDir: string },
+): { accountLabel?: string } | undefined {
+  const plan = antigravityTier(response)?.name
+  if (!plan) return undefined
+  updateAntigravityUsageMemory(context.stateDir, (memory) =>
+    memory.plan === plan ? undefined : { ...memory, plan },
+  )
+  return method === 'authenticate' ? { accountLabel: plan } : undefined
+}
+
+/** The window a quota hit on `model` is filed under: one per model, since a
+ * quota is spent per model. */
+export function antigravityModelQuotaWindow(model: AcpTurn['model']): AntigravityQuotaWindow {
+  if (!model) return ANTIGRAVITY_QUOTA_WINDOW
+  return {
+    windowId: `model:${model.id}`.slice(0, 128),
+    label: `Quota · ${model.name ?? model.id}`.slice(0, 128),
+    group: 'other',
+  }
+}
+
+const QUOTA_MESSAGE = 'You have reached your Antigravity quota for this model.'
+const RATE_LIMIT_MESSAGE = 'Antigravity is rate limited right now.'
+/** The CLI's own sentence about the error, for the user: "Individual quota
+ * reached. Please upgrade...". */
+const CLI_MESSAGE = /(?:\(code \d{3}\): |Message: )([^\n\u0000-\u001f]{1,300}?)(?:, Status: |\n|$)/
+
+/**
+ * The session adapter's `turnOutcome`, one per process: what the session's
+ * log says about the turn that just ended. Only the log's last step is read,
+ * once, after the prompt answered; the error it may hold is reported once
+ * per process (`afterIndex`). A quota hit ends the turn as `usage_limit`
+ * and marks the model's window limited; a clean turn on a model remembered
+ * as limited releases it.
+ */
+export function createAntigravityTurnOutcome(
+  options: { now?: () => number } = {},
+): (turn: AcpTurn) => Promise<AcpTurnOutcome | undefined> {
+  const now = options.now ?? Date.now
+  const seen = new Map<string, number>()
+  return async (turn) => {
+    if (turn.stopReason === 'cancelled') return undefined
+    const { geminiDir } = antigravityProfilePaths(turn.stateDir)
+    const step = await antigravityLastStep({
+      profileDir: geminiDir,
+      sessionId: turn.sessionId,
+      afterIndex: seen.get(turn.sessionId) ?? -1,
+    })
+    if (step) seen.set(turn.sessionId, step.index)
+    const at = now()
+    const window = antigravityModelQuotaWindow(turn.model)
+    const errorText = step?.error?.text
+    const failure = errorText ? antigravityQuotaFailure(errorText, at) : undefined
+    const observation = antigravityQuotaObservation({
+      ...(turn.stopReason ? { stopReason: turn.stopReason } : {}),
+      ...(errorText ? { errorText } : {}),
+      nowMs: at,
+      window,
+    })
+    const detail = errorText ? CLI_MESSAGE.exec(errorText)?.[1]?.trim() : undefined
+    if (observation) {
+      updateAntigravityUsageMemory(turn.stateDir, (memory) => ({
+        ...memory,
+        quotas: { ...memory.quotas, [window.windowId]: { observation, at } },
+      }))
+      const problem: ProviderProblem = {
+        code: 'usage_limit',
+        ...(observation.resetsAt ? { resetsAt: observation.resetsAt } : {}),
+        ...(detail ? { detail } : {}),
+      }
+      return { usageLimits: [observation], failure: { message: QUOTA_MESSAGE, problem } }
+    }
+    if (failure?.kind === 'rate_limit') {
+      const problem: ProviderProblem = {
+        code: 'rate_limited',
+        action: 'retry',
+        ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}),
+        ...(detail ? { detail } : {}),
+      }
+      return { failure: { message: RATE_LIMIT_MESSAGE, problem } }
+    }
+    // A turn that ended on no error ran on its model: a quota remembered for
+    // it is over. One that ended on another error says nothing either way.
+    if (step?.error || !step) return undefined
+    if (!readAntigravityUsageMemory(turn.stateDir).quotas[window.windowId]) return undefined
+    updateAntigravityUsageMemory(turn.stateDir, (memory) => {
+      const quotas = { ...memory.quotas }
+      delete quotas[window.windowId]
+      return { ...memory, quotas }
+    })
+    return {
+      usageLimits: [
+        { windowId: window.windowId, label: window.label, group: window.group, status: 'ok' },
+      ],
+    }
+  }
+}
+
+/** Quotas remembered as used up that have not reset yet. */
+export function activeQuotaWindows(
+  memory: AntigravityUsageMemory,
+  nowMs: number,
+): UsageLimitWindow[] {
+  const windows: UsageLimitWindow[] = []
+  for (const { observation, at } of Object.values(memory.quotas)) {
+    const resetsAt = observation.resetsAt ? Date.parse(observation.resetsAt) : undefined
+    const standing = resetsAt !== undefined ? resetsAt > nowMs : nowMs - at < UNTIMED_QUOTA_MS
+    if (!standing) continue
+    windows.push({
+      id: observation.windowId,
+      label: observation.label,
+      group: observation.group,
+      usedPercent: 100,
+      resetsAt: observation.resetsAt ?? null,
+      status: 'limited',
+    })
+  }
+  return windows.slice(0, 32)
+}
+
+export type AntigravityUsageReadOptions = {
+  /** The host's environment the CLI's own is built from. */
+  env?: Readonly<Record<string, string | undefined>>
+  platform?: NodeJS.Platform
+  now?: () => number
+  exists?: (path: string) => boolean
+  /** Injected by tests; defaults to `printModeSharesSignIn`. */
+  sharesSignIn?: (geminiDir: string) => boolean
+}
+
+/** Whether print mode would sign in with the very file sessions use. Not with
+ * 1.5.21's layout; see the comment at the top. */
+export function printModeSharesSignIn(geminiDir: string): boolean {
+  return (
+    join(geminiDir, ANTIGRAVITY_PRINT_APP_DATA_DIR, 'antigravity-oauth-token') ===
+    antigravityTokenPath(geminiDir)
+  )
+}
+
+/**
+ * The config's `usageLimits.read`: the plan and any quota still used up, as
+ * sessions found them, with print mode's `/usage` numbers where that route
+ * can be trusted (never today). Not signed in rejects, so the last reading
+ * stays up with its age; nothing known is an empty reading with the plan,
+ * not "no plan limits", which would be wrong.
+ */
+export async function readAntigravityUsage(
+  deps: ProviderCliDeps,
+  options: AntigravityUsageReadOptions = {},
+): Promise<UsageLimitsResult> {
+  if (!deps.stateDir) return { outcome: 'unsupported' }
+  const env = options.env ?? process.env
+  const now = options.now ?? Date.now
+  const exists = options.exists ?? existsSync
+  const { root, geminiDir } = antigravityProfilePaths(deps.stateDir)
+  if (!exists(antigravityTokenPath(geminiDir)))
+    throw new Error('Antigravity is not signed in for OpenManager.')
+  const memory = readAntigravityUsageMemory(deps.stateDir)
+  const remembered = activeQuotaWindows(memory, now())
+
+  if (
+    env[ANTIGRAVITY_USAGE_READ_ENV] !== '0' &&
+    (options.sharesSignIn ?? printModeSharesSignIn)(geminiDir)
+  ) {
+    const platform = options.platform ?? process.platform
+    const result = await readAntigravityUsageLimits({
+      command: deps.command,
+      cliVersion: await cliVersion(deps),
+      // Its own process only: `HOME` is the profile's root so print mode
+      // reads the profile, never the user's own `~/.gemini`.
+      env: {
+        ...antigravityEnvironment(env, { geminiDir }),
+        HOME: root,
+        ...(platform === 'win32' ? { USERPROFILE: root } : {}),
+      },
+      ...(memory.plan ? { plan: memory.plan } : {}),
+      ...(deps.cwd ? { cwd: deps.cwd } : {}),
+      ...(deps.signal ? { signal: deps.signal } : {}),
+      ...(deps.execFile ? { execFile: deps.execFile } : {}),
+    })
+    if (result.outcome === 'ok') {
+      const ids = new Set(result.reading.windows.map((window) => window.id))
+      return {
+        outcome: 'ok',
+        reading: {
+          ...result.reading,
+          windows: [
+            ...result.reading.windows,
+            ...remembered.filter((window) => !ids.has(window.id)),
+          ].slice(0, 32),
+        },
+      }
+    }
+    if (result.outcome === 'unavailable') return result
+    // `unsupported`: a CLI too old to answer; what sessions said stands.
+  }
+
+  return {
+    outcome: 'ok',
+    reading: {
+      windows: remembered,
+      extraUsage: null,
+      ...(memory.plan ? { plan: memory.plan.slice(0, 64) } : {}),
+    },
+  }
+}
+
+async function cliVersion(deps: ProviderCliDeps): Promise<string | undefined> {
+  try {
+    const { stdout } = await (deps.execFile ?? execCli)(deps.command, ['--version'], {
+      windowsHide: true,
+      maxBuffer: 64 * 1024,
+      timeout: 20_000,
+      ...(deps.signal ? { signal: deps.signal } : {}),
+    })
+    return /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1]
+  } catch {
+    return undefined
+  }
+}

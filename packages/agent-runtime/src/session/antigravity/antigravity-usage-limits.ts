@@ -17,7 +17,9 @@ import type {
  *   mode: `agy -p "/usage" --output-format json`. Since 1.1.11 the CLI answers
  *   its read-only slash commands there "without starting an agent turn,
  *   spending quota, or leaving a conversation behind", as a JSON envelope whose
- *   `command.data` is the panel's data. See `antigravity-usage-read.ts`.
+ *   `command.data` is the panel's data. See `antigravity-usage-read.ts`. Not
+ *   run with 1.5.21: print mode signs in from another file than sessions do
+ *   (`providers/antigravity/usage.ts`).
  * - The plan's name rides on the ACP wire: `authenticate` and every session
  *   setup (`session/new`, `load`, `resume`) answer with
  *   `_meta.antigravity.tier = { name, id, upgradeUri }`; `initialize`

@@ -4,8 +4,11 @@ import type {
   PermissionOption,
   ProviderCapabilities,
   ProviderId,
+  ProviderProblem,
   Question,
   TokenUsage,
+  UsageLimitObservation,
+  UsageLimitsResult,
 } from '@agentpack/contract'
 import type { AcpFormQuestionAdapter } from '../backends/acp/elicitation.js'
 import type { ExtensionHandlers, SubtaskAdapter } from '../backends/acp/extensions.js'
@@ -176,6 +179,48 @@ export type AcpSessionAdapter = {
   ) => Promise<acp.ReadTextFileResponse>
   /** A turn ended (its prompt answered or failed). */
   turnEnded?: () => void
+  /** A handshake response: `authenticate`, or a session's setup. For an
+   * agent that says something about the account there (the plan). May
+   * answer who is signed in, as health shows it (`ProbeResult.accountLabel`);
+   * only `authenticate`'s answer is used for that. */
+  handshake?: (
+    method: AcpHandshakeMethod,
+    response: Record<string, unknown>,
+    context: { stateDir: string },
+  ) => { accountLabel?: string } | undefined
+  /** After a turn's prompt answered, before it is reported complete: what
+   * the agent's own record of the turn says that its answer did not, such as
+   * a used-up quota reported as an ordinary reply and `end_turn`. The
+   * runtime bounds it (`TURN_OUTCOME_TIMEOUT_MS`); one that is slow, throws
+   * or answers nothing changes nothing about the turn. */
+  turnOutcome?: (turn: AcpTurn) => Promise<AcpTurnOutcome | undefined>
+}
+
+export type AcpHandshakeMethod = 'authenticate' | 'session/new' | 'session/load' | 'session/resume'
+
+/** A turn whose prompt has just answered. */
+export type AcpTurn = {
+  sessionId: string
+  stopReason: string | undefined
+  /** The model the session is set to, when it says. */
+  model?: { id: string; name?: string }
+  stateDir: string
+}
+
+/** What `turnOutcome` found. */
+export type AcpTurnOutcome = {
+  /** Sent as `usage_limits_update`s, whatever else happens. */
+  usageLimits?: UsageLimitObservation[]
+  /** The turn did not do its work: it ends as a failure with this problem,
+   * after whatever it streamed. */
+  failure?: { message: string; problem: ProviderProblem }
+}
+
+/** How a provider reports its plan limits outside any session, for
+ * `ProbeRuntime.readUsageLimits`. Read in the throwaway probe, which never
+ * starts the ACP server for it. */
+export type AcpUsageLimits = {
+  read: (deps: ProviderCliDeps) => Promise<UsageLimitsResult>
 }
 
 /** How a provider's health is checked without starting its ACP server, for a
@@ -268,6 +313,8 @@ export type AcpProviderConfig = ProviderConfigBase & {
   cancel?: { awaitPromptMs: number }
   /** A cheap health check in place of the ACP handshake. */
   health?: AcpHealthCheck
+  /** The plan's usage limits, for a provider that can report them. */
+  usageLimits?: AcpUsageLimits
   /** Per-process wire quirks. Told the session's folder and the name of the
    * MCP server the host serves its own tools as, when it does. */
   session?: (context: { cwd: string; hostServerName?: string }) => AcpSessionAdapter
