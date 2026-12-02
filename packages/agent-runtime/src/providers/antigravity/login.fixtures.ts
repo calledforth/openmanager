@@ -1,7 +1,9 @@
-/** What `antigravity acp --gemini-dir <profile> --app-data-dir antigravity-acp
- * --login` actually printed, recorded from the Antigravity CLI 1.5.21 Linux
- * x64 build in a headless container (no DISPLAY, no D-Bus) with the
- * environment `login.ts` builds.
+/** What `antigravity acp --gemini-dir <profile> --app-data-dir <dir> --login`
+ * actually printed, recorded from the Antigravity CLI 1.5.21 Linux x64 build
+ * in a headless container (no DISPLAY, no D-Bus) with the environment
+ * `login.ts` builds. First recorded with `antigravity-acp`, then checked again
+ * with `antigravity-cli`, the folder the provider uses now: the output is the
+ * same, byte for byte apart from the per-run values below.
  *
  * Only `client_id`, `code_challenge` and `state` were replaced, with stable
  * placeholders so tests do not churn; they are per-run values, not secrets.
@@ -51,11 +53,12 @@ export const NO_CODE_OUTPUT = '\nlogin cancelled: no authorization code was ente
 /** Not observed; see the file comment. Exit code 0. */
 export const SUCCESS_OUTPUT = '\nLogged in as fixture-user@example.com.\n'
 
-/** Where 1.5.21 keeps the sign-in once file storage is forced, relative to
- * the profile (`--gemini-dir`). Observed with strace: the ACP server opens it
- * at startup, and the ACP `logout` request unlinks it together with
+/** The file 1.5.21 keeps the sign-in in once file storage is forced, inside
+ * the app-data folder (`antigravityTokenPath`). Observed with strace under
+ * both `antigravity-acp` and `antigravity-cli`: the ACP server opens it at
+ * startup, and the ACP `logout` request unlinks it together with
  * `cache/acp-auth-state.json`. */
-export const RECORDED_TOKEN_FILE = 'antigravity-acp/antigravity-oauth-token'
+export const RECORDED_TOKEN_FILE_NAME = 'antigravity-oauth-token'
 
 /** The ACP `initialize` result's capabilities from 1.5.21, trimmed to what
  * sign-out reads. */

@@ -20,7 +20,7 @@ import {
   RECORDED_AUTHORIZATION_URL,
   RECORDED_INITIALIZE_RESULT,
   RECORDED_STATE,
-  RECORDED_TOKEN_FILE,
+  RECORDED_TOKEN_FILE_NAME,
   SUCCESS_OUTPUT,
 } from './login.fixtures.js'
 import {
@@ -36,7 +36,15 @@ import {
   type AntigravityLoginSnapshot,
   type AntigravitySpawn,
 } from './login.js'
-import { antigravityEnvironment, antigravityIsolationVars } from './profile.js'
+import {
+  ANTIGRAVITY_APP_DATA_DIR,
+  antigravityEnvironment,
+  antigravityIsolationVars,
+  antigravityTokenPath,
+} from './profile.js'
+
+/** The CLI's app-data folder, as the provider names it (`profile.ts`). */
+const APP_DATA = ANTIGRAVITY_APP_DATA_DIR
 
 /** A child process in-process: what the CLI prints is scripted by the test,
  * what we write to its stdin is recorded. */
@@ -147,8 +155,8 @@ function untilPhase(
 }
 
 async function storeToken(name = 'antigravity-oauth-token'): Promise<void> {
-  await mkdir(join(geminiDir, 'antigravity-acp'), { recursive: true })
-  await writeFile(join(geminiDir, 'antigravity-acp', name), 'synthetic-token-fixture')
+  await mkdir(join(geminiDir, APP_DATA), { recursive: true })
+  await writeFile(join(geminiDir, APP_DATA, name), 'synthetic-token-fixture')
 }
 
 async function waitingLogin(auth = controller()) {
@@ -270,16 +278,14 @@ describe('antigravitySpawnCommand', () => {
 })
 
 describe('profile state', () => {
-  it('counts a non-empty token file as signed in, under either name', async () => {
+  it('counts a non-empty token file as signed in, where the provider keeps it', async () => {
     expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
-    await mkdir(join(geminiDir, 'antigravity-acp'), { recursive: true })
-    await writeFile(join(geminiDir, 'antigravity-acp', 'antigravity-oauth-token'), '')
+    await mkdir(join(geminiDir, APP_DATA), { recursive: true })
+    await writeFile(antigravityTokenPath(geminiDir), '')
     expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
+    // The old T3 name is not a sign-in for this profile.
     await storeToken('acp_token.json')
-    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({
-      signedIn: true,
-      tokenFile: 'acp_token.json',
-    })
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
     await storeToken()
     expect(await readAntigravitySignInStatus(geminiDir)).toEqual({
       signedIn: true,
@@ -288,7 +294,7 @@ describe('profile state', () => {
   })
 
   it('does not count a directory planted under the token name', async () => {
-    await mkdir(join(geminiDir, 'antigravity-acp', 'antigravity-oauth-token'), { recursive: true })
+    await mkdir(join(geminiDir, APP_DATA, 'antigravity-oauth-token'), { recursive: true })
     expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
   })
 })
@@ -308,7 +314,7 @@ describe('sign-in', () => {
       '--gemini-dir',
       geminiDir,
       '--app-data-dir',
-      'antigravity-acp',
+      APP_DATA,
       '--login',
     ])
     expect(call!.options.shell).toBe(false)
@@ -727,7 +733,7 @@ describe('sign-out', () => {
   it('runs the CLI logout over ACP for the profile', async () => {
     await storeToken()
     const methods = acpAgent({
-      onLogout: () => rm(join(geminiDir, RECORDED_TOKEN_FILE), { force: true }),
+      onLogout: () => rm(antigravityTokenPath(geminiDir), { force: true }),
     })
     const auth = controller()
     const result = await auth.signOut({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
@@ -738,7 +744,7 @@ describe('sign-out', () => {
       '--gemini-dir',
       geminiDir,
       '--app-data-dir',
-      'antigravity-acp',
+      APP_DATA,
     ])
     expect(spawns[0]!.options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
     expect(spawns[0]!.child.signals).toEqual(['SIGTERM'])
@@ -748,33 +754,29 @@ describe('sign-out', () => {
 
   it('removes what the ACP logout left behind', async () => {
     await storeToken()
-    await storeToken('acp_token.json')
     acpAgent()
     const result = await controller().signOut({ geminiDir, binaryPath: 'agy', baseEnv: {} })
-    expect(result).toEqual({
-      via: 'acp',
-      removed: ['antigravity-acp/antigravity-oauth-token', 'antigravity-acp/acp_token.json'],
-    })
+    expect(result).toEqual({ via: 'acp', removed: [`${APP_DATA}/${RECORDED_TOKEN_FILE_NAME}`] })
   })
 
   it('falls back to removing the files when the runtime cannot log out over ACP', async () => {
     await storeToken()
-    await mkdir(join(geminiDir, 'antigravity-acp', 'cache'), { recursive: true })
-    await writeFile(join(geminiDir, 'antigravity-acp', 'cache', 'acp-auth-state.json'), '{}')
-    await writeFile(join(geminiDir, 'antigravity-acp', 'settings.json'), '{}')
+    await mkdir(join(geminiDir, APP_DATA, 'cache'), { recursive: true })
+    await writeFile(join(geminiDir, APP_DATA, 'cache', 'acp-auth-state.json'), '{}')
+    await writeFile(join(geminiDir, APP_DATA, 'settings.json'), '{}')
     const methods = acpAgent({ logout: false })
     const result = await controller().signOut({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     expect(methods).toEqual(['initialize'])
     expect(result).toMatchObject({
       via: 'files',
       removed: [
-        'antigravity-acp/antigravity-oauth-token',
-        'antigravity-acp/cache/acp-auth-state.json',
+        `${APP_DATA}/antigravity-oauth-token`,
+        `${APP_DATA}/cache/acp-auth-state.json`,
       ],
       acpError: expect.stringContaining('does not support sign-out'),
     })
     // Only the sign-in goes; the profile's other state stays.
-    expect(existsSync(join(geminiDir, 'antigravity-acp', 'settings.json'))).toBe(true)
+    expect(existsSync(join(geminiDir, APP_DATA, 'settings.json'))).toBe(true)
   })
 
   it('falls back when the ACP process dies or hangs', async () => {
@@ -803,7 +805,7 @@ describe('sign-out', () => {
     const result = await controller().signOut({ geminiDir })
     expect(result).toMatchObject({
       via: 'files',
-      removed: ['antigravity-acp/antigravity-oauth-token'],
+      removed: [`${APP_DATA}/antigravity-oauth-token`],
     })
     expect(spawns).toHaveLength(0)
   })
@@ -819,7 +821,7 @@ describe('sign-out', () => {
     expect(logs).toContainEqual(
       expect.objectContaining({
         message: 'Could not remove an Antigravity sign-in file',
-        data: { file: 'antigravity-acp/antigravity-oauth-token', error: 'EBUSY' },
+        data: { file: `${APP_DATA}/antigravity-oauth-token`, error: 'EBUSY' },
       }),
     )
     // The profile is free again for the retry.
@@ -827,10 +829,10 @@ describe('sign-out', () => {
     await expect(controller().signOut({ geminiDir })).resolves.toMatchObject({ via: 'files' })
   })
 
-  it('does not delete a directory planted under a token name', async () => {
-    await mkdir(join(geminiDir, 'antigravity-acp', 'acp_token.json', 'keep'), { recursive: true })
+  it('does not delete a directory planted under the token name', async () => {
+    await mkdir(join(antigravityTokenPath(geminiDir), 'keep'), { recursive: true })
     await expect(controller().signOut({ geminiDir })).resolves.toMatchObject({ via: 'files' })
-    expect(existsSync(join(geminiDir, 'antigravity-acp', 'acp_token.json', 'keep'))).toBe(true)
+    expect(existsSync(join(antigravityTokenPath(geminiDir), 'keep'))).toBe(true)
   })
 
   it('refuses a second sign-out while one runs', async () => {

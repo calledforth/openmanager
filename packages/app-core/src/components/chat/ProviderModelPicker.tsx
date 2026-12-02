@@ -49,7 +49,13 @@ import {
 export type { ProviderModelGroup, ProviderModelOption }
 
 /** Tab order after Favorites. */
-const PROVIDER_ORDER: readonly ProviderId[] = ['claude', 'cursor', 'opencode', 'codex', 'antigravity']
+const PROVIDER_ORDER: readonly ProviderId[] = [
+  'claude',
+  'cursor',
+  'opencode',
+  'codex',
+  'antigravity',
+]
 
 const FAVORITES_SCOPE = 'favorites'
 type Scope = typeof FAVORITES_SCOPE | ProviderId

@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ModelListing, ModelOption } from '@agentpack/contract'
 import { catalogConfigOptions } from '../catalog-options.js'
 import type { ProbeResult } from '../../session/ProbeRuntime.js'
 import type { ProviderCliDeps } from '../index.js'
+import { findOnPath } from '../acp-launch.js'
 import { execCli } from '../opencode-models.js'
+import { windowsCommandLine } from '../../session/ChildProcessConnection.js'
 import { AuthRequiredError } from '../../core/errors.js'
 import {
   antigravityLoginInstruction,
@@ -53,12 +55,21 @@ export function rememberAntigravityCatalog(
   if (models.length === 0) return
   mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(
-    temporary,
-    JSON.stringify({ version: 1, availableModels: models, currentModelId: listing.currentModelId }),
-    { mode: 0o600 },
-  )
-  renameSync(temporary, file)
+  try {
+    writeFileSync(
+      temporary,
+      JSON.stringify({
+        version: 1,
+        availableModels: models,
+        currentModelId: listing.currentModelId,
+      }),
+      { mode: 0o600 },
+    )
+    renameSync(temporary, file)
+  } catch (error) {
+    rmSync(temporary, { force: true })
+    throw error
+  }
 }
 
 /** The remembered catalog, read defensively: anything malformed costs only
@@ -115,21 +126,25 @@ const VERSION_TIMEOUT_MS = 20_000
 /**
  * The health check: `agy --version`, which answers from the binary alone, in
  * place of starting the ACP server (spawn, handshake, sign-in) every few
- * minutes. It proves the CLI is installed and says which version; whether
- * the user is signed in is found out by the sessions and full probes that
- * start the server anyway, with one exception read from disk: a profile with
- * no sign-in file is certainly not signed in, which is said with the command
- * that signs it in.
+ * minutes. Sign-in is read from disk: no sign-in file is certainly not signed
+ * in, said with the command that signs it in; a sign-in file is taken as
+ * signed in, which a session that finds it expired or revoked corrects (its
+ * `AuthRequiredError` marks the provider unauthenticated until the next
+ * check). Reporting "unknown" instead would leave the provider unavailable to
+ * every composer after each restart.
  */
 export async function checkAntigravityVersion(
   deps: ProviderCliDeps,
   exists: (path: string) => boolean = existsSync,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<ProbeResult> {
   const execFile = deps.execFile ?? execCli
-  const { stdout } = await execFile(deps.command, ['--version'], {
+  const [file, args, verbatim] = versionCommand(deps.command, platform)
+  const { stdout } = await execFile(file, args, {
     windowsHide: true,
     maxBuffer: 64 * 1024,
     timeout: VERSION_TIMEOUT_MS,
+    ...(verbatim ? { windowsVerbatimArguments: true } : {}),
     ...(deps.cwd ? { cwd: deps.cwd } : {}),
     ...(deps.signal ? { signal: deps.signal } : {}),
   })
@@ -143,16 +158,52 @@ export async function checkAntigravityVersion(
         antigravityLoginInstruction({
           command: deps.command,
           geminiDir,
-          platform: process.platform,
+          platform,
         }),
       )
   }
   return {
     agentInfo: { name: 'Antigravity CLI', ...(version ? { version } : {}) },
     authMethods: [],
-    authenticated: false,
-    authUnchecked: true,
+    authenticated: true,
     sessionListAdvertised: false,
     loadSessionAdvertised: true,
+  }
+}
+
+/**
+ * How `<command> --version` is run. Elsewhere, and for an `.exe` on Windows,
+ * directly. A Windows `.cmd`/`.bat` shim cannot be run without a shell, so it
+ * goes through `cmd.exe` the way sessions spawn it (`windowsCommandLine`),
+ * with the arguments passed as written.
+ */
+export function versionCommand(
+  command: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv = process.env,
+): [file: string, args: string[], verbatim: boolean] {
+  if (platform !== 'win32') return [command, ['--version'], false]
+  const resolved = findOnPath(command, env, platform) ?? command
+  if (!/\.(cmd|bat)$/i.test(resolved)) return [resolved, ['--version'], false]
+  const shell = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe'
+  const line = windowsCommandLine(resolved, ['--version'], () => true)
+  return [shell, ['/d', '/s', '/c', `"${line}"`], true]
+}
+
+/**
+ * A model the session does not list. agy 1.4 put the thinking level in the
+ * model id (`gemini-3.8-flash-high`) where 1.5 lists the family
+ * (`gemini-3.8-flash`) and a separate thinking option; the CLI still takes the
+ * old ids, so one that extends a listed id is sent as it is. Anything else
+ * is not on this account, which is said plainly rather than as a failed
+ * config write.
+ */
+export function antigravityUnlistedModel(
+  modelId: string,
+  listed: readonly string[],
+): { send: true } | { refuse: string } {
+  if (listed.some((family) => modelId.startsWith(`${family}-`))) return { send: true }
+  return {
+    refuse: `Antigravity model '${modelId}' is unavailable for this Google account. Select an available model.`,
   }
 }

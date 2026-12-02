@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  ANTIGRAVITY_APP_DATA_DIR,
   AntigravityAuthController,
   antigravityProfilePaths,
   antigravityTokenPath,
@@ -195,11 +196,11 @@ describe('provider sign-in service', () => {
       '--gemini-dir',
       geminiDir(),
       '--app-data-dir',
-      'antigravity-acp',
+      ANTIGRAVITY_APP_DATA_DIR,
       '--login',
     ])
     // The profile was prepared before the CLI ran.
-    expect(existsSync(join(geminiDir(), 'antigravity-acp', 'settings.json'))).toBe(true)
+    expect(existsSync(join(geminiDir(), ANTIGRAVITY_APP_DATA_DIR, 'settings.json'))).toBe(true)
 
     const mine = stateOf(
       (await send(auth, OWNER, 'provider.auth.get', { providerId: 'antigravity' })).result,

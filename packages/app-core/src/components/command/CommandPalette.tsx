@@ -137,7 +137,16 @@ export function CommandPalette({ commands }: CommandPaletteProps = {}) {
               icon: ModelIcon,
               group: 'Actions',
               shortcut: 'mod+shift+m',
-              keywords: ['model', 'provider', 'claude', 'cursor', 'opencode', 'codex', 'antigravity', 'change'],
+              keywords: [
+                'model',
+                'provider',
+                'claude',
+                'cursor',
+                'opencode',
+                'codex',
+                'antigravity',
+                'change',
+              ],
               onSelect: () => void requestPicker('model'),
             },
           ]

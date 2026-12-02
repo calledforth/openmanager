@@ -49,17 +49,16 @@ import { antigravityAcpArgs, antigravityEnvironment, antigravityTokenPath } from
 // ---------------------------------------------------------------------------
 // Profile layout
 
-/** Where a sign-in may be stored, inside the profile. Checked in order. The
- * first is what 1.5.21 opens and its ACP `logout` unlinks (observed with
- * strace; `antigravityTokenPath`); `acp_token.json` is what T3 Code's tests
- * name for earlier 1.5 runtimes. Only existence and size are ever looked at:
- * the contents are a credential and are never read. */
+/** Where the sign-in is stored, inside the profile: the file 1.5.21 opens
+ * and its ACP `logout` unlinks (observed with strace; `antigravityTokenPath`).
+ * T3 Code's tests also name an `acp_token.json`, but under the old
+ * `antigravity-acp` folder, which this profile no longer uses; no runtime has
+ * been seen to write it under `antigravity-cli`, so it is not looked for.
+ * Only existence and size are ever looked at: the contents are a credential
+ * and are never read. */
 function tokenPaths(geminiDir: string): Array<{ name: string; path: string }> {
-  const primary = antigravityTokenPath(geminiDir)
-  return [
-    { name: basename(primary), path: primary },
-    { name: 'acp_token.json', path: appDataPath(geminiDir, 'acp_token.json') },
-  ]
+  const path = antigravityTokenPath(geminiDir)
+  return [{ name: basename(path), path }]
 }
 
 /** A path in the CLI's app-data directory, found from `antigravityTokenPath`
@@ -149,7 +148,7 @@ export function antigravityBrowserHelperCommand(input: {
 // Profile state, without spawning
 
 export type AntigravitySignInStatus =
-  | { signedIn: true; /** Name inside `<geminiDir>/antigravity-acp/`. */ tokenFile: string }
+  | { signedIn: true; /** Name inside the CLI's app-data folder. */ tokenFile: string }
   | { signedIn: false }
 
 /** Whether the profile holds a stored Google sign-in, from the token file's

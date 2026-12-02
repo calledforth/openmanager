@@ -397,7 +397,9 @@ export class AgentRuntime {
           if (result.modes) this.modesByProvider.set(providerId, result.modes)
           this.announceCatalog(providerId, {
             ...(result.agentInfo ? { agentInfo: result.agentInfo } : {}),
-            ...(result.promptCapabilities ? { promptCapabilities: result.promptCapabilities } : {}),
+            ...(result.promptCapabilities
+              ? { promptCapabilities: result.promptCapabilities }
+              : {}),
             ...(result.models ? { models: result.models } : {}),
             ...(result.modes ? { modes: result.modes } : {}),
             ...(result.policy ? { policy: result.policy } : {}),
@@ -563,15 +565,10 @@ export class AgentRuntime {
     let last = reading(service.state)
     service.onStateChange((state) => {
       const now = reading(state)
-      if (now.signIn === last.signIn && (now.label === last.label || now.label === undefined))
-        return
+      if (now.signIn === last.signIn && (now.label === last.label || now.label === undefined)) return
       last = now
       if (now.signIn === 'signed_out')
-        this.health.observeAuthRequired(
-          service.providerId,
-          CODEX_SIGNED_OUT_MESSAGE,
-          CODEX_LOGIN_HINT,
-        )
+        this.health.observeAuthRequired(service.providerId, CODEX_SIGNED_OUT_MESSAGE, CODEX_LOGIN_HINT)
       else if (now.signIn === 'signed_in' || now.signIn === 'not_required')
         this.health.observeAuthenticated(service.providerId, undefined, now.label)
     })
@@ -1203,14 +1200,13 @@ export class AgentRuntime {
    * prompt is queued, and a turn already in flight can hold the queue for
    * minutes. Applying config here and dispatching later means a second prompt
    * arriving in between decides what model the first one runs on. */
-  async prompt(args: RuntimeSessionArgs & PromptArgs): Promise<SessionResult> {
+  async prompt(
+    args: RuntimeSessionArgs & PromptArgs,
+  ): Promise<SessionResult> {
     // An operation runs only on a provider that offers it: anywhere else the
     // command would reach the agent as a prompt it was never meant to be.
     const operation = args.operation
-    if (
-      operation &&
-      !this.configs[args.providerId].capabilities.operations?.includes(operation.kind)
-    )
+    if (operation && !this.configs[args.providerId].capabilities.operations?.includes(operation.kind))
       this.missing(args, 'operations', `run ${operation.kind}`)
     const session = await this.openSession(args, false)
     const key = args.threadId
@@ -1230,7 +1226,14 @@ export class AgentRuntime {
   }
 
   private async runPrompt(args: RuntimeSessionArgs & PromptArgs): Promise<void> {
-    const entry = this.entry(args)
+    // The process this prompt was queued behind may be gone by now (a
+    // cancelled turn whose process was replaced, a crash): reopen the
+    // session the way any other use of a dead thread does.
+    const existing = this.registry.get(args.threadId)
+    const entry =
+      existing && isRuntimeAlive(existing.runtime.phase)
+        ? this.entry(args)
+        : await this.liveEntry(args)
     const userMessageId = args.userMessageId ?? `agent_usr_${crypto.randomUUID()}`
     // Re-resolved here rather than reused from `openSession`: this runs when
     // the turn ahead of it has finished, which may be minutes later, and the
