@@ -192,6 +192,33 @@ export function lineageRows(
   return rows
 }
 
+/**
+ * Which subagents matter most right now, for a short list that shows only a
+ * few: one that needs an approval, then one asking a question, then those
+ * working, then failed, done and stopped. (The order T3 Code gives its
+ * threads.) Within a rank the newest first, by when it started, so the list
+ * does not reshuffle as they report progress.
+ */
+export function lineageSpotlight(lineage: Lineage, count: number): LineageNode[] {
+  const rank = (node: LineageNode): number => {
+    switch (node.tone) {
+      case 'waiting':
+        return node.waitingOn === 'question' ? 1 : 0
+      case 'running':
+        return 2
+      case 'failed':
+        return 3
+      case 'done':
+        return 4
+      case 'stopped':
+        return 5
+    }
+  }
+  return [...lineage.all]
+    .sort((left, right) => rank(left) - rank(right) || startOf(right).localeCompare(startOf(left)))
+    .slice(0, count)
+}
+
 // ─── What the list shows, and when ──────────────────────────────────────────
 //
 // Shared by every surface that draws the open chat's subagents (web's rail
@@ -201,7 +228,9 @@ export function lineageRows(
 export const ALL_DONE_LINGER_MS = 6_000
 
 export type LineagePhase =
-  { kind: 'idle' } | { kind: 'live' } | { kind: 'done'; keys: ReadonlySet<string> }
+  | { kind: 'idle' }
+  | { kind: 'live' }
+  | { kind: 'done'; keys: ReadonlySet<string> }
 
 /**
  * Whether the list shows, and for which subagents: while any is live, and

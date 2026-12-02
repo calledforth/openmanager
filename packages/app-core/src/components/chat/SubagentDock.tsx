@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   CaretDownIcon,
@@ -39,6 +39,7 @@ import {
   lineageNodeDetail,
   lineagePhaseRows,
   lineageRows,
+  lineageSpotlight,
   useLineagePhase,
   type Lineage,
   type LineageNode,
@@ -517,16 +518,120 @@ function EnvironmentSubagentRail() {
   )
 }
 
-/** Whether the card was left open: a per-browser convenience, so it may not be there. */
+/** What the user last chose for the card: per-browser conveniences, so they may not be there. */
 const RAIL_OPEN_KEY = 'openmanager:chat-rail-open'
+const RAIL_ALL_PRS_KEY = 'openmanager:chat-rail-all-prs'
+const RAIL_LINEAGE_KEY = 'openmanager:chat-rail-lineage'
 
-function readRailOpen(fallback: boolean): boolean {
+function readChoice(key: string): boolean | undefined {
   try {
-    const stored = localStorage.getItem(RAIL_OPEN_KEY)
-    return stored === null ? fallback : stored === '1'
+    const stored = localStorage.getItem(key)
+    return stored === null ? undefined : stored === '1'
   } catch {
-    return fallback
+    return undefined
   }
+}
+
+function writeChoice(key: string, value: boolean) {
+  try {
+    localStorage.setItem(key, value ? '1' : '0')
+  } catch {
+    /* the choice just does not outlive the page */
+  }
+}
+
+/** A choice kept across chats and reloads; `undefined` until the user makes one. */
+function useChoice(key: string, initial?: boolean) {
+  const [value, setValue] = useState(() => initial ?? readChoice(key))
+  const choose = (next: boolean) => {
+    setValue(next)
+    writeChoice(key, next)
+  }
+  return [value, choose] as const
+}
+
+/** How many pull requests and subagents the card shows before "more". */
+const PEEK = 2
+/** The pane width from which the opened card (14rem here, 17rem from 84rem of pane) fits in
+ * the gutter beside the conversation. */
+const ROOMY_FROM_REM = 77
+
+/** Whether the pane is wide enough for the opened card to sit clear of the conversation. */
+function useRoomy(paneRef: React.RefObject<HTMLDivElement | null>): boolean {
+  const [roomy, setRoomy] = useState(true)
+  useLayoutEffect(() => {
+    const pane = paneRef.current
+    if (!pane || typeof ResizeObserver === 'undefined') return
+    const measure = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+      setRoomy(pane.clientWidth >= ROOMY_FROM_REM * rem)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(pane)
+    return () => observer.disconnect()
+  }, [paneRef])
+  return roomy
+}
+
+/**
+ * Pull requests in the order they matter: open ones with failing checks,
+ * then open, draft, merged and closed; the newest link first within each.
+ */
+export function orderPullRequests(
+  pullRequests: readonly PullRequestSummary[],
+): PullRequestSummary[] {
+  const rank = (pr: PullRequestSummary): number => {
+    switch (pr.state) {
+      case 'open':
+        return pr.checks === 'failing' ? 0 : 1
+      case 'draft':
+        return 2
+      case 'merged':
+        return 3
+      case 'closed':
+        return 4
+      default:
+        return 2
+    }
+  }
+  return [...pullRequests].sort(
+    (left, right) => rank(left) - rank(right) || right.linkedAt.localeCompare(left.linkedAt),
+  )
+}
+
+/** The quiet button under a short list: show the rest, or put it away again. */
+function MoreButton({
+  expanded,
+  onToggle,
+  more,
+  less = 'Show less',
+  controls,
+}: {
+  expanded: boolean
+  onToggle: () => void
+  more: string
+  less?: string
+  controls: string
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      aria-controls={controls}
+      onClick={onToggle}
+      className="mt-0.5 flex h-6 w-full cursor-pointer items-center gap-1 rounded-md pr-2 pl-1.5 text-left text-[var(--basis-text-faint)] outline-none transition-colors duration-100 hover:bg-[var(--basis-surface-hover)] hover:text-[var(--basis-text-muted)] focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <CaretDownIcon
+        aria-hidden
+        className={cn(
+          'size-3 shrink-0 transition-transform duration-200',
+          expanded && 'rotate-180',
+        )}
+      />
+      <span className="text-ui-xs">{expanded ? less : more}</span>
+    </button>
+  )
 }
 
 /** How many subagents the folded card draws as pips before it counts the rest. */
@@ -605,14 +710,21 @@ function railSummary(lineage: Lineage, pullRequests: readonly PullRequestSummary
  * pane, over the gutter beside the conversation. It takes no room of its own,
  * so nothing in the pane moves when it appears, opens or goes.
  *
- * Folded (as it starts), it is one 28px row: how many pull requests the chat
- * links, and a dot per subagent in the colour of its state. Opened, it lists
- * the pull requests, then the lineage: the chat at the head and every
- * subagent it started hanging off it, nested under whoever started them, the
- * branches lit where they lead to live work. It never grows past a fixed
- * height; a long tree scrolls inside it. Shown only where the pane is wide
- * enough (a container query on the pane); below that the strip above the
- * composer says how the subagents stand.
+ * Opened, it is a short list: the two pull requests that matter most (a
+ * failing open one first), with "more" for the rest, then the two subagents
+ * that matter most (one that needs you, then those working), with a button
+ * that opens the whole lineage: the chat at the head and every subagent it
+ * started hanging off it, nested under whoever started them, the branches
+ * lit where they lead to live work. It never grows past a fixed height; a
+ * long tree scrolls inside it.
+ *
+ * Folded, it is one 28px row: how many pull requests, and a dot per
+ * subagent in the colour of its state. It starts opened where the pane is
+ * wide enough for the card to sit clear of the conversation, and folded on a
+ * narrower one, where opened it floats over the conversation's edge; what
+ * the user then chooses stands. Shown only from 64rem of pane (a container
+ * query); below that the strip above the composer says how the subagents
+ * stand.
  */
 export function SubagentRail({
   lineage,
@@ -620,6 +732,7 @@ export function SubagentRail({
   onOpenPullRequest,
   rootTitle,
   defaultOpen,
+  defaultExpanded,
 }: {
   lineage: Lineage
   pullRequests?: readonly PullRequestSummary[]
@@ -628,17 +741,28 @@ export function SubagentRail({
   rootTitle?: string
   /** Start opened or folded, whatever was last chosen. Left out, the last choice stands. */
   defaultOpen?: boolean
+  /** Start with every pull request and the whole lineage shown, whatever was last chosen. */
+  defaultExpanded?: boolean
 }) {
-  const [open, setOpen] = useState(() => defaultOpen ?? readRailOpen(false))
-  const toggle = () => {
-    const next = !open
-    setOpen(next)
-    try {
-      localStorage.setItem(RAIL_OPEN_KEY, next ? '1' : '0')
-    } catch {
-      /* the choice just does not outlive the page */
-    }
-  }
+  const paneRef = useRef<HTMLDivElement>(null)
+  const roomy = useRoomy(paneRef)
+  const [chosenOpen, setOpen] = useChoice(RAIL_OPEN_KEY, defaultOpen)
+  const open = chosenOpen ?? roomy
+  const toggle = () => setOpen(!open)
+  const [allPrs = false, setAllPrs] = useChoice(RAIL_ALL_PRS_KEY, defaultExpanded)
+  const [wholeLineage = false, setWholeLineage] = useChoice(RAIL_LINEAGE_KEY, defaultExpanded)
+  const ordered = orderPullRequests(pullRequests)
+  const shownPrs = allPrs ? ordered : ordered.slice(0, PEEK)
+  const nested = lineage.all.some((node) => node.depth > 1)
+  // Two or fewer with no nesting is the whole lineage already.
+  const foldable = lineage.all.length > PEEK || nested
+  const tree = wholeLineage && foldable
+  const spotlight = lineageSpotlight(lineage, PEEK).map((node) => ({
+    node: { ...node, depth: 1, children: [] },
+    last: true,
+    rails: [],
+  }))
+  const hiddenAgents = lineage.all.length - spotlight.length
   const now = useTick(open && lineage.live.length > 0)
   const reduceMotion = useReducedMotion()
   const rows = lineageRows(lineage, true)
@@ -647,7 +771,7 @@ export function SubagentRail({
   const hasContent = lineage.all.length > 0 || pullRequests.length > 0
   const ease = [0.22, 1, 0.36, 1] as const
   return (
-    <div className="pointer-events-none absolute inset-0 z-10 @container/pane">
+    <div ref={paneRef} className="pointer-events-none absolute inset-0 z-10 @container/pane">
       {hasContent ? (
         <motion.aside
           key="rail"
@@ -657,7 +781,7 @@ export function SubagentRail({
           initial={reduceMotion ? false : { opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: reduceMotion ? 0 : 0.2, ease }}
-          className="pointer-events-auto absolute top-11 right-3 hidden max-h-[min(24rem,calc(100%-var(--chat-composer-height,8rem)-4rem))] max-w-[17rem] flex-col overflow-hidden rounded-[14px] bg-float shadow-float-rest @min-[64rem]/pane:flex"
+          className="pointer-events-auto absolute top-11 right-3 hidden max-h-[min(24rem,calc(100%-var(--chat-composer-height,8rem)-4rem))] flex-col overflow-hidden rounded-[14px] bg-float shadow-float-rest [--rail-width:14rem] @min-[64rem]/pane:flex @min-[84rem]/pane:[--rail-width:17rem]"
         >
           <button
             type="button"
@@ -716,25 +840,35 @@ export function SubagentRail({
               <motion.div
                 key="body"
                 id="chat-rail-body"
-                initial={reduceMotion ? false : { height: 0, width: 0, opacity: 0 }}
-                animate={{ height: 'auto', width: '17rem', opacity: 1 }}
-                exit={{ height: 0, width: 0, opacity: 0 }}
+                initial={reduceMotion ? false : { height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
                 transition={{ duration: reduceMotion ? 0 : 0.22, ease }}
                 className="custom-scrollbar min-h-0 overflow-x-hidden overflow-y-auto"
               >
-                <div className="flex w-[17rem] flex-col px-1 pb-1.5">
+                <div className="flex w-(--rail-width) flex-col px-1 pb-1.5">
                   {pullRequests.length > 0 ? (
                     <section aria-label="Pull requests" className="flex flex-col pt-1">
                       <div className="px-1.5 pb-0.5 text-[10px] font-medium tracking-[0.06em] text-[var(--basis-text-faint)] uppercase">
                         Pull requests
                       </div>
-                      {pullRequests.map((pr) => (
-                        <PullRequestRow
-                          key={pullRequestKey(pr)}
-                          pr={pr}
-                          onOpen={onOpenPullRequest}
+                      <div id="chat-rail-prs" className="flex flex-col">
+                        {shownPrs.map((pr) => (
+                          <PullRequestRow
+                            key={pullRequestKey(pr)}
+                            pr={pr}
+                            onOpen={onOpenPullRequest}
+                          />
+                        ))}
+                      </div>
+                      {ordered.length > PEEK ? (
+                        <MoreButton
+                          expanded={allPrs}
+                          onToggle={() => setAllPrs(!allPrs)}
+                          more={`${ordered.length - PEEK} more`}
+                          controls="chat-rail-prs"
                         />
-                      ))}
+                      ) : null}
                     </section>
                   ) : null}
                   {rows.length > 0 ? (
@@ -748,7 +882,7 @@ export function SubagentRail({
                     >
                       <div className="flex items-baseline justify-between gap-3 px-1.5 pb-0.5 whitespace-nowrap">
                         <span className="text-[10px] font-medium tracking-[0.06em] text-[var(--basis-text-faint)] uppercase">
-                          Lineage
+                          {tree ? 'Lineage' : 'Subagents'}
                         </span>
                         <span
                           className="truncate text-ui-xs tabular-nums"
@@ -761,7 +895,21 @@ export function SubagentRail({
                           {lineageCounts(lineage)}
                         </span>
                       </div>
-                      <SubagentList rows={rows} now={now} root={rootTitle ?? 'This chat'} />
+                      <div id="chat-rail-lineage" className="flex flex-col">
+                        {tree ? (
+                          <SubagentList rows={rows} now={now} root={rootTitle ?? 'This chat'} />
+                        ) : (
+                          <SubagentList rows={spotlight} now={now} />
+                        )}
+                      </div>
+                      {foldable ? (
+                        <MoreButton
+                          expanded={tree}
+                          onToggle={() => setWholeLineage(!tree)}
+                          more={hiddenAgents > 0 ? `${hiddenAgents} more · lineage` : 'Lineage'}
+                          controls="chat-rail-lineage"
+                        />
+                      ) : null}
                     </section>
                   ) : null}
                 </div>

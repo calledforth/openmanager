@@ -279,6 +279,25 @@ const RAIL_PULL_REQUESTS: PullRequestSummary[] = [
     syncedAt: null,
     problem: null,
   },
+  ...[402, 397].map(
+    (number, index): PullRequestSummary => ({
+      url: `https://github.com/acme/openmanager/pull/${number}`,
+      repository: 'acme/openmanager',
+      number,
+      linkedAt: `2026-11-1${index}T10:00:00.000Z`,
+      title:
+        index === 0 ? 'Cookie: SameSite=Strict on the session' : 'Auth: map verifySession callers',
+      state: index === 0 ? 'draft' : 'merged',
+      labels: [],
+      checks: null,
+      reviewDecision: null,
+      additions: null,
+      deletions: null,
+      updatedAt: null,
+      syncedAt: null,
+      problem: null,
+    }),
+  ),
 ]
 
 const railLineage = () =>
@@ -313,12 +332,30 @@ export const RightColumn: Story = {
         pullRequests={RAIL_PULL_REQUESTS}
         onOpenPullRequest={() => undefined}
         defaultOpen
+        defaultExpanded={false}
       />
     </RailFrame>
   ),
 }
 
-/** As it starts: one small row, a count of pull requests and a dot per subagent. */
+/** The whole of it: every pull request and the lineage opened. */
+export const RightColumnExpanded: Story = {
+  name: 'Right column: everything',
+  render: ({ scheme }) => (
+    <RailFrame scheme={scheme}>
+      <SubagentRail
+        lineage={railLineage()}
+        rootTitle="Ship the billing migration"
+        pullRequests={RAIL_PULL_REQUESTS}
+        onOpenPullRequest={() => undefined}
+        defaultOpen
+        defaultExpanded
+      />
+    </RailFrame>
+  ),
+}
+
+/** Folded: one small row, a count of pull requests and a dot per subagent. */
 export const RightColumnFolded: Story = {
   name: 'Right column: folded',
   render: ({ scheme }) => (
