@@ -195,6 +195,35 @@ describe('an earlier error is never this turn’s', () => {
 })
 
 describe('the outcome read and the turn', () => {
+  it('a Stop while the baseline is read keeps the prompt from being sent', async () => {
+    let release: (() => void) | undefined
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' }))
+    const cancel = vi.fn(async () => undefined)
+    const tracker = createAntigravityTurnTracker()
+    const config: AcpProviderConfig = {
+      ...antigravity,
+      session: (context) => ({
+        ...antigravity.session!(context),
+        turnStarting: async (turn: AcpTurnStart) => {
+          await new Promise<void>((resolve) => (release = resolve))
+          return tracker.turnStarting(turn)
+        },
+        turnOutcome: tracker.turnOutcome,
+      }),
+    }
+    const { runtime, events } = build({ prompt, cancel }, { config })
+    const turn = outcomeOf(runtime.prompt(send))
+    await vi.waitFor(() => expect(release).not.toBe(undefined))
+    await runtime.cancel()
+    release!()
+    expect(await turn).toBe('completed')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+    expect(of(events, 'prompt_completed').map((event) => event.data)).toEqual([
+      { stopReason: 'cancelled' },
+    ])
+  })
+
   it('files the quota under the model the turn was sent on', async () => {
     const built = build({
       prompt: async () => {
@@ -335,9 +364,12 @@ describe('other errors a turn ended on', () => {
       message: 'Verify your Google account, then retry this turn.',
       problem: {
         code: 'unauthorized',
-        detail: 'Verify it at https://accounts.google.com/signin/continue?plt=x',
+        detail:
+          'Open https://accounts.google.com/signin/continue in a browser signed in to that account, or run agy in a terminal to get the link.',
       },
     })
+    // The one-time flow token in the link's query never reaches the transcript.
+    expect(JSON.stringify(error)).not.toContain('plt=x')
   })
 
   it('says a conversation with a broken thinking signature cannot go on', async () => {

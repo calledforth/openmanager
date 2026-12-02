@@ -247,6 +247,8 @@ describe('readAntigravityUsage', () => {
       'plan',
       '--print-timeout',
       '30s',
+      '--settings',
+      '{"disableSlashCommands":false}',
     ])
     const { root, geminiDir } = antigravityProfilePaths(stateDir)
     const run = options as unknown as { cwd: string; env: Record<string, string> }
@@ -413,5 +415,89 @@ describe('readAntigravityUsage', () => {
     await expect(
       readAntigravityUsage(deps(execFile), { now: () => NOW, env: {} }),
     ).rejects.toThrow()
+  })
+})
+
+describe('re-review regressions', () => {
+  it('keeps the sign-in stamp across an in-place rewrite', () => {
+    signIn()
+    const before = signInStamp(stateDir)
+    writeFileSync(tokenPath(), 'rewritten in place')
+    expect(signInStamp(stateDir)).toBe(before)
+  })
+
+  it('never runs print mode when its memory cannot be written, so a refusal could not stick', async () => {
+    signIn()
+    // A folder where the memory file goes: it can be neither written nor read.
+    mkdirSync(antigravityUsageMemoryPath(stateDir), { recursive: true })
+    rememberAntigravityVersion('/opt/agy', '1.5.21')
+    const execFile = cli(async () => ({ stdout: PROMPTED }))
+    for (let read = 0; read < 3; read += 1)
+      expect((await readAntigravityUsage(deps(execFile), { env: {} })).outcome).toBe('ok')
+    expect(usageCalls(execFile)).toHaveLength(0)
+  })
+
+  it('keeps a refusal in the process even when the memory loses it', async () => {
+    signIn()
+    rememberAntigravityVersion('/opt/agy', '1.5.21')
+    const execFile = cli(async () => ({ stdout: PROMPTED }))
+    await expect(readAntigravityUsage(deps(execFile), { env: {} })).rejects.toThrow('as a prompt')
+    // The memory file is lost (another process rewrote it, a disk error).
+    rmSync(antigravityUsageMemoryPath(stateDir))
+    expect((await readAntigravityUsage(deps(execFile), { env: {} })).outcome).toBe('ok')
+    expect(usageCalls(execFile)).toHaveLength(1)
+  })
+
+  it('forgets a cached version when the health check prints something else', async () => {
+    rememberAntigravityVersion('/opt/agy', '1.5.21\n')
+    const { rememberedAntigravityVersion } =
+      await import('../../session/antigravity/antigravity-usage-read.js')
+    const execFile = vi.fn<ExecFile>(async () => ({ stdout: 'antigravity version 1.0.9 (abc)\n' }))
+    signIn()
+    await checkAntigravityVersion(deps(execFile), () => true, 'linux')
+    expect(rememberedAntigravityVersion('/opt/agy')).toBeUndefined()
+  })
+
+  it('does not refuse /usage for a turn that started and ended during a failed run', async () => {
+    signIn()
+    rememberAntigravityVersion('/opt/agy', '1.5.21')
+    const tracker = createAntigravityTurnTracker()
+    const execFile = cli(async () => {
+      // A user's turn runs meanwhile and its subagent opens a conversation.
+      await tracker.turnStarting({
+        sessionId: 'session-1',
+        stateDir,
+        signal: new AbortController().signal,
+      })
+      mkdirSync(conversations(), { recursive: true })
+      writeFileSync(join(conversations(), 'subagent-xyz.db'), '')
+      tracker.turnEnded()
+      throw Object.assign(new Error('timed out'), { stdout: '' })
+    })
+    await expect(readAntigravityUsage(deps(execFile), { env: {} })).rejects.toThrow()
+    expect(readAntigravityUsageMemory(stateDir).printRefused).toBeUndefined()
+  })
+
+  it('drops remembered quotas when sign-in names another tier', () => {
+    signIn()
+    antigravityHandshake('authenticate', tier('Google AI Pro'), { stateDir })
+    remember({
+      plan: 'Google AI Pro',
+      tierId: 'x',
+      quotas: {
+        'model:a': {
+          observation: { windowId: 'model:a', label: 'Quota · A', group: 'other' },
+          at: NOW,
+        },
+      },
+    })
+    antigravityHandshake('authenticate', tier('Google AI Pro'), { stateDir })
+    expect(Object.keys(readAntigravityUsageMemory(stateDir).quotas)).toEqual(['model:a'])
+    antigravityHandshake(
+      'authenticate',
+      { _meta: { antigravity: { tier: { name: 'Free', id: 'free-tier' } } } },
+      { stateDir },
+    )
+    expect(readAntigravityUsageMemory(stateDir)).toMatchObject({ plan: 'Free', quotas: {} })
   })
 })

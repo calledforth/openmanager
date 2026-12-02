@@ -9,8 +9,9 @@ import {
 
 /**
  * A full read of Antigravity's plan limits: the CLI's own `/usage` in print
- * mode, `agy -p "/usage" --output-format json --mode plan --print-timeout 30s`,
- * in a short-lived process of its own.
+ * mode, `agy -p "/usage" --output-format json --mode plan --print-timeout 30s
+ * --settings '{"disableSlashCommands":false}'`, in a short-lived process of
+ * its own.
  *
  * The CLI answers its read-only slash commands in print mode without a turn,
  * without quota spent and without a conversation left behind (1.1.11). Before
@@ -28,15 +29,18 @@ import {
  */
 
 /** The first release with everything the read relies on: print-mode
- * slash commands (1.1.11), `--mode` honoured in print mode (1.1.12) and
- * `--print-timeout` returning what it has (1.1.28). */
-export const ANTIGRAVITY_PRINT_COMMANDS_SINCE = [1, 1, 28] as const
+ * slash commands (1.1.11), `--mode` honoured in print mode (1.1.12),
+ * `--print-timeout` returning what it has (1.1.28), and `--settings` (named
+ * in the changelog from 1.5.8 on; no earlier release is assumed to have it). */
+export const ANTIGRAVITY_PRINT_COMMANDS_SINCE = [1, 5, 8] as const
 /** Print mode starts the CLI's whole harness (seconds), then one call to
  * Google. */
 export const ANTIGRAVITY_USAGE_TIMEOUT_MS = 45_000
 const PRINT_TIMEOUT = '30s'
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 const KILL_GRACE_MS = 2_000
+/** How long a run waits, after the CLI exits or is stopped, for its pipes. */
+const SETTLE_GRACE_MS = 500
 /** What the CLI prints, instead of answering, when its sign-in is missing,
  * expired or revoked; it then waits 60 s for a pasted code. */
 const SIGN_IN_PROMPT =
@@ -51,6 +55,10 @@ export const ANTIGRAVITY_USAGE_ARGS = [
   'plan',
   '--print-timeout',
   PRINT_TIMEOUT,
+  // A user's own `disableSlashCommands` would send `/usage` to the model as
+  // text; for this run only, slash commands are on.
+  '--settings',
+  '{"disableSlashCommands":false}',
 ] as const
 
 /** One run of the CLI: what it printed, however it ended. */
@@ -142,11 +150,16 @@ export async function readAntigravityUsageLimits(
 /**
  * Run the CLI once, streaming. Stdin is closed, so nothing waits on it; the
  * run is stopped at its deadline, when `signal` aborts, or as soon as the CLI
- * asks for a sign-in instead of answering, and rejects only once everything
- * it started is gone: the whole process group on POSIX (it is spawned as a
- * group leader), the whole tree on Windows (`taskkill /T`). A non-zero exit
- * still resolves with what was printed: the CLI exits 1 or 2 with its
- * envelope on stdout.
+ * asks for a sign-in instead of answering. Stopping kills the whole process
+ * group on POSIX (the CLI is spawned as a group leader), even after the CLI
+ * itself has exited, so a child it left behind goes too; the whole tree on
+ * Windows (`taskkill /T`).
+ *
+ * The run settles when the CLI exits, after a short grace for its output to
+ * drain: a child that keeps its stdout open cannot hold it. Whatever happens,
+ * it settles by its deadline plus `SETTLE_GRACE_MS`. A non-zero exit still
+ * resolves with what was printed: the CLI exits 1 or 2 with its envelope on
+ * stdout.
  */
 export const runPrint: PrintRunner = (file, args, options) =>
   new Promise((resolve, reject) => {
@@ -171,10 +184,30 @@ export const runPrint: PrintRunner = (file, args, options) =>
     let size = 0
     let stopped: Error | undefined
     let tree: Promise<void> = Promise.resolve()
+    let settled = false
+    const timers: Array<ReturnType<typeof setTimeout>> = []
+    const later = (ms: number, run: () => void): void => {
+      const timer = setTimeout(run, ms)
+      timer.unref?.()
+      timers.push(timer)
+    }
+    const settle = (outcome: { exitCode: number | null } | { error: Error }): void => {
+      if (settled) return
+      settled = true
+      for (const timer of timers) clearTimeout(timer)
+      options.signal?.removeEventListener('abort', onAbort)
+      // Whatever the CLI left running goes with it.
+      tree = tree.then(() => killGroup(child, posix))
+      if ('error' in outcome) void tree.then(() => reject(outcome.error))
+      else if (stopped) void tree.then(() => reject(stopped))
+      else resolve({ stdout, exitCode: outcome.exitCode })
+    }
     const stop = (reason: Error): void => {
-      if (stopped || child.exitCode !== null || child.signalCode !== null) return
+      if (stopped || settled) return
       stopped = reason
       tree = killGroup(child, posix)
+      // The CLI may already have exited; the run ends now either way.
+      later(SETTLE_GRACE_MS, () => settle({ exitCode: child.exitCode }))
     }
     const watch = (text: string): void => {
       // Only the recent text, so a prompt split across chunks still matches.
@@ -190,26 +223,24 @@ export const runPrint: PrintRunner = (file, args, options) =>
       watch(text)
     })
     child.stderr?.on('data', watch)
-    const timer = setTimeout(
-      () => stop(new Error(`Antigravity did not answer /usage within ${options.timeoutMs}ms`)),
-      options.timeoutMs,
+    later(options.timeoutMs, () =>
+      stop(new Error(`Antigravity did not answer /usage within ${options.timeoutMs}ms`)),
     )
-    timer.unref?.()
+    // An outer bound that holds whatever the process and its pipes do.
+    later(options.timeoutMs + SETTLE_GRACE_MS + KILL_GRACE_MS, () =>
+      settle({
+        error:
+          stopped ?? new Error(`Antigravity did not answer /usage within ${options.timeoutMs}ms`),
+      }),
+    )
     const onAbort = (): void => stop(new Error('The usage read was stopped'))
     if (options.signal?.aborted) onAbort()
     else options.signal?.addEventListener('abort', onAbort, { once: true })
-    child.once('error', (error) => {
-      clearTimeout(timer)
-      options.signal?.removeEventListener('abort', onAbort)
-      reject(error)
-    })
-    child.once('close', (exitCode) => {
-      clearTimeout(timer)
-      options.signal?.removeEventListener('abort', onAbort)
-      const reason = stopped
-      if (reason) void tree.then(() => reject(reason))
-      else resolve({ stdout, exitCode })
-    })
+    child.once('error', (error) => settle({ error }))
+    // Exited: its output drains for a moment, then the run settles even if a
+    // child still holds the pipes.
+    child.once('exit', (exitCode) => later(SETTLE_GRACE_MS, () => settle({ exitCode })))
+    child.once('close', (exitCode) => settle({ exitCode }))
   })
 
 function killGroup(child: ChildProcess, posix: boolean): Promise<void> {
@@ -220,10 +251,11 @@ function killGroup(child: ChildProcess, posix: boolean): Promise<void> {
       // The negative pid is the group: the CLI and its language server.
       process.kill(-pid, 'SIGKILL')
     } catch {
-      child.kill('SIGKILL')
+      // The group is gone already.
     }
     return Promise.resolve()
   }
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   return treeKiller(KILL_GRACE_MS)(pid).then((gone) => {
     if (!gone) child.kill()
   })
@@ -235,7 +267,10 @@ const versions = new Map<string, string>()
 
 export function rememberAntigravityVersion(command: string, stdout: string): void {
   const version = antigravityVersionOf(stdout)
+  // Output that is not a bare version (another build, a downgrade's banner)
+  // leaves nothing behind: the read then asks `agy --version` itself.
   if (version) versions.set(command, version)
+  else versions.delete(command)
 }
 
 export function rememberedAntigravityVersion(command: string): string | undefined {

@@ -265,7 +265,8 @@ feed it:
   used-up quota among them, as an ordinary reply and `end_turn` (a quota also as `refusal`);
   only its session log (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error
   step last) says so. Just before each prompt is sent the log's last step is taken as the
-  turn's baseline (bounded to `TURN_START_TIMEOUT_MS`, 1 s); after the prompt answers, before
+  turn's baseline (bounded to `TURN_START_TIMEOUT_MS`, 1 s; the prompt still counts as on its
+  way, so a Stop meanwhile keeps it from being sent); after the prompt answers, before
   the turn is reported complete, the last step is read again (bounded to
   `TURN_OUTCOME_TIMEOUT_MS`, 2 s). Only a step past the baseline is the turn's own, so an error
   an earlier turn ended on, in this process or another (a restart, a resume, a cancelled turn),
@@ -283,7 +284,8 @@ feed it:
   - `RATE_LIMIT_EXCEEDED` is `rate_limited` and leaves the limits alone.
   - Any other error step fails the turn with the CLI's own message, bounded and stripped of
     control characters (ported from T3 Code): `server_error` or `overloaded` for 5xx, to retry;
-    `unauthorized` asking to verify the Google account for `VALIDATION_REQUIRED`; a conversation
+    `unauthorized` asking to verify the Google account for `VALIDATION_REQUIRED` (the link's
+    origin and path only: its query carries a one-time flow token); a conversation
     whose saved thinking signature the model rejects is said to be unable to go on; anything
     else is `unknown` with a generic message.
   - The reads are synchronous (`node:sqlite`), read-only, with a 100 ms busy timeout. The CLI
@@ -298,11 +300,14 @@ feed it:
 - **Memory.** The plan and remembered quotas live in `<root>/openmanager-usage.json`, stamped
   with the token file's identity (inode and birth time: the CLI's in-place refreshes keep them, a
   sign-out and sign-in does not). Another sign-in, or none, finds nothing remembered, so another
-  account never shows the previous one's plan. A `/usage` read that shows quota left everywhere
+  account never shows the previous one's plan. Limits: without a file-system birth time Node
+  reports the change time, so each refresh forgets the memory (safe); with a zero inode and no
+  birth time an account switch can go unseen by the stamp. `authenticate` or a session naming
+  another tier (name or id) drops the remembered quotas either way. A `/usage` read that shows quota left everywhere
   drops quotas a turn hit before it.
 
 **The CLI's own `/usage`.** `agy -p "/usage" --output-format json --mode plan --print-timeout
-30s` answers without a turn (`{ groups: [{ name, buckets: [{ id, name, window,
+30s --settings '{"disableSlashCommands":false}'` answers without a turn (`{ groups: [{ name, buckets: [{ id, name, window,
 remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
 
 - **Same sign-in.** Print mode takes no `--gemini-dir` or `--app-data-dir`: it reads
@@ -319,18 +324,22 @@ remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
   project's `.agents`, skills or hooks are loaded and no workspace skill named `usage` can stand
   in for the command. `--mode plan` (print mode honours `--mode` since 1.1.12; headless runs
   otherwise start in Auto since 1.5.7) and `--print-timeout 30s` bound what a run could do.
-  `--disable-slash-commands` is not passed: it would turn `/usage` itself into a prompt.
-- **Version gate.** Never on a CLI older than 1.1.28 (print-mode commands 1.1.11, `--mode` 1.1.12,
-  `--print-timeout` returning what it has 1.1.28), a prerelease of it, or one whose version is
-  unknown: those take the command as a prompt. The version is what the health check's `agy
+  `--settings '{"disableSlashCommands":false}'` overrides, for this run only, a user setting
+  that would send `/usage` to the model as text; `--disable-slash-commands` is never passed.
+- **Version gate.** Never on a CLI older than 1.5.8 (print-mode commands 1.1.11, `--mode` 1.1.12,
+  `--print-timeout` returning what it has 1.1.28, `--settings` named in the changelog from 1.5.8
+  on), a prerelease of it, or one whose version is unknown. A health check whose output is not a
+  bare version clears the remembered one, so a downgrade is seen. The version is what the health check's `agy
   --version` printed (a bare `1.5.21`), run the same way (`versionCommand`, a Windows `.cmd`
   through `cmd.exe`); the read asks again only when the health check has not run.
 - **Never as a prompt twice.** An envelope that reports a turn (`num_turns`, a
   `conversation_id`, as numbers or strings) is a prompt. So is a run that never answered and left
   a conversation log behind that none of our sessions owns, while none of our turns ran (a
-  subagent's log during a turn is not counted). Either way `/usage` is refused for that CLI
-  version, kept in the memory across restarts, and logged as "/usage disabled: this CLI ran it
-  as a prompt".
+  subagent's log during a turn is not counted: any turn that started during the run, however
+  short, makes it not quiet). Either way `/usage` is refused for that CLI version, in the process
+  and in the memory across restarts, and logged as "/usage disabled: this CLI ran it as a
+  prompt". The memory must be writable for print mode to run at all, so a refusal can always
+  stick (fail closed).
 - **Sign-in prompts.** With a token that has expired or been revoked the CLI prints a Google
   link and waits 60 s for a code. The run watches its output and stops at once, as not signed
   in.
@@ -341,7 +350,9 @@ remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
   failed read, never "no plan limits"; `unavailable` is only the CLI saying the account has no
   quota (an API key) or well-formed groups with no bucket that applies.
 - **Processes.** The run is a process group of its own on POSIX and is killed as a group, a
-  tree on Windows (`taskkill /T`), at its 45 s deadline, on a stop, or at a sign-in prompt.
+  tree on Windows (`taskkill /T`), at its 45 s deadline, on a stop, at a sign-in prompt, and
+  after it exits (whatever it left running). It settles half a second after the CLI exits even
+  if a child holds its pipes, and by its deadline plus a grace whatever happens.
 - **Rate.** The provider limits' own: at most one read a minute, five minutes for a passive ask,
   and only while signed in. `OPENMANAGER_ANTIGRAVITY_USAGE_READ` set to `0`, `false`, `off` or
   `no` turns it off; it is on by default.

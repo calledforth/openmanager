@@ -71,10 +71,17 @@ export function antigravityTurnError(errorText: string, nowMs?: number): Antigra
       },
     }
   if (VALIDATION_REQUIRED.test(head)) {
-    const url = VALIDATION_URL.exec(head)?.[1]
+    // Only where to go: the link's query carries a one-time flow token that
+    // has no place in a transcript or a log.
+    const page = validationPage(VALIDATION_URL.exec(head)?.[1])
     return {
       message: 'Verify your Google account, then retry this turn.',
-      problem: { code: 'unauthorized', ...(url ? { detail: `Verify it at ${url}` } : {}) },
+      problem: {
+        code: 'unauthorized',
+        detail: page
+          ? `Open ${page} in a browser signed in to that account, or run agy in a terminal to get the link.`
+          : 'Run agy in a terminal, or sign in at accounts.google.com, to verify it.',
+      },
     }
   }
   if (!api) return { message: GENERIC_MESSAGE, problem: { code: 'unknown' } }
@@ -105,6 +112,19 @@ function apiError(
   const status = STATUS_ERROR.exec(head)
   if (status) return { httpStatus: Number(status[2]), message: status[3]!, status: status[1]! }
   return undefined
+}
+
+/** The verification link's origin and path, without its query or fragment. */
+function validationPage(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com'
+      ? `${parsed.origin}${parsed.pathname}`
+      : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function clean(message: string): string | undefined {

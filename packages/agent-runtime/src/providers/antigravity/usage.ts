@@ -106,6 +106,8 @@ const VERSION_TIMEOUT_MS = 20_000
 type RememberedQuota = { observation: UsageLimitObservation; at: number }
 export type AntigravityUsageMemory = {
   plan?: string
+  /** The tier id the plan came with, to tell another account by. */
+  tierId?: string
   /** By window id. */
   quotas: Record<string, RememberedQuota>
   /** A CLI version that ran `/usage` as a prompt: never asked again. */
@@ -128,7 +130,13 @@ export function signInStamp(stateDir: string): string | undefined {
 }
 
 /** What sessions said, read defensively: anything malformed is forgotten,
- * and the plan and quotas of another sign-in (or of none) are not this one's. */
+ * and the plan and quotas of another sign-in (or of none) are not this one's.
+ *
+ * The stamp is as good as the file system's birth time. Without one (no
+ * statx) Node reports the change time, which a refresh moves, so every
+ * refresh forgets the memory: safe, only less useful. With a zero inode and
+ * no birth time an account switch could go unseen; the tier the next
+ * `authenticate` names (`antigravityHandshake`) catches a different plan. */
 export function readAntigravityUsageMemory(stateDir: string): AntigravityUsageMemory {
   let parsed: unknown
   try {
@@ -148,6 +156,8 @@ export function readAntigravityUsageMemory(stateDir: string): AntigravityUsageMe
   if (!current || root.signIn !== current)
     return { quotas: {}, ...(printRefused ? { printRefused } : {}) }
   const plan = typeof root.plan === 'string' && root.plan.trim() ? root.plan.trim() : undefined
+  const tierId =
+    typeof root.tierId === 'string' && root.tierId.trim() ? root.tierId.trim() : undefined
   const quotas: Record<string, RememberedQuota> = {}
   const raw = root.quotas && typeof root.quotas === 'object' ? root.quotas : {}
   for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -178,7 +188,12 @@ export function readAntigravityUsageMemory(stateDir: string): AntigravityUsageMe
       at: entry.at,
     }
   }
-  return { ...(plan ? { plan } : {}), quotas, ...(printRefused ? { printRefused } : {}) }
+  return {
+    ...(plan ? { plan } : {}),
+    ...(tierId ? { tierId } : {}),
+    quotas,
+    ...(printRefused ? { printRefused } : {}),
+  }
 }
 
 /** Change what is remembered: read, changed, written whole and renamed, so
@@ -187,10 +202,10 @@ export function readAntigravityUsageMemory(stateDir: string): AntigravityUsageMe
 function updateAntigravityUsageMemory(
   stateDir: string,
   change: (memory: AntigravityUsageMemory) => AntigravityUsageMemory | undefined,
-): void {
+): boolean {
   try {
     const next = change(readAntigravityUsageMemory(stateDir))
-    if (!next) return
+    if (!next) return true
     const entries = Object.entries(next.quotas)
       .sort(([, a], [, b]) => b.at - a.at)
       .slice(0, MAX_REMEMBERED_QUOTAS)
@@ -204,14 +219,17 @@ function updateAntigravityUsageMemory(
         version: 2,
         ...(signIn ? { signIn } : {}),
         ...(signIn && next.plan ? { plan: next.plan } : {}),
+        ...(signIn && next.tierId ? { tierId: next.tierId } : {}),
         quotas: signIn ? Object.fromEntries(entries) : {},
         ...(next.printRefused ? { printRefused: next.printRefused } : {}),
       }),
       { mode: 0o600 },
     )
     renameSync(temporary, file)
+    return true
   } catch {
     // The next turn or sign-in says it again.
+    return false
   }
 }
 
@@ -220,6 +238,12 @@ function updateAntigravityUsageMemory(
  * `/usage` run is that run's only when it is neither. */
 const ownedSessions = new Set<string>()
 let activeTurns = 0
+/** Bumped by every turn that starts: a run is quiet only if none started
+ * during it, however short. */
+let turnEpoch = 0
+/** CLI versions that ran `/usage` as a prompt, in this process: checked
+ * first, so a memory file that cannot be read back loses nothing. */
+const refusedVersions = new Set<string>()
 
 /** The session adapter's `handshake`: the plan, remembered from any
  * response that names it, and given as the account by `authenticate`. */
@@ -229,11 +253,24 @@ export function antigravityHandshake(
   context: { stateDir: string },
 ): { accountLabel?: string } | undefined {
   if (typeof response.sessionId === 'string') ownedSessions.add(response.sessionId)
-  const plan = antigravityTier(response)?.name
+  const tier = antigravityTier(response)
+  const plan = tier?.name
   if (!plan) return undefined
-  updateAntigravityUsageMemory(context.stateDir, (memory) =>
-    memory.plan === plan ? undefined : { ...memory, plan },
-  )
+  updateAntigravityUsageMemory(context.stateDir, (memory) => {
+    if (memory.plan === plan && (memory.tierId ?? '') === (tier.id ?? '')) return undefined
+    // Another tier is another plan, perhaps another account signed in over
+    // this one: what was remembered for the old one does not carry over.
+    const other =
+      (memory.plan !== undefined && memory.plan !== plan) ||
+      (memory.tierId !== undefined && tier.id !== undefined && memory.tierId !== tier.id)
+    const { tierId: _previous, ...rest } = memory
+    return {
+      ...rest,
+      plan,
+      ...(tier.id ? { tierId: tier.id } : {}),
+      ...(other ? { quotas: {} } : {}),
+    }
+  })
   return method === 'authenticate' ? { accountLabel: plan } : undefined
 }
 
@@ -283,6 +320,7 @@ export function createAntigravityTurnTracker(
       ownedSessions.add(turn.sessionId)
       running += 1
       activeTurns += 1
+      turnEpoch += 1
       baselines.delete(turn.sessionId)
       const step = await antigravityLastStep({
         profileDir: antigravityProfilePaths(turn.stateDir).geminiDir,
@@ -451,7 +489,9 @@ export async function readAntigravityUsage(
   const version =
     rememberedAntigravityVersion(deps.command) ?? (await cliVersion(deps, run, command, env))
   const memory = readAntigravityUsageMemory(stateDir)
+  if (version && refusedVersions.has(version)) return fromMemory()
   if (version && memory.printRefused?.version === version) {
+    refusedVersions.add(version)
     deps.log({
       scope: 'acp',
       level: 'info',
@@ -461,12 +501,24 @@ export async function readAntigravityUsage(
     return fromMemory()
   }
   if (!answersPrintCommands(version)) return fromMemory()
+  // A refusal must be able to stick: with a memory that cannot be written,
+  // a CLI that took `/usage` as a prompt would be asked on every refresh.
+  if (!updateAntigravityUsageMemory(stateDir, (current) => current)) {
+    deps.log({
+      scope: 'acp',
+      level: 'warn',
+      message: 'Antigravity /usage not run: its memory file cannot be written',
+      data: { file: antigravityUsageMemoryPath(stateDir) },
+    })
+    return fromMemory()
+  }
 
   const cwd = join(root, USAGE_CWD)
   mkdirSync(cwd, { recursive: true, mode: 0o700 })
   const conversations = join(geminiDir, ANTIGRAVITY_PRINT_APP_DATA_DIR, 'conversations')
   const before = conversationLogs(conversations)
   const quiet = activeTurns === 0
+  const epoch = turnEpoch
   const startedAt = now()
   let envelope: AntigravityPrintEnvelope | undefined
   let failure: unknown
@@ -497,6 +549,7 @@ export async function readAntigravityUsage(
       !envelope &&
       quiet &&
       activeTurns === 0 &&
+      turnEpoch === epoch &&
       !(failure instanceof AntigravitySignInError)
         ? newConversations(conversations, before)
         : []
@@ -504,6 +557,7 @@ export async function readAntigravityUsage(
       const reason = prompted
         ? 'this CLI ran it as a prompt'
         : 'a run left a conversation behind, as a prompt does'
+      refusedVersions.add(version ?? 'unknown')
       updateAntigravityUsageMemory(stateDir, (current) => ({
         ...current,
         printRefused: { version: version ?? 'unknown', reason, at: now() },
@@ -639,5 +693,7 @@ function newConversations(folder: string, before: Set<string> | undefined): stri
 export function resetAntigravityUsageGuards(): void {
   ownedSessions.clear()
   activeTurns = 0
+  turnEpoch = 0
+  refusedVersions.clear()
   forgetAntigravityVersions()
 }

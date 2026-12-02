@@ -82,6 +82,8 @@ describe('readAntigravityUsageLimits', () => {
       'plan',
       '--print-timeout',
       '30s',
+      '--settings',
+      '{"disableSlashCommands":false}',
     ])
     expect(calls[0]!.args).not.toContain('--disable-slash-commands')
     expect(calls[0]!.options).toMatchObject({
@@ -140,7 +142,7 @@ describe('readAntigravityUsageLimits', () => {
 
   it('never runs a CLI that would treat /usage as a prompt', async () => {
     const { run, calls } = fakeRunner({ stdout: '' })
-    for (const cliVersion of [undefined, '', 'dev', '1.1.27', '1.1.28-rc.1', '1.0.99']) {
+    for (const cliVersion of [undefined, '', 'dev', '1.5.7', '1.5.8-rc.1', '1.1.28']) {
       expect(await readAntigravityUsageLimits({ ...base, cliVersion, run })).toEqual({
         outcome: 'unsupported',
       })
@@ -159,17 +161,47 @@ describe('versions', () => {
   })
 
   it('compares numerically, a prerelease of the first release below it', () => {
-    expect(answersPrintCommands('1.1.28')).toBe(true)
+    expect(answersPrintCommands('1.5.8')).toBe(true)
     expect(answersPrintCommands('1.5.21')).toBe(true)
     expect(answersPrintCommands('1.10.0')).toBe(true)
-    expect(answersPrintCommands('1.1.29-beta')).toBe(true)
-    expect(answersPrintCommands('1.1.28-beta')).toBe(false)
-    expect(answersPrintCommands('1.1.27')).toBe(false)
+    expect(answersPrintCommands('1.5.9-beta')).toBe(true)
+    expect(answersPrintCommands('1.5.8-beta')).toBe(false)
+    expect(answersPrintCommands('1.5.7')).toBe(false)
     expect(answersPrintCommands('1.1')).toBe(false)
   })
 })
 
 describe.skipIf(process.platform === 'win32')('runPrint', () => {
+  it('settles when the CLI exits though a child it left keeps its output open', async () => {
+    const started = Date.now()
+    const run = await runPrint('sh', ['-c', 'sleep 5 & echo hi'], {
+      env: process.env,
+      timeoutMs: 10_000,
+    })
+    expect(run.stdout).toBe('hi\n')
+    expect(Date.now() - started).toBeLessThan(3_000)
+  }, 10_000)
+
+  it('settles by its deadline even when a child holds the pipes after a stop', async () => {
+    const started = Date.now()
+    await expect(
+      runPrint('sh', ['-c', 'sleep 30 & sleep 30'], { env: process.env, timeoutMs: 300 }),
+    ).rejects.toThrow('did not answer')
+    expect(Date.now() - started).toBeLessThan(3_500)
+  }, 10_000)
+
+  it('stops on the sign-in prompt with a child running, killing the group', async () => {
+    const started = Date.now()
+    await expect(
+      runPrint(
+        'sh',
+        ['-c', 'sleep 30 & echo "Authentication required. Please visit" >&2; sleep 30'],
+        { env: process.env, timeoutMs: 5_000 },
+      ),
+    ).rejects.toBeInstanceOf(AntigravitySignInError)
+    expect(Date.now() - started).toBeLessThan(3_000)
+  }, 10_000)
+
   let dir: string
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'agy-print-'))

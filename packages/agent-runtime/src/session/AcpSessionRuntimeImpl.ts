@@ -1034,6 +1034,11 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
           attachments: args.prompt.attachments,
         }),
       )
+      // The baseline is read while the prompt still counts as on its way, so
+      // a cancel meanwhile is held for it (`cancelBeforeDispatch`) and never
+      // sent to an agent that has nothing running.
+      const model = this.currentModel()
+      await this.turnStarting(sessionId, model)
       dispatched()
       // Cancelled before it reached the agent: it never does. The turn opens
       // and ends here, so whoever is waiting on it sees it cancelled.
@@ -1050,14 +1055,6 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       // is what the transcript records, carries the user's text alone.
       const instructions = this.pendingInstructions
       this.pendingInstructions = undefined
-      const model = this.currentModel()
-      await this.turnStarting(sessionId, model)
-      // A cancel that came while the baseline was read: still not sent.
-      if (this.cancelBeforeDispatch) {
-        this.cancelBeforeDispatch = false
-        this.pendingInstructions = instructions
-        return { cancelled: true as const }
-      }
       const blocks = instructions
         ? [{ type: 'text' as const, text: instructions }, ...args.prompt.blocks]
         : args.prompt.blocks
