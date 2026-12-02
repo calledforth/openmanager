@@ -373,7 +373,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     // process, whose model/config state is process-global *and* restored from
     // disk: `session/new` can report a model left behind by an already-exited
     // process, and this is where that gets corrected.
-    const { modeId, ...rest } = this.withoutPlaceholderModel(this.spec.desiredConfig ?? {})
+    const { modeId, ...rest } = this.spec.desiredConfig ?? {}
     if (Object.keys(rest).length > 0) await this.applyDesiredConfig(rest)
     if (modeId !== undefined) await this.restoreMode(modeId)
     return result
@@ -1076,6 +1076,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
 
   async setModel(modelId: string): Promise<void> {
     const sessionId = await this.ready()
+    if (modelId === this.config.models?.placeholderId) {
+      this.withoutPlaceholderModel({ modelId })
+      return
+    }
     await this.withDispatchGate(() => this.writeModel(sessionId, modelId))
   }
 
@@ -1128,7 +1132,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
    * Everything that writes config lives below this line and takes the gate as
    * a precondition, so there is exactly one place the gate can be acquired
    * per public entry point and no path can acquire it twice. */
-  private async reconcile(sessionId: string, desired: DesiredSessionConfig): Promise<void> {
+  private async reconcile(sessionId: string, asked: DesiredSessionConfig): Promise<void> {
+    const desired = this.withoutPlaceholderModel(asked)
     if (!this.hasAppliedState()) {
       // The agent advertised no config options on this session's own wire, so
       // there is nothing to compare against and nothing to prune. Apply

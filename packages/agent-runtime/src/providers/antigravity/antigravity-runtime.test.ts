@@ -515,6 +515,19 @@ describe('Antigravity models', () => {
     expect(model.currentModelId).toBe('gemini-fast')
   })
 
+  it('sends nothing for the placeholder named with a prompt or set directly', async () => {
+    const setSessionConfigOption = vi.fn()
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' }))
+    const { runtime } = build({ setSessionConfigOption, prompt })
+    await runtime.prompt({
+      prompt: { text: 'hi', blocks: [{ type: 'text', text: 'hi' }] },
+      desiredConfig: { modelId: ANTIGRAVITY_DEFAULT_MODEL },
+    })
+    await runtime.setModel(ANTIGRAVITY_DEFAULT_MODEL)
+    expect(setSessionConfigOption).not.toHaveBeenCalled()
+    expect(prompt).toHaveBeenCalledOnce()
+  })
+
   it('sets a real model through the model option', async () => {
     const setSessionConfigOption = vi.fn(async () => ({
       configOptions: [{ ...MODEL_OPTION, currentValue: 'gemini-pro' }, THINKING_OPTION],
