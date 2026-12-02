@@ -267,7 +267,12 @@ describe('Antigravity sign-in', () => {
     const { geminiDir } = antigravityProfilePaths(stateDir)
     expect(hint).toContain('--login')
     expect(hint).toContain(geminiDir)
-    expect(hint).toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1')
+    // The login command for this host's shell: PowerShell on Windows.
+    expect(hint).toContain(
+      process.platform === 'win32'
+        ? "$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'"
+        : 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1',
+    )
     expect(of(events, 'auth_required')).toHaveLength(1)
   })
 
@@ -483,6 +488,47 @@ describe('Antigravity modes and permissions', () => {
     await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
   })
 
+  // Final review of #364: only `current_mode_update` ended Full access; agy
+  // can say it moved itself through its mode config option instead.
+  it('leaves Full access when agy moves itself to plan through its mode config option', async () => {
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('yolo')
+    await harness.child().sessionUpdate({
+      sessionId: 'session-1',
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [MODEL_OPTION, THINKING_OPTION, { ...MODE_OPTION, currentValue: 'plan' }],
+      },
+    })
+    await inTurn(harness, turn.started)
+    const answer = await Promise.race([
+      harness.child().requestPermission({ sessionId: 'session-1', ...COMMAND }),
+      new Promise((resolve) => setTimeout(() => resolve('asked'), 200)),
+    ])
+    expect(answer).toBe('asked')
+    expect(of(harness.events, 'permission_request')).toHaveLength(1)
+  })
+
+  it('keeps Full access while agy reports its mode option still on default', async () => {
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('yolo')
+    await harness.child().sessionUpdate({
+      sessionId: 'session-1',
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [MODEL_OPTION, THINKING_OPTION, { ...MODE_OPTION, currentValue: 'default' }],
+      },
+    })
+    await inTurn(harness, turn.started)
+    await expect(
+      harness.child().requestPermission({ sessionId: 'session-1', ...COMMAND }),
+    ).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+  })
+
   it('declines at once a request raised while no turn runs', async () => {
     const { runtime, child, events } = build({})
     await runtime.start()
@@ -490,6 +536,33 @@ describe('Antigravity modes and permissions', () => {
       child().requestPermission({ sessionId: 'session-1', ...COMMAND }),
     ).resolves.toEqual({ outcome: { outcome: 'cancelled' } })
     expect(of(events, 'permission_request')).toHaveLength(0)
+  })
+
+  // Final review of #364: outside a turn, nothing is answered for the user
+  // either: OpenManager's own tools and Full access are declined like the rest.
+  it('declines outside a turn even what it would allow unasked in one', async () => {
+    const yolo = build({ setSessionConfigOption })
+    await yolo.runtime.start()
+    await yolo.runtime.setMode('yolo')
+    await expect(
+      yolo.child().requestPermission({ sessionId: 'session-1', ...COMMAND }),
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } })
+    const host = build({}, { agentTools: agentTools() })
+    await host.runtime.start()
+    await expect(
+      host.child().requestPermission({
+        sessionId: 'session-1',
+        toolCall: {
+          toolCallId: 'p1',
+          kind: 'execute',
+          title: 'MCP Tool spawn_agent?',
+          rawInput: { ServerName: host.hostName(), ToolName: 'spawn_agent', Arguments: {} },
+        },
+        options: COMMAND.options,
+      }),
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(of(yolo.events, 'permission_request')).toHaveLength(0)
+    expect(of(host.events, 'permission_request')).toHaveLength(0)
   })
 
   it('names allow-always for the session and shows its warning', async () => {
@@ -649,6 +722,44 @@ describe('Antigravity modes and permissions', () => {
     })
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
     expect(of(harness.events, 'permission_request')).toHaveLength(1)
+  })
+
+  // Final review of #364: the runtime picks only `allow_once` for agy, never
+  // its "Allow for this session" (Cursor alone opts in to that).
+  it('asks, rather than allowing for the session, when agy offers no allow_once', async () => {
+    const alwaysOnly = [
+      { optionId: 'always', name: 'Allow for this session', kind: 'allow_always' as const },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' as const },
+    ]
+    expect(antigravity.quirks.autoAllowAlways).toBeUndefined()
+    // The host's own tool, through call_mcp_tool under the served name.
+    const turn = hangingPrompt()
+    const harness = build({ prompt: turn.prompt }, { agentTools: agentTools() })
+    await harness.runtime.start()
+    await inTurn(harness, turn.started)
+    void harness.child().requestPermission({
+      sessionId: 'session-1',
+      toolCall: {
+        toolCallId: 'p1',
+        kind: 'execute',
+        title: 'MCP Tool spawn_agent?',
+        rawInput: { ServerName: harness.hostName(), ToolName: 'spawn_agent', Arguments: {} },
+      },
+      options: alwaysOnly,
+    })
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
+    // Full access.
+    const yoloTurn = hangingPrompt()
+    const yolo = build({ setSessionConfigOption, prompt: yoloTurn.prompt })
+    await yolo.runtime.start()
+    await yolo.runtime.setMode('yolo')
+    await inTurn(yolo, yoloTurn.started)
+    void yolo.child().requestPermission({
+      sessionId: 'session-1',
+      toolCall: COMMAND.toolCall,
+      options: alwaysOnly,
+    })
+    await vi.waitFor(() => expect(of(yolo.events, 'permission_request')).toHaveLength(1))
   })
 
   // Review of #364: a title alone matched another server's tool.

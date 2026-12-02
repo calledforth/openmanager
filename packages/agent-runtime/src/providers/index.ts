@@ -304,6 +304,12 @@ export type AcpProviderConfig = ProviderConfigBase & {
      * there itself; anywhere else `rawInput` is the model's own arguments,
      * which a prompt injection can fill with anything. */
     hostToolMark?: 'providerIdentifier'
+    /** When the runtime answers a request itself (the host's own tools, an
+     * emulated mode) and the agent offers no `allow_once`, pick its
+     * `allow_always` instead. Off: such a request is put to the user, so
+     * nothing the runtime approves outlives the one call. Cursor's behaviour
+     * before this setting existed. */
+    autoAllowAlways?: boolean
   }
   extensions: ExtensionHandlers
   /** Native child-agent work, mapped to subtasks. The hook a provider's own

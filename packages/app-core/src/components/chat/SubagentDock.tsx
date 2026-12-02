@@ -1,6 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { CaretDownIcon, CheckIcon, MinusIcon, XIcon } from '@phosphor-icons/react'
+import {
+  CaretDownIcon,
+  CheckIcon,
+  GitPullRequestIcon,
+  MinusIcon,
+  TreeStructureIcon,
+  XIcon,
+} from '@phosphor-icons/react'
 import type { ProviderId } from '@agentpack/contract'
 import type { PullRequestSummary, Subagent } from '@openmanager/protocol'
 import type { EnvironmentState } from '@openmanager/environment-client'
@@ -32,6 +39,7 @@ import {
   lineageNodeDetail,
   lineagePhaseRows,
   lineageRows,
+  lineageActive,
   useLineagePhase,
   type Lineage,
   type LineageNode,
@@ -47,12 +55,12 @@ export {
 
 /**
  * The open chat's subagents, wherever the chat pane has room for them: on a
- * wide pane (64rem and up) a column at its right that also lists the chat's
- * pull requests and keeps every subagent once it has started, the
- * conversation moving left once to make room for it; on a narrower one a
- * strip above the composer, beside the background-tasks strip and built like
- * it, shown while any works. Both draw the same rows: a subagent per row,
- * nested ones indented under the one that started them.
+ * wide pane (64rem and up) a small card floating at its top right that also
+ * lists the chat's pull requests and keeps every subagent once it has
+ * started, over the gutter so the conversation never moves for it; on a
+ * narrower one a strip above the composer, beside the background-tasks strip
+ * and built like it, shown while any works. Both draw the same tree: a
+ * subagent per row, each hung off the one that started it.
  *
  * A subagent started turns ago, whose card has scrolled away, is the reason
  * this exists: without it nothing on screen said it still ran.
@@ -76,31 +84,145 @@ function useSessionLineage() {
 
 // ─── The list both surfaces draw ────────────────────────────────────────────
 
+/** What a row needs to draw the branches around it. */
+interface RowBranches {
+  /** Per level above it (1 is the chat's own), whether that trunk runs on past this row. */
+  through: Array<{ level: number; lit: boolean }>
+  /** Whether a sibling follows, so its own trunk runs on below the elbow. */
+  more: boolean
+  /** The elbow into it carries live work: it, or something under it, runs. */
+  lit: boolean
+  /** A later sibling carries live work, so the trunk below stays lit. */
+  moreLit: boolean
+  /** Rows hang under it. */
+  parent: boolean
+  /** Something hanging under it is live. */
+  parentLit: boolean
+}
+
 /**
- * Subagents as rows: a status dot, the title, a clock (Stop over it on
- * hover), and under a live one what it is doing or waits on. Nested ones
- * are indented under the one that started them, hung off a hairline.
+ * The branches of each row, read off the order and depth of the rows alone.
+ * The rows must keep every ancestor of a row they hold, as the whole tree and
+ * the strip's live-only list do.
+ */
+export function lineageBranches(nodes: readonly LineageNode[]): RowBranches[] {
+  return nodes.map((node, index) => {
+    const later = (depth: number) => {
+      let more = false
+      let lit = false
+      for (let next = index + 1; next < nodes.length; next += 1) {
+        const other = nodes[next]!
+        if (other.depth < depth) break
+        if (other.depth === depth) {
+          more = true
+          if (other.live) lit = true
+        }
+      }
+      return { more, lit }
+    }
+    const through: RowBranches['through'] = []
+    for (let level = 1; level < node.depth; level += 1) {
+      const trunk = later(level)
+      if (trunk.more) through.push({ level, lit: trunk.lit })
+    }
+    const own = later(node.depth)
+    const child = nodes[index + 1]
+    const parent = child !== undefined && child.depth > node.depth
+    const under = parent ? later(node.depth + 1) : { more: false, lit: false }
+    return {
+      through,
+      more: own.more,
+      lit: node.live,
+      moreLit: own.lit,
+      parent,
+      parentLit: parent && (child.live || under.lit),
+    }
+  })
+}
+
+/** How far each generation steps in, and where the first one starts. */
+const STEP = 14
+const EDGE = 6
+/** A trunk's ink: faint at rest, iris where it leads to live work. */
+const BRANCH = 'color-mix(in srgb, var(--basis-text) 16%, transparent)'
+const BRANCH_LIT = 'color-mix(in srgb, var(--basis-status-working) 62%, transparent)'
+
+/**
+ * Subagents as a family tree: each hangs off a trunk dropped from the one
+ * that started it, the branch lit while it leads to live work. A row is a
+ * state mark, the provider, the title and a clock (Stop over it on hover),
+ * and under a live one what it is doing or waits on. With `root`, the chat
+ * itself heads the tree and its own subagents hang from it.
  */
 export function SubagentList({
   rows,
   now,
   compact = false,
+  root,
 }: {
   rows: ReturnType<typeof lineageRows>
   now: number
   /** The strip's size: 11px titles, as its siblings above the composer. */
   compact?: boolean
+  /** The chat the tree grows from, named at its head. */
+  root?: string
 }) {
+  const nodes = rows.map((row) => row.node)
+  const branches = lineageBranches(nodes)
+  const rooted = root !== undefined
+  const anyLive = nodes.some((node) => node.live)
+  const half = compact ? 12 : 13
   return (
     <div role="tree" aria-label="Subagents of this chat" className="flex flex-col">
-      {rows.map(({ node }) => (
-        <SubagentListRow key={node.key} node={node} now={now} compact={compact} />
+      {rooted ? (
+        <div
+          role="presentation"
+          className="relative flex min-w-0 items-center py-[3px] pr-2"
+          style={{ paddingLeft: `${EDGE}px` }}
+        >
+          <span className="flex h-[18px] w-3 shrink-0 items-center justify-center">
+            <span
+              className="size-[7px] rounded-full"
+              style={{
+                background: anyLive ? 'var(--basis-status-working)' : 'var(--basis-text-faint)',
+                boxShadow: anyLive
+                  ? '0 0 0 3px color-mix(in srgb, var(--basis-status-working) 22%, transparent)'
+                  : undefined,
+              }}
+            />
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate pl-1.5 text-ui-xs leading-[18px] text-[var(--basis-text-muted)]"
+            title={root}
+          >
+            {root}
+          </span>
+          {nodes.length > 0 ? (
+            <span
+              aria-hidden
+              className="absolute bottom-0 w-px"
+              style={{
+                left: `${EDGE + 6}px`,
+                top: `${half + 7}px`,
+                background: anyLive ? BRANCH_LIT : BRANCH,
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {nodes.map((node, index) => (
+        <SubagentListRow
+          key={node.key}
+          node={node}
+          now={now}
+          compact={compact}
+          rooted={rooted}
+          branches={branches[index]!}
+        />
       ))}
     </div>
   )
 }
-
-const INDENT = 12
 
 /**
  * A subagent's state as the sidebar draws a session's: the same loader while
@@ -164,10 +286,14 @@ function SubagentListRow({
   node,
   now,
   compact,
+  rooted,
+  branches,
 }: {
   node: LineageNode
   now: number
   compact: boolean
+  rooted: boolean
+  branches: RowBranches
 }) {
   const { openChildSession } = useViewActions()
   const client = useEnvironmentClientOptional()
@@ -194,7 +320,13 @@ function SubagentListRow({
   // A failed one's reason is on hover, so the finished keep to one line.
   const detail = lineageNodeDetail(node)
   const line = self ? detail : undefined
-  const pad = 6 + (node.depth - 1) * INDENT
+  // Level 0 is the chat's own mark; without it the first generation sits at the edge.
+  const shift = rooted ? 0 : 1
+  const pad = EDGE + (node.depth - shift) * STEP
+  /** Where the trunk dropped from a node of `level` runs. */
+  const trunkLeft = (level: number) => EDGE + (level - shift) * STEP + 6
+  const half = compact ? 12 : 13
+  const hung = node.depth - 1 >= shift
   const titleClass = cn(
     'min-w-0 flex-1 truncate text-left',
     compact ? 'text-11-regular leading-4' : 'text-ui-sm leading-[18px]',
@@ -214,11 +346,63 @@ function SubagentListRow({
       )}
       style={{ paddingLeft: `${pad}px` }}
     >
-      {node.depth > 1 ? (
+      {branches.through
+        .filter(({ level }) => level - 1 >= shift)
+        .map(({ level, lit }) => (
+          <span
+            key={level}
+            aria-hidden
+            className="absolute inset-y-0 w-px"
+            style={{ left: `${trunkLeft(level - 1)}px`, background: lit ? BRANCH_LIT : BRANCH }}
+          />
+        ))}
+      {hung ? (
+        <>
+          {/* The elbow off the parent's trunk into this row's mark. */}
+          <span
+            aria-hidden
+            className="absolute top-0 rounded-bl-[6px] border-b border-l"
+            style={{
+              left: `${trunkLeft(node.depth - 1)}px`,
+              width: `${STEP - 7}px`,
+              height: `${half}px`,
+              borderColor: branches.lit ? BRANCH_LIT : BRANCH,
+            }}
+          />
+          {branches.more ? (
+            <span
+              aria-hidden
+              className="absolute bottom-0 w-px"
+              style={{
+                left: `${trunkLeft(node.depth - 1)}px`,
+                top: `${half - 6}px`,
+                background: branches.moreLit ? BRANCH_LIT : BRANCH,
+              }}
+            />
+          ) : null}
+          {/* An unlit elbow off a trunk that leads on to live work: the trunk past it stays lit. */}
+          {branches.more && branches.moreLit && !branches.lit ? (
+            <span
+              aria-hidden
+              className="absolute top-0 w-px"
+              style={{
+                left: `${trunkLeft(node.depth - 1)}px`,
+                height: `${half - 6}px`,
+                background: BRANCH_LIT,
+              }}
+            />
+          ) : null}
+        </>
+      ) : null}
+      {branches.parent ? (
         <span
           aria-hidden
-          className="absolute inset-y-0 w-px bg-[color-mix(in_srgb,var(--basis-text)_12%,transparent)]"
-          style={{ left: `${pad - INDENT + 5}px` }}
+          className="absolute bottom-0 w-px"
+          style={{
+            left: `${trunkLeft(node.depth)}px`,
+            top: `${half + 8}px`,
+            background: branches.parentLit ? BRANCH_LIT : BRANCH,
+          }}
         />
       ) : null}
       <span
@@ -241,8 +425,9 @@ function SubagentListRow({
       <span className="flex min-w-0 flex-1 flex-col pl-1.5">
         <span
           className={cn(
-            'flex min-w-0 items-baseline gap-2',
-            compact ? 'text-11-regular' : 'text-ui-sm',
+            // A fixed first line, so the mark, the title and the branch into them share a centre.
+            'flex min-w-0 items-center gap-2',
+            compact ? 'h-4 text-11-regular' : 'h-[18px] text-ui-sm',
           )}
         >
           {open ? (
@@ -319,93 +504,429 @@ function EnvironmentSubagentRail() {
   const { sessionId, lineage } = useSessionLineage()
   const rootSessionId = useEnvironmentState(selectRootSessionId)
   const pullRequests = useSessionPullRequests(null, rootSessionId)
+  const title = useEnvironmentState((state) =>
+    sessionId ? state.sessions[sessionId]?.title : undefined,
+  )
   if (!sessionId) return null
   return (
     <SubagentRail
       key={sessionId}
       lineage={lineage}
+      rootTitle={title?.trim() || undefined}
       pullRequests={pullRequests}
       onOpenPullRequest={openPullRequest}
     />
   )
 }
 
+/** What the user last chose for the card: per-browser conveniences, so they may not be there. */
+const RAIL_OPEN_KEY = 'openmanager:chat-rail-open'
+/** Kept apart for a pane too narrow for the opened card to clear the conversation: opening it
+ * there is a choice for there, and opening it on a wide pane is not. */
+const RAIL_OPEN_NARROW_KEY = 'openmanager:chat-rail-open-narrow'
+const RAIL_ALL_PRS_KEY = 'openmanager:chat-rail-all-prs'
+const RAIL_LINEAGE_KEY = 'openmanager:chat-rail-lineage'
+
+function readChoice(key: string): boolean | undefined {
+  try {
+    const stored = localStorage.getItem(key)
+    return stored === null ? undefined : stored === '1'
+  } catch {
+    return undefined
+  }
+}
+
+function writeChoice(key: string, value: boolean) {
+  try {
+    localStorage.setItem(key, value ? '1' : '0')
+  } catch {
+    /* the choice just does not outlive the page */
+  }
+}
+
 /**
- * The chat's right column: its pull requests, then every subagent it
- * started, in the order they started, nested under whoever started them.
- * It appears the first time the chat links a pull request or starts a
- * subagent and stays from then on at one width: nothing in it goes away
- * (finished subagents keep their row, merged pull requests theirs), so the
- * conversation beside it never moves again. Shown only where the pane is
- * wide enough (a container query on the pane); below that the strip above
- * the composer says how the subagents stand.
+ * A choice kept across chats and reloads; `undefined` until the user makes
+ * one. Given `initial` (a story, a test) it starts there and is not kept.
+ */
+function useChoice(key: string, initial?: boolean) {
+  const [value, setValue] = useState(() => initial ?? readChoice(key))
+  const choose = (next: boolean) => {
+    setValue(next)
+    if (initial === undefined) writeChoice(key, next)
+  }
+  return [value, choose] as const
+}
+
+/** How many pull requests the card shows before "more". */
+const PEEK = 2
+/** The pane width from which the opened card (14rem here, 17rem from 84rem of pane) fits in
+ * the gutter beside the conversation. */
+const ROOMY_FROM_REM = 77
+
+/** Whether the pane is wide enough for the opened card to sit clear of the conversation. */
+function useRoomy(paneRef: React.RefObject<HTMLDivElement | null>): boolean {
+  const [roomy, setRoomy] = useState(true)
+  useLayoutEffect(() => {
+    const pane = paneRef.current
+    if (!pane || typeof ResizeObserver === 'undefined') return
+    const measure = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+      setRoomy(pane.clientWidth >= ROOMY_FROM_REM * rem)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(pane)
+    return () => observer.disconnect()
+  }, [paneRef])
+  return roomy
+}
+
+/**
+ * Pull requests in the order they matter: open ones with failing checks,
+ * then open, draft, merged and closed; the newest link first within each.
+ */
+export function orderPullRequests(
+  pullRequests: readonly PullRequestSummary[],
+): PullRequestSummary[] {
+  const rank = (pr: PullRequestSummary): number => {
+    switch (pr.state) {
+      case 'open':
+        return pr.checks === 'failing' ? 0 : 1
+      case 'draft':
+        return 2
+      case 'merged':
+        return 3
+      case 'closed':
+        return 4
+      default:
+        return 2
+    }
+  }
+  return [...pullRequests].sort(
+    (left, right) => rank(left) - rank(right) || right.linkedAt.localeCompare(left.linkedAt),
+  )
+}
+
+/** The quiet button under a short list: show the rest, or put it away again. */
+function MoreButton({
+  expanded,
+  onToggle,
+  more,
+  less = 'Show less',
+  controls,
+}: {
+  expanded: boolean
+  onToggle: () => void
+  more: string
+  less?: string
+  controls: string
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      aria-controls={controls}
+      onClick={onToggle}
+      className="mt-0.5 flex h-6 w-full cursor-pointer items-center gap-1 rounded-md pr-2 pl-1.5 text-left text-[var(--basis-text-faint)] outline-none transition-colors duration-100 hover:bg-[var(--basis-surface-hover)] hover:text-[var(--basis-text-muted)] focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <CaretDownIcon
+        aria-hidden
+        className={cn(
+          'size-3 shrink-0 transition-transform duration-200',
+          expanded && 'rotate-180',
+        )}
+      />
+      <span className="text-ui-xs">{expanded ? less : more}</span>
+    </button>
+  )
+}
+
+/** How many subagents the folded card draws as pips before it counts the rest. */
+const MAX_PIPS = 6
+const PIP_ORDER: Record<SubagentTone, number> = {
+  waiting: 0,
+  running: 1,
+  failed: 2,
+  done: 3,
+  stopped: 4,
+}
+
+function pipColor(node: LineageNode): string {
+  switch (node.tone) {
+    case 'running':
+      return 'var(--basis-status-working)'
+    case 'waiting':
+      return node.waitingOn === 'question'
+        ? 'var(--basis-status-question)'
+        : 'var(--basis-status-needs)'
+    case 'done':
+      return 'var(--basis-status-done)'
+    case 'failed':
+      return 'var(--basis-status-error)'
+    case 'stopped':
+      return 'var(--basis-text-faint)'
+  }
+}
+
+/** Every subagent as one dot, the ones that need you or run first. */
+function LineagePips({ lineage }: { lineage: Lineage }) {
+  const ordered = [...lineage.all].sort(
+    (left, right) => PIP_ORDER[left.tone] - PIP_ORDER[right.tone],
+  )
+  const shown = ordered.slice(0, MAX_PIPS)
+  const rest = ordered.length - shown.length
+  return (
+    <span aria-hidden className="flex shrink-0 items-center gap-[3px]">
+      {shown.map((node) => (
+        <span
+          key={node.key}
+          className={cn(
+            'size-[5px] rounded-full',
+            (node.tone === 'running' || node.tone === 'waiting') &&
+              'animate-pulse motion-reduce:animate-none',
+          )}
+          style={{ background: pipColor(node) }}
+        />
+      ))}
+      {rest > 0 ? (
+        <span className="pl-0.5 text-[10px] leading-none tabular-nums text-[var(--basis-text-faint)]">
+          +{rest}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+/** What the folded card says to a screen reader, and on hover. */
+function railSummary(lineage: Lineage, pullRequests: readonly PullRequestSummary[]): string {
+  const parts: string[] = []
+  if (pullRequests.length > 0) {
+    parts.push(`${pullRequests.length} pull ${pullRequests.length === 1 ? 'request' : 'requests'}`)
+  }
+  if (lineage.all.length > 0) {
+    const counts = lineageCounts(lineage)
+    parts.push(
+      `${lineage.all.length} ${lineage.all.length === 1 ? 'subagent' : 'subagents'}${counts ? ` (${counts})` : ''}`,
+    )
+  }
+  return parts.join(', ')
+}
+
+/**
+ * The chat's right column: a small card floating at the top right of a wide
+ * pane, over the gutter beside the conversation. It takes no room of its own,
+ * so nothing in the pane moves when it appears, opens or goes.
+ *
+ * Opened, it is a short list: the two pull requests that matter most (a
+ * failing open one first), with "more" for the rest, then every subagent
+ * still working or waiting on you, however many, with a button for the
+ * finished ones that opens the whole lineage: the chat at the head and every subagent it
+ * started hanging off it, nested under whoever started them, the branches
+ * lit where they lead to live work. It never grows past a fixed height; a
+ * long tree scrolls inside it.
+ *
+ * Folded, it is one 28px row: how many pull requests, and a dot per
+ * subagent in the colour of its state. It starts opened where the pane is
+ * wide enough for the card to sit clear of the conversation, and folded on a
+ * narrower one, where opened it floats over the conversation's edge; what
+ * the user then chooses stands. Shown only from 64rem of pane (a container
+ * query); below that the strip above the composer says how the subagents
+ * stand.
  */
 export function SubagentRail({
   lineage,
   pullRequests = NO_PULL_REQUESTS,
   onOpenPullRequest,
+  rootTitle,
+  defaultOpen,
+  defaultExpanded,
 }: {
   lineage: Lineage
   pullRequests?: readonly PullRequestSummary[]
   onOpenPullRequest?: (pr: PullRequestSummary) => void
+  /** The chat's name, at the head of the lineage. */
+  rootTitle?: string
+  /** Start opened or folded, whatever was last chosen. Left out, the last choice stands. */
+  defaultOpen?: boolean
+  /** Start with every pull request and the whole lineage shown, whatever was last chosen. */
+  defaultExpanded?: boolean
 }) {
-  const hasContent = lineage.all.length > 0 || pullRequests.length > 0
-  // Once shown, the column keeps its room even if what it listed is gone
-  // for a moment (a reload, an unlinked pull request): no jump back.
-  const [stuck, setStuck] = useState(hasContent)
-  useEffect(() => {
-    if (hasContent) setStuck(true)
-  }, [hasContent])
-  const shown = hasContent || stuck
   const paneRef = useRef<HTMLDivElement>(null)
-  useRailRoom(paneRef, shown)
-  const now = useTick(lineage.live.length > 0)
+  const roomy = useRoomy(paneRef)
+  const [openWide = true, setOpenWide] = useChoice(RAIL_OPEN_KEY, defaultOpen)
+  const [openNarrow = false, setOpenNarrow] = useChoice(RAIL_OPEN_NARROW_KEY, defaultOpen)
+  const open = roomy ? openWide : openNarrow
+  const toggle = () => (roomy ? setOpenWide(!open) : setOpenNarrow(!open))
+  const bodyId = useId()
+  const prsId = useId()
+  const lineageId = useId()
+  const [allPrs = false, setAllPrs] = useChoice(RAIL_ALL_PRS_KEY, defaultExpanded)
+  const [wholeLineage = false, setWholeLineage] = useChoice(RAIL_LINEAGE_KEY, defaultExpanded)
+  const ordered = orderPullRequests(pullRequests)
+  const shownPrs = allPrs ? ordered : ordered.slice(0, PEEK)
+  const nested = lineage.all.some((node) => node.depth > 1)
+  // Every subagent still at work, flat, is the whole lineage already.
+  const foldable = lineage.settled > 0 || nested
+  const tree = wholeLineage && foldable
+  const spotlight = lineageActive(lineage).map((node) => ({
+    node: { ...node, depth: 1, children: [] },
+    last: true,
+    rails: [],
+  }))
+  const hiddenAgents = lineage.all.length - spotlight.length
+  const now = useTick(open && lineage.live.length > 0)
   const reduceMotion = useReducedMotion()
   const rows = lineageRows(lineage, true)
   const waiting = lineage.live.some((node) => node.tone === 'waiting')
+  const failing = pullRequests.some((pr) => pr.checks === 'failing')
+  const hasContent = lineage.all.length > 0 || pullRequests.length > 0
+  const ease = [0.22, 1, 0.36, 1] as const
   return (
     <div ref={paneRef} className="pointer-events-none absolute inset-0 z-10 @container/pane">
-      {shown ? (
+      {hasContent ? (
         <motion.aside
           key="rail"
           aria-label="Pull requests and subagents"
           data-subagent-rail={lineage.live.length > 0 ? 'live' : 'settled'}
-          initial={reduceMotion ? false : { opacity: 0, x: 6 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
-          className="custom-scrollbar pointer-events-auto absolute top-11 right-3 hidden max-h-[calc(100%-var(--chat-composer-height,8rem)-4rem)] w-64 flex-col overflow-x-hidden overflow-y-auto @min-[64rem]/pane:flex"
+          data-state={open ? 'open' : 'folded'}
+          initial={reduceMotion ? false : { opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: reduceMotion ? 0 : 0.2, ease }}
+          className="pointer-events-auto absolute top-11 right-3 hidden max-h-[min(24rem,calc(100%-var(--chat-composer-height,8rem)-4rem))] flex-col overflow-hidden rounded-[14px] bg-float shadow-float-rest [--rail-width:14rem] @min-[64rem]/pane:flex @min-[84rem]/pane:[--rail-width:17rem]"
         >
-          {pullRequests.length > 0 ? (
-            <section aria-label="Pull requests" className="flex flex-col">
-              <div className="px-2 pb-0.5 text-ui-xs text-[var(--basis-text-muted)]">
-                Pull requests
-              </div>
-              {pullRequests.map((pr) => (
-                <PullRequestRow key={pullRequestKey(pr)} pr={pr} onOpen={onOpenPullRequest} />
-              ))}
-            </section>
-          ) : null}
-          {rows.length > 0 ? (
-            <section
-              aria-label="Subagents"
-              className={cn('flex flex-col', pullRequests.length > 0 && 'mt-2.5')}
-            >
-              <div className="flex items-baseline justify-between gap-3 px-2 pb-0.5 text-ui-xs whitespace-nowrap">
-                <span className="text-[var(--basis-text-muted)]">Subagents</span>
-                <span
-                  className="truncate tabular-nums"
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={open ? bodyId : undefined}
+            aria-label={`${railSummary(lineage, pullRequests)}. ${open ? 'Fold' : 'Open'}`}
+            title={open ? undefined : railSummary(lineage, pullRequests)}
+            onClick={toggle}
+            className="flex h-7 w-full shrink-0 cursor-pointer items-center gap-2 rounded-[14px] pr-2 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          >
+            {pullRequests.length > 0 ? (
+              <span className="flex shrink-0 items-center gap-1">
+                <GitPullRequestIcon
+                  weight="bold"
+                  aria-hidden
+                  className="size-3"
+                  style={{
+                    color: failing ? 'var(--basis-status-error)' : 'var(--basis-text-muted)',
+                  }}
+                />
+                <span className="text-11-regular leading-none tabular-nums text-[var(--basis-text)]">
+                  {pullRequests.length}
+                </span>
+              </span>
+            ) : null}
+            {pullRequests.length > 0 && lineage.all.length > 0 ? (
+              <span aria-hidden className="h-3 w-px shrink-0 bg-[var(--basis-border-muted)]" />
+            ) : null}
+            {lineage.all.length > 0 ? (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <TreeStructureIcon
+                  weight="bold"
+                  aria-hidden
+                  className="size-3 shrink-0"
                   style={{
                     color: waiting
-                      ? subagentStatusTextColor({ status: 'waiting' })
-                      : 'var(--basis-text-faint)',
+                      ? 'var(--basis-status-needs)'
+                      : lineage.live.length > 0
+                        ? 'var(--basis-status-working)'
+                        : 'var(--basis-text-muted)',
                   }}
-                >
-                  {lineageCounts(lineage)}
-                </span>
-              </div>
-              <SubagentList rows={rows} now={now} />
-            </section>
-          ) : null}
+                />
+                <LineagePips lineage={lineage} />
+              </span>
+            ) : null}
+            <CaretDownIcon
+              aria-hidden
+              className={cn(
+                'ml-auto size-3 shrink-0 text-[var(--basis-text-faint)] transition-transform duration-200',
+                open && 'rotate-180',
+              )}
+            />
+          </button>
+          <AnimatePresence initial={false}>
+            {open ? (
+              <motion.div
+                key="body"
+                id={bodyId}
+                initial={reduceMotion ? false : { height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: reduceMotion ? 0 : 0.22, ease }}
+                className="custom-scrollbar min-h-0 overflow-x-hidden overflow-y-auto"
+              >
+                <div className="flex w-(--rail-width) flex-col px-1 pb-1.5">
+                  {pullRequests.length > 0 ? (
+                    <section aria-label="Pull requests" className="flex flex-col pt-1">
+                      <div className="px-1.5 pb-0.5 text-ui-xs text-[var(--basis-text-muted)]">
+                        Pull requests
+                      </div>
+                      <div id={prsId} data-rail-list="prs" className="flex flex-col">
+                        {shownPrs.map((pr) => (
+                          <PullRequestRow
+                            key={pullRequestKey(pr)}
+                            pr={pr}
+                            onOpen={onOpenPullRequest}
+                          />
+                        ))}
+                      </div>
+                      {ordered.length > PEEK ? (
+                        <MoreButton
+                          expanded={allPrs}
+                          onToggle={() => setAllPrs(!allPrs)}
+                          more={`${ordered.length - PEEK} more`}
+                          controls={prsId}
+                        />
+                      ) : null}
+                    </section>
+                  ) : null}
+                  {rows.length > 0 ? (
+                    <section
+                      aria-label="Subagents"
+                      className={cn(
+                        'flex flex-col pt-1',
+                        pullRequests.length > 0 &&
+                          'mt-1.5 border-t border-[var(--basis-border-muted)] pt-2',
+                      )}
+                    >
+                      <div className="flex items-baseline justify-between gap-3 px-1.5 pb-0.5 whitespace-nowrap">
+                        <span className="text-ui-xs text-[var(--basis-text-muted)]">
+                          {tree ? 'Lineage' : 'Subagents'}
+                        </span>
+                        <span
+                          className="truncate text-ui-xs tabular-nums"
+                          style={{
+                            color: waiting
+                              ? subagentStatusTextColor({ status: 'waiting' })
+                              : 'var(--basis-text-faint)',
+                          }}
+                        >
+                          {lineageCounts(lineage)}
+                        </span>
+                      </div>
+                      <div id={lineageId} data-rail-list="lineage" className="flex flex-col">
+                        {tree ? (
+                          <SubagentList rows={rows} now={now} root={rootTitle ?? 'This chat'} />
+                        ) : (
+                          <SubagentList rows={spotlight} now={now} />
+                        )}
+                      </div>
+                      {foldable ? (
+                        <MoreButton
+                          expanded={tree}
+                          onToggle={() => setWholeLineage(!tree)}
+                          more={hiddenAgents > 0 ? `${hiddenAgents} finished · lineage` : 'Lineage'}
+                          controls={lineageId}
+                        />
+                      ) : null}
+                    </section>
+                  ) : null}
+                </div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </motion.aside>
       ) : null}
     </div>
@@ -473,39 +994,6 @@ function PullRequestRow({
   )
 }
 
-/** The pane width the rail shows from: its `@min-[64rem]/pane` query, in rems. */
-const RAIL_FROM_REM = 64
-/** The room the rail takes at the pane's right: its 16rem, its inset, and a gap. */
-export const RAIL_ROOM = '17rem'
-/** Where the rail says how much room it takes, for the chat column (`.chat-column`). */
-export const RAIL_ROOM_VAR = '--chat-rail-room'
-
-/**
- * While the rail shows, and the pane is wide enough for it, say on the pane
- * how much room it takes, so the conversation and the composer move out of
- * its way rather than run under it.
- */
-function useRailRoom(paneRef: React.RefObject<HTMLDivElement | null>, shown: boolean) {
-  useLayoutEffect(() => {
-    const pane = paneRef.current
-    const host = pane?.parentElement
-    if (!shown || !pane || !host) return
-    const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-    const publish = () => {
-      if (pane.clientWidth >= RAIL_FROM_REM * rem())
-        host.style.setProperty(RAIL_ROOM_VAR, RAIL_ROOM)
-      else host.style.removeProperty(RAIL_ROOM_VAR)
-    }
-    publish()
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(publish)
-    observer?.observe(pane)
-    return () => {
-      observer?.disconnect()
-      host.style.removeProperty(RAIL_ROOM_VAR)
-    }
-  }, [paneRef, shown])
-}
-
 // ─── Narrower panes: the strip above the composer ───────────────────────────
 
 /** The strip above the composer, for panes too narrow for the rail. */
@@ -542,7 +1030,13 @@ export function SubagentDock({
   const phase = useLineagePhase(lineage, open || hovered)
   const now = useTick(lineage.live.length > 0)
   const reduceMotion = useReducedMotion()
-  const rows = lineagePhaseRows(lineage, phase, showSettled)
+  const phaseRows = lineagePhaseRows(lineage, phase, showSettled)
+  // A burst that just ended lists only the ones that ran, without the ones
+  // that started them: drawn flat, so no branch hangs off a missing parent.
+  const rows =
+    phase.kind === 'done'
+      ? phaseRows.map((row) => ({ ...row, node: { ...row.node, depth: 1 } }))
+      : phaseRows
   const waiting = lineage.live.some((node) => node.tone === 'waiting')
   const settledShown = phase.kind === 'live' ? lineage.settled : 0
   const headline = lineageHeadline(lineage, phase)

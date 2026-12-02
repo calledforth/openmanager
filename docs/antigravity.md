@@ -21,6 +21,12 @@ If the CLI lives somewhere else, point OpenManager at it with
 `ACP_ANTIGRAVITY_BIN=/path/to/agy` in the environment server's environment
 (Windows: the full path to `agy.exe` or `agy.cmd`).
 
+If the environment server runs as an installed service (launchd, systemd, a
+Windows service), it has the service's `PATH`, not your terminal's: `agy`
+must be on that `PATH`, or set `ACP_ANTIGRAVITY_BIN` in the service's
+environment. `agy --version` working in your terminal does not mean the
+service can find it.
+
 ## Sign in
 
 OpenManager keeps a separate Antigravity profile of its own, so your terminal's
@@ -35,19 +41,30 @@ The profile lives in the environment server's data directory, under
 Until OpenManager can run the sign-in itself, do it from a terminal on the
 machine running the environment server. When you start a chat with Antigravity
 before signing in, the chat's error shows the exact command for your profile.
-With the default data directory on macOS and Linux it is:
+With the default data directory on macOS and Linux it is (on one line in the
+error; split here to read):
 
 ```bash
-GEMINI_HOME=~/.openmanager/providers/antigravity/.gemini \
-AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_ACP_FORCE_FILE_STORAGE=1 \
-SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' AGY_CLI_DISABLE_AUTO_UPDATE=true \
-agy acp --gemini-dir ~/.openmanager/providers/antigravity/.gemini \
-  --app-data-dir antigravity-cli --login
+(unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS \
+   GOOGLE_GENAI_USE_VERTEXAI GOOGLE_GENAI_USE_ENTERPRISE GCLOUD_PROJECT \
+   CLOUDSDK_CORE_PROJECT CLOUDSDK_CONFIG BROWSER PYTHONUNBUFFERED \
+   CLOUD_CODE_URL GOOGLE_GEMINI_BASE_URL;
+ for v in $(env | awk -F= '/^(GOOGLE_CLOUD|AGY)_/ { print $1 }'); do unset "$v"; done;
+ GEMINI_HOME=~/.openmanager/providers/antigravity/.gemini \
+ AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_ACP_FORCE_FILE_STORAGE=1 \
+ SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' AGY_CLI_DISABLE_AUTO_UPDATE=true \
+ exec agy acp --gemini-dir ~/.openmanager/providers/antigravity/.gemini \
+   --app-data-dir antigravity-cli --login)
 ```
 
-If you started the server with `--data-dir` or `OPENMANAGER_DATA_DIR`, replace
+It runs in a subshell without the variables a chat runs without (your shell's
+Google credentials and `AGY_*` settings, such as `AGY_ADC_AUTH` or
+`GEMINI_API_KEY`; see below), so the sign-in lands in the profile the same
+way a chat reads it, and your terminal keeps its own variables. If you started
+the server with `--data-dir` or `OPENMANAGER_DATA_DIR`, replace
 `~/.openmanager` with that directory in both places. On Windows the command
-shown is a PowerShell one; it sets those variables only while the sign-in runs.
+shown is a PowerShell one: it clears and sets those variables only while the
+sign-in runs, and puts them back after.
 
 `agy` prints a Google link. Open it in any browser, sign in, and paste the code
 (or the address of the page you land on) back into the terminal. Within five
@@ -126,7 +143,21 @@ signed in: signing in with another account starts afresh.
   home directory, git identity and other credentials are untouched.
 - If Antigravity asks for a permission after its turn has ended (a command it
   kept running), OpenManager declines it at once; there is no turn to show it
-  in yet.
+  in yet. That includes what OpenManager would allow without asking during a
+  turn (its own tools, and everything in Full access): after the turn they are
+  declined too. A turn you stopped counts as running until Antigravity answers
+  the stop (at most 10 seconds, after which its process is replaced), so in
+  that window OpenManager's own tools and Full access are still allowed
+  without asking. Questions are never answered for you.
+- OpenManager only ever allows the one call when it answers for you (its own
+  tools, Full access). If Antigravity offers no one-time "Allow", you are
+  asked instead.
+- Full access ends as soon as Antigravity moves itself to another mode (into
+  Plan, say), however it reports the change; after that you are asked again.
+- Deleting a chat in OpenManager does not delete Antigravity's own record of
+  the conversation: OpenManager does not ask the CLI to delete it. It stays in
+  the profile (under `providers/antigravity/.gemini`) until you delete the
+  profile.
 
 Not yet: signing in from the app, Antigravity's own subagents, and commands
 Antigravity keeps running after its turn ends (its later reply is not shown).
