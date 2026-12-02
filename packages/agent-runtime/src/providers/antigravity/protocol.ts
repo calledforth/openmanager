@@ -131,22 +131,30 @@ const PROXIED_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_.-]+)\??$/
 export type McpIdentity = { server: string; tool: string; input?: unknown }
 
 /**
- * Which MCP server and tool a call is, when agy says so in fields of its own:
- * the `call_mcp_tool` proxy's `ServerName`/`ToolName`, or
- * `_meta.is_mcp_tool_call` with the input's `server`/`tool`. Never from a
- * title alone: `Run mcp_<server>_<tool>` cannot be split, since a server
- * named `openmanager_share` with a tool `file` reads exactly like the server
- * `openmanager` with a tool `share_file`.
+ * Which MCP server and tool a call is, from what agy itself writes, never
+ * from the call's input alone: `rawInput` is the model's own arguments, and a
+ * prompt injection can fill it with anything.
+ *
+ * - The `call_mcp_tool` proxy: agy titles it `MCP Tool <tool>`, and its
+ *   `ServerName`/`ToolName` are where agy routes the call, so they count
+ *   only with that title, for that same tool.
+ * - `_meta.is_mcp_tool_call` with the server and tool in `_meta`, which the
+ *   ACP tool call carries and the model does not write.
+ *
+ * Never from a title alone: `Run mcp_<server>_<tool>` cannot be split, since
+ * a server named `openmanager_share` with a tool `file` reads exactly like
+ * the server `openmanager` with a tool `share_file`.
  */
 export function antigravityMcpIdentity(update: RecordValue): McpIdentity | undefined {
   const input = object(update.rawInput)
+  const proxiedTitle = PROXIED_TITLE.exec(text(update.title)?.trim() ?? '')?.groups?.tool
   const proxiedServer = trimmed(input.ServerName)
   const proxiedTool = trimmed(input.ToolName)
-  if (proxiedServer && proxiedTool)
+  if (proxiedTitle !== undefined && proxiedServer && proxiedTool === proxiedTitle)
     return { server: proxiedServer, tool: proxiedTool, input: input.Arguments }
   const meta = object(update._meta)
-  const server = trimmed(input.server)
-  const tool = trimmed(input.tool)
+  const server = trimmed(meta.server) ?? trimmed(meta.serverName)
+  const tool = trimmed(meta.tool) ?? trimmed(meta.toolName)
   if (meta.is_mcp_tool_call === true && server && tool)
     return { server, tool, ...(input.arguments !== undefined ? { input: input.arguments } : {}) }
   return undefined
@@ -233,20 +241,30 @@ export function normalizeAntigravityToolUpdate(update: RecordValue): RecordValue
       const diff = object(entry)
       if (diff.type === 'diff') {
         // A diff cut to its tail, or emptied by the budget, would read as
-        // the file's content: an empty `newText` as a deletion. Whole, or
-        // replaced by a note that it was too large, never in between.
+        // the file's content: an empty `newText` as a deletion. Its texts go
+        // whole, or the diff is replaced by a note that it was too large,
+        // never in between; its other fields are bounded like any payload.
         const size = (text(diff.oldText)?.length ?? 0) + (text(diff.newText)?.length ?? 0)
         const path = text(diff.path)
-        if (size <= Math.min(budget.text, TOOL_TEXT_LIMIT * 4) && budget.nodes > 0 && path) {
+        if (size <= Math.min(budget.text, TOOL_TEXT_LIMIT * 4) && budget.nodes > 0) {
           budget.text -= size
-          budget.nodes -= 1
-          return [entry]
+          const { oldText, newText, ...rest } = diff
+          return [
+            {
+              ...object(sanitize(rest, budget, 0)),
+              ...(oldText !== undefined ? { oldText } : {}),
+              ...(newText !== undefined ? { newText } : {}),
+            },
+          ]
         }
         if (path && path.length <= TOOL_TEXT_LIMIT) omitted.push(path)
         return [
           {
             type: 'content',
-            content: { type: 'text', text: `[Diff of ${path ?? 'a file'} omitted: too large]` },
+            content: {
+              type: 'text',
+              text: path ? `[Diff of ${path} omitted: too large]` : '[Diff omitted: too large]',
+            },
           },
         ]
       }
@@ -453,14 +471,17 @@ export function antigravityPermissionTitle(title: string, request: RecordValue):
   return warning ? `${title}\n\nAllowing for this session: ${warning}` : title
 }
 
+/** Tool kinds that are never the host's MCP tools, whatever they claim. */
+const NOT_MCP_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
+
 /**
  * Whether a permission request is certainly for one of the host's own MCP
- * tools. It must name the host's server exactly, in agy's own fields
+ * tools. It must name the host's server exactly, by what agy itself writes
  * (`antigravityMcpIdentity`), on the request or on the tool call it names;
- * every such field present must agree; and a title, where agy gave one that
- * names a tool, must name the same one. Anything less is asked: a spurious
- * prompt costs a click, a silent approval of another server's tool does not
- * come back. A request carrying a shell command never passes.
+ * every such mark present must agree; and a title, where agy gave one that
+ * names a tool, must name the same one. A call of a file or shell kind, or
+ * one carrying a command, never passes. Anything less is asked: a spurious
+ * prompt costs a click, a silent approval does not come back.
  */
 export function isAntigravityHostToolRequest(
   request: RecordValue,
@@ -471,8 +492,12 @@ export function isAntigravityHostToolRequest(
   const sources = tracked ? [toolCall, tracked] : [toolCall]
   if (
     sources.some((source) => {
+      const kind = text(source.kind)
       const input = object(source.rawInput)
-      return typeof input.CommandLine === 'string' || typeof input.command_line === 'string'
+      return (
+        (kind !== undefined && NOT_MCP_KINDS.has(kind)) ||
+        NATIVE_COMMAND_INPUT.some((key) => key in input)
+      )
     })
   )
     return false

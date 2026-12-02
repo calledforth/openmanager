@@ -114,7 +114,9 @@ describe('antigravityLoginCommand', () => {
     expect(command).toContain("$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'")
     expect(command).toContain("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'")
     expect(command).toContain("try { & 'agy' 'acp' '--gemini-dir' 'C:\\Users\\Jane O")
-    expect(command).toContain("'--login' } finally { Remove-Item Env:GEMINI_HOME, ")
+    expect(command).toContain(
+      "'--login' } finally { foreach ($k in $omSaved.Keys) { [Environment]::SetEnvironmentVariable($k, $omSaved[$k]) } }",
+    )
   })
 })
 
@@ -275,8 +277,8 @@ describe('normalizeAntigravityToolUpdate', () => {
     expect(
       antigravityMcpIdentity({
         toolCallId: 'm',
-        _meta: { is_mcp_tool_call: true },
-        rawInput: { server: 'openmanager', tool: 'share_file', arguments: { a: 1 } },
+        _meta: { is_mcp_tool_call: true, server: 'openmanager', tool: 'share_file' },
+        rawInput: { arguments: { a: 1 } },
       }),
     ).toEqual({ server: 'openmanager', tool: 'share_file', input: { a: 1 } })
   })
@@ -348,8 +350,8 @@ describe('isAntigravityHostToolRequest', () => {
   })
   const mcpCall = (server: string, tool: string) => ({
     title: `Run mcp_${server}_${tool}`,
-    _meta: { is_mcp_tool_call: true },
-    rawInput: { server, tool, arguments: {} },
+    _meta: { is_mcp_tool_call: true, server, tool },
+    rawInput: { arguments: {} },
   })
 
   it('accepts a request agy marks, in its own fields, as the host server’s', () => {
@@ -612,5 +614,80 @@ describe('resolveStateDir', () => {
       resolve('/data/om'),
     )
     expect(resolveStateDir('  ', {})).toBe(join(homedir(), '.openmanager'))
+  })
+})
+
+describe('review of #364, round 4', () => {
+  it('a proxy or network 407/511 is not a sign-in', () => {
+    for (const message of [
+      'request failed: Proxy Authentication Required',
+      'Network Authentication Required',
+    ]) {
+      expect(isAntigravitySignInRequired({ code: -32000, message }, 'turn')).toBe(false)
+      expect(isAntigravitySignInRequired({ code: -32000, message }, 'open')).toBe(false)
+    }
+  })
+
+  it('prefers the .cmd shim over an extensionless sh shim beside it (npm layout)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'om-agy-shim-'))
+    try {
+      writeFileSync(join(dir, 'agy'), '#!/bin/sh\n')
+      writeFileSync(join(dir, 'agy.cmd'), '@echo off\n')
+      const env = { Path: dir, PATHEXT: '.EXE;.CMD', ComSpec: 'cmd.exe' }
+      expect(findOnPath('agy', env, 'win32')).toBe(join(dir, 'agy.cmd'))
+      expect(versionCommand('agy', 'win32', env)[0]).toBe('cmd.exe')
+      // A name that already has its extension is found as it is.
+      expect(findOnPath('agy.cmd', env, 'win32')).toBe(join(dir, 'agy.cmd'))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('PowerShell login puts every variable back, a real SSH_CONNECTION included', () => {
+    const line = antigravityLoginCommand({
+      command: 'C:\\Users\\O\u2019Brien\\agy.exe',
+      geminiDir: 'C:\\Users\\O\u2019Brien\\.openmanager\\antigravity\\.gemini',
+      platform: 'win32',
+    })
+    expect(line).toContain('O\u2019\u2019Brien')
+    expect(line).toMatch(/^\$omSaved = @\{\}; foreach \(\$k in 'GEMINI_HOME',.*'SSH_CONNECTION'/)
+    expect(line).toContain('[Environment]::SetEnvironmentVariable($k, $omSaved[$k])')
+    expect(line).not.toContain('Remove-Item')
+  })
+
+  it('keeps a small diff with no path, and bounds a kept diff’s other fields', () => {
+    const small = normalizeAntigravityToolUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'x',
+      content: [{ type: 'diff', oldText: 'a', newText: 'b' }],
+    })
+    expect(small.content).toEqual([{ type: 'diff', oldText: 'a', newText: 'b' }])
+    const kept = normalizeAntigravityToolUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'x',
+      content: [
+        {
+          type: 'diff',
+          path: '/a',
+          oldText: 'a',
+          newText: 'b',
+          _meta: { note: 'x'.repeat(100000) },
+        },
+      ],
+    })
+    expect(JSON.stringify(kept.content).length).toBeLessThan(20_000)
+    expect(kept.content).toMatchObject([{ type: 'diff', path: '/a', oldText: 'a', newText: 'b' }])
+    const large = normalizeAntigravityToolUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'x',
+      content: [{ type: 'diff', newText: 'y'.repeat(40_000) }],
+    })
+    expect(JSON.stringify(large.content)).toContain('[Diff omitted: too large]')
+  })
+
+  it('strips GOOGLE_GENAI_USE_ENTERPRISE', () => {
+    expect(
+      antigravityEnvironment({ GOOGLE_GENAI_USE_ENTERPRISE: 'true' }, { geminiDir: '/p' }),
+    ).not.toHaveProperty('GOOGLE_GENAI_USE_ENTERPRISE')
   })
 })

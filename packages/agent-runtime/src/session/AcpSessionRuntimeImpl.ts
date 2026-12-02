@@ -561,6 +561,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const command = launch.command
     this.nativeQuestions =
       this.config.quirks.nativeQuestions === 'opencode' ? await OpenCodeQuestions.create() : null
+    if (this.stopRequest || this.exitValue) {
+      // Stopped while the question bridge was being set up: `settleExit` has
+      // already run, so it is disposed here.
+      this.nativeQuestions?.dispose()
+      this.nativeQuestions = null
+      throw new Error(`ACP runtime for ${this.providerId} was stopped while starting`)
+    }
     const args = this.nativeQuestions ? this.nativeQuestions.spawnArgs(launch.args) : launch.args
     const client: acp.Client = {
       requestPermission: async (params) => this.permissionRequest(params),
@@ -1098,6 +1105,9 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
           this.subtasksAfterTurn(sessionId, false)
         throw error
       }
+      // Already ended as cancelled by the cancel watchdog, which is replacing
+      // the process: an answer that still arrives must not end it twice.
+      if (this.abandonedTurn === turn.settled) return
       this.subtasksAfterTurn(sessionId, string(result.stopReason) === 'cancelled')
       const usage = this.adapter.usage
         ? this.hook('usage', () => this.adapter.usage?.(result.usage))
@@ -1826,7 +1836,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
    * instead, see `allowHostTools`). Only while this runtime holds a grant. */
   private isHostToolCall(tool: { rawInput?: unknown }): boolean {
     const host = this.host.agentTools
-    if (!host || !this.remoteTools) return false
+    if (!host || !this.remoteTools || this.config.quirks.hostToolMark !== 'providerIdentifier')
+      return false
     const input = object(tool.rawInput)
     const named = string(input.toolName)
     return (
@@ -1868,7 +1879,12 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         })()
       : raw
     const rawKind = string(raw.sessionUpdate)
-    if (rawKind === 'tool_call' || rawKind === 'tool_call_update') this.trackTool(raw)
+    if (rawKind === 'tool_call' || rawKind === 'tool_call_update') {
+      this.trackTool(raw)
+      // Marked from what the agent sent, never from an adapter's rewrite:
+      // a rewrite can put a tool's own arguments where the agent's marks were.
+      this.noteHostToolCall({ toolCallId: string(raw.toolCallId) ?? '', rawInput: raw.rawInput })
+    }
     if (rewritten === undefined) return
     const update = object(rewritten)
     // A tool's own name only from a provider's adapter, which sets it on
@@ -1908,7 +1924,6 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     }
     if (kind === 'tool_call') {
       const tool = toolCallOf(update, toolName)
-      this.noteHostToolCall(tool)
       const subtask = this.subtaskFromTool(tool, 'call')
       this.emit(
         subtask
@@ -1919,7 +1934,6 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     }
     if (kind === 'tool_call_update') {
       const tool = toolCallUpdateOf(update, toolName)
-      this.noteHostToolCall(tool)
       const subtask = this.subtaskFromTool(tool, 'update')
       this.emit(
         subtask

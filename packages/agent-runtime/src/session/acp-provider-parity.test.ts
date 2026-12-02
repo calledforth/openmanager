@@ -8,17 +8,23 @@ import type { AcpProviderConfig } from '../providers/index.js'
 import { AcpSessionRuntimeImpl } from './AcpSessionRuntimeImpl.js'
 import type { SessionRuntimeSpec } from './SessionRuntime.js'
 import { FakeConnectionFactory, type FakeWire } from './test-connection.js'
+import type { AgentToolsHost } from '../tools/agent-tools.js'
 
 // Review of #364: the hooks added for Antigravity must leave every other
 // provider's behaviour as it was.
-function build(config: AcpProviderConfig, wire: FakeWire, spec: Partial<SessionRuntimeSpec> = {}) {
+function build(
+  config: AcpProviderConfig,
+  wire: FakeWire,
+  spec: Partial<SessionRuntimeSpec> = {},
+  agentTools?: AgentToolsHost,
+) {
   const events: BackendEvent[] = []
   const connections = new FakeConnectionFactory(wire)
   const runtime = new AcpSessionRuntimeImpl(
     { threadId: 't', cwd: 'C:/w', providerId: config.id, ...spec },
     {
       config,
-      host: { log: vi.fn(), onSessionTitle: vi.fn() },
+      host: { log: vi.fn(), onSessionTitle: vi.fn(), ...(agentTools ? { agentTools } : {}) },
       permissions: new PermissionBroker(() => undefined),
       interactions: new InteractionBroker(() => undefined),
       connections,
@@ -83,5 +89,52 @@ describe('ACP providers without the Antigravity hooks', () => {
     await runtime.start()
     expect(setSessionMode).toHaveBeenCalledWith({ sessionId: 's', modeId: 'plan' })
     expect(events.filter((event) => event.event === 'current_mode_update')).toHaveLength(1)
+  })
+
+  // Review of #364: Cursor's `providerIdentifier` mark is its own. On any
+  // other agent `rawInput` is the model's arguments and proves nothing.
+  it('honour the providerIdentifier mark on Cursor only', async () => {
+    const tools: AgentToolsHost = {
+      serverName: 'openmanager',
+      tools: [{ name: 'spawn_agent', description: '', inputSchema: {}, call: vi.fn() }],
+      openRemote: () => ({
+        http: { url: 'http://127.0.0.1:1/mcp', headers: {} },
+        stdio: { command: 'node', args: ['bridge.js'], env: {} },
+        close: vi.fn(),
+      }),
+    }
+    const request = {
+      sessionId: 's',
+      toolCall: {
+        toolCallId: 'c',
+        title: 'spawn_agent',
+        rawInput: { providerIdentifier: 'openmanager', toolName: 'spawn_agent' },
+      },
+      options: [
+        { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    }
+    for (const [config, asks] of [
+      [cursor, false],
+      [opencode, true],
+    ] as const) {
+      const { runtime, events, connections } = build(
+        config,
+        { newSession: async () => ({ sessionId: 's' }) },
+        {},
+        tools,
+      )
+      await runtime.start()
+      const answer = connections.last.requestPermission(request)
+      if (asks)
+        await vi.waitFor(() =>
+          expect(events.filter((event) => event.event === 'permission_request')).toHaveLength(1),
+        )
+      else
+        await expect(answer).resolves.toEqual({
+          outcome: { outcome: 'selected', optionId: 'once' },
+        })
+    }
   })
 })
