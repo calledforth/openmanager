@@ -297,6 +297,13 @@ export type AcpProviderConfig = ProviderConfigBase & {
      * has no turn to show it in, and the agent would otherwise wait out the
      * broker's five minutes for an answer nobody can give. */
     cancelPermissionsOutsideTurn?: boolean
+    /** How the agent marks a call to the host's own MCP tools, for the
+     * runtime to answer its permission request unasked. `'providerIdentifier'`:
+     * Cursor's `rawInput.providerIdentifier` (the MCP server, filled in by
+     * its MCP client) with `toolName`. Only for an agent known to write it
+     * there itself; anywhere else `rawInput` is the model's own arguments,
+     * which a prompt injection can fill with anything. */
+    hostToolMark?: 'providerIdentifier'
   }
   extensions: ExtensionHandlers
   /** Native child-agent work, mapped to subtasks. The hook a provider's own

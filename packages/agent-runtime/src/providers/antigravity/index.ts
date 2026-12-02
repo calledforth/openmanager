@@ -58,7 +58,13 @@ export function isAntigravitySignInRequired(
   error: { code?: number; message: string },
   phase: 'open' | 'turn' = 'open',
 ): boolean {
-  if (error.code === -32000) return /\bauthentication required\b/i.test(error.message)
+  // "Proxy Authentication Required" and "Network Authentication Required"
+  // (HTTP 407 and 511, both in the CLI) are a network's sign-in, not Google's.
+  if (error.code === -32000)
+    return (
+      /\bauthentication required\b/i.test(error.message) &&
+      !/\b(proxy|network)\s+authentication required\b/i.test(error.message)
+    )
   return (
     phase === 'open' &&
     error.code === -32603 &&

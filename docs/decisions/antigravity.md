@@ -25,7 +25,9 @@ The one thing read from disk is whether the sign-in file exists (see Health), ne
 ## The CLI and how it is found
 
 `ACP_ANTIGRAVITY_BIN`, else `agy`, else `antigravity`, the first found on `PATH`
-(`command.fallbackBins`; Windows tries each `PATHEXT` extension). Nothing is installed or updated
+(`command.fallbackBins`). On Windows, as cmd does, a name without an extension is found only
+with one of `PATHEXT`'s (`agy.exe`, `agy.cmd`), never as the extensionless sh shim npm installs
+beside `agy.cmd`. Nothing is installed or updated
 for the user: `AGY_CLI_DISABLE_AUTO_UPDATE=true` keeps the CLI from updating itself under a
 running environment.
 
@@ -72,7 +74,7 @@ links need elevation). Linking is best effort and logged.
 `antigravityEnvironment(base, { geminiDir })` is the CLI's whole environment (the launch hook may
 replace the environment outright, so variables can be taken away). It drops, in any letter case,
 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_*`,
-`GOOGLE_GENAI_USE_VERTEXAI`, `GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`, `CLOUDSDK_CONFIG`,
+`GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_GENAI_USE_ENTERPRISE`, `GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`, `CLOUDSDK_CONFIG`,
 `GEMINI_HOME`, `BROWSER` and **every `AGY_*`**. That last one is not tidiness: verified with
 1.5.21, `AGY_ADC_AUTH=1` runs the CLI on the user's gcloud Application Default Credentials (their
 own billing), and the `AGY_LLM_GATEWAY_*` family runs it through a gateway with no Google sign-in
@@ -116,12 +118,12 @@ every file the CLI may open.
 - `authenticate { methodId: "oauth-personal" }` is sent eagerly, as T3 does: with a sign-in it
   is cheap, without one it fails at once.
 - Not signed in (`auth.isAuthRequired`, `isAntigravitySignInRequired`) is -32000 **with** the words
-  "Authentication required" (from any session method; -32000 alone is JSON-RPC's generic server
-  error), or, while the session opens, -32603 starting "No browser is available here". Both become
+  "Authentication required" but not "Proxy/Network Authentication Required" (from any session
+  method; -32000 alone is JSON-RPC's generic server error), or, while the session opens, -32603 starting "No browser is available here". Both become
   `AuthRequiredError`, whose `loginHint` is the exact command that signs the profile in
   (`antigravityLoginCommand`: `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-cli
   --login` with the isolation variables and `AGY_CLI_DISABLE_AUTO_UPDATE`, quoted for sh, or for
-  PowerShell with the variables removed again afterwards). Verified: the command prints a Google
+  PowerShell with each variable's previous value put back afterwards). Verified: the command prints a Google
   link and waits for the code. The environment server puts that instruction in the failed turn's
   `detail`, the one place a client shows it (provider health is published without it). The in-app
   sign-in change replaces this with a button; it should run against
@@ -158,13 +160,19 @@ every file the CLI may open.
   text field, keys in lexical order) are read as one question per `qN` that also takes typed text,
   in numeric order.
 - **Host tools.** The host's MCP server reaches agy as the stdio bridge (agy advertises no HTTP
-  MCP). A permission request for one of its tools is answered without asking only when agy names
-  the host's server **in its own fields**: the `call_mcp_tool` proxy's `ServerName`/`ToolName`, or
-  `_meta.is_mcp_tool_call` with `server`/`tool`, on the request or on the tool call it names; all
-  such fields must agree, and a title, where there is one, must name the same tool. A title alone
-  never passes: `Run mcp_openmanager_share_file` is also what a server named `openmanager_share`
-  with a tool `file` is titled. Anything uncertain is asked; a request carrying a shell command
-  never passes.
+  MCP). `rawInput` is the model's own tool arguments, so under prompt injection it says whatever
+  the attacker wants: nothing in it alone may mark a call as the host's. A permission request is
+  answered without asking only on what agy itself writes, on the request or on the tool call it
+  names: agy's proxy title `MCP Tool <tool>` with that same tool as `ToolName` and the host's
+  server as `ServerName` (agy routes `call_mcp_tool` by those, so a call that names our server
+  reaches our server), or `_meta.is_mcp_tool_call` with the server and tool in `_meta`. All such
+  marks must agree and name one of the host's tools, and a title must not name another. A call of
+  kind edit, delete, move or execute, or one whose input holds a command (`CommandLine`,
+  `command_line`, `commandLine`, `command`), never passes, and a title alone never does
+  (`Run mcp_openmanager_share_file` is also how a server named `openmanager_share` titles its tool
+  `file`). Cursor's `rawInput.providerIdentifier` mark is opt-in per provider
+  (`quirks.hostToolMark`) and read from what the agent sent, before any adapter rewrite; Antigravity
+  does not use it. If agy turns out not to write these marks, host tools prompt: the safe failure.
 - **Cancel.** A cancel that arrives while the prompt is still on its way to the wire (opening the
   session, applying config) stops it from being sent at all; the turn ends as cancelled. Otherwise
   `session/cancel`, then up to 10 s for the prompt to answer (`cancel.awaitPromptMs`). If it does

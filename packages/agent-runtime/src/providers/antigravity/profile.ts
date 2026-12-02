@@ -71,6 +71,7 @@ const REMOVED_KEYS = new Set([
   'GOOGLE_API_KEY',
   'GOOGLE_APPLICATION_CREDENTIALS',
   'GOOGLE_GENAI_USE_VERTEXAI',
+  'GOOGLE_GENAI_USE_ENTERPRISE',
   'GCLOUD_PROJECT',
   'CLOUDSDK_CORE_PROJECT',
   'CLOUDSDK_CONFIG',
@@ -171,7 +172,9 @@ export function antigravityUserHome(
 
 /** Skill folders the CLI reads under `GEMINI_HOME`, linked from the user's
  * own `~/.gemini` so skills they installed for Antigravity work here too.
- * `~/.agents/skills` is not one: `.agents/skills` is per project. */
+ * `~/.agents/skills` is not one: `.agents/skills` is per project. The
+ * `antigravity-cli` here is the folder's name in the user's own `~/.gemini`,
+ * the CLI's default, not `ANTIGRAVITY_APP_DATA_DIR`, though they agree. */
 const SKILL_DIRECTORIES = [
   ['config', 'skills'],
   ['antigravity-cli', 'skills'],
@@ -365,13 +368,15 @@ export function antigravityLoginCommand(input: {
     AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
   })
   if (input.platform === 'win32') {
-    // PowerShell has no per-command environment: the variables are set for
-    // the login and removed again, so the window is left as it was.
+    // PowerShell has no per-command environment: each variable's value is
+    // saved, set for the login, and put back after (a real SSH session's
+    // `SSH_CONNECTION` included), so the window is left as it was.
+    const names = vars.map(([key]) => psQuote(key)).join(',')
     const assignments = vars.map(([key, value]) => `$env:${key}=${psQuote(value)}`).join('; ')
-    const cleanup = vars.map(([key]) => `Env:${key}`).join(', ')
     return (
+      `$omSaved = @{}; foreach ($k in ${names}) { $omSaved[$k] = [Environment]::GetEnvironmentVariable($k) }; ` +
       `${assignments}; try { & ${psQuote(input.command)} ${args.map(psQuote).join(' ')} } ` +
-      `finally { Remove-Item ${cleanup} -ErrorAction SilentlyContinue }`
+      `finally { foreach ($k in $omSaved.Keys) { [Environment]::SetEnvironmentVariable($k, $omSaved[$k]) } }`
     )
   }
   const assignments = vars.map(([key, value]) => `${key}=${shQuote(value)}`).join(' ')
