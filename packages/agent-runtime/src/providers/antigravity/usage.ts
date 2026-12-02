@@ -8,21 +8,26 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import type {
-  ProviderProblem,
   UsageLimitObservation,
   UsageLimitWindow,
   UsageLimitsResult,
 } from '@agentpack/contract'
 import { antigravityLastStep } from '../../session/antigravity/antigravity-session-log.js'
 import { readAntigravityUsageLimits } from '../../session/antigravity/antigravity-usage-read.js'
+import { antigravityTurnError } from '../../session/antigravity/antigravity-turn-error.js'
 import {
   ANTIGRAVITY_QUOTA_WINDOW,
-  antigravityQuotaFailure,
   antigravityQuotaObservation,
   antigravityTier,
   type AntigravityQuotaWindow,
 } from '../../session/antigravity/antigravity-usage-limits.js'
-import type { AcpHandshakeMethod, AcpTurn, AcpTurnOutcome, ProviderCliDeps } from '../index.js'
+import type {
+  AcpHandshakeMethod,
+  AcpTurn,
+  AcpTurnOutcome,
+  AcpTurnStart,
+  ProviderCliDeps,
+} from '../index.js'
 import { execCli } from '../opencode-models.js'
 import { antigravityEnvironment, antigravityProfilePaths, antigravityTokenPath } from './profile.js'
 
@@ -32,10 +37,10 @@ import { antigravityEnvironment, antigravityProfilePaths, antigravityTokenPath }
  * - The plan: `_meta.antigravity.tier` on `authenticate` and session setup,
  *   remembered beside the profile (`handshake`), and shown as the account
  *   in health, the way Codex shows "ChatGPT Plus" when it has no email.
- * - A used-up quota: after each turn, the session's own log is read once
- *   (`turnOutcome`); a turn that ended on the quota is reported as such, its
- *   window marked limited until the reset the error names, and remembered so
- *   a full read keeps it until then.
+ * - A used-up quota: before and after each turn the session's own log is
+ *   read once (`createAntigravityTurnTracker`); a turn that ended on the
+ *   quota is reported as such, its window marked limited until the reset the
+ *   error names, and remembered so a full read keeps it until then.
  * - A full read (`readAntigravityUsage`) is the CLI's own `/usage` in print
  *   mode (`agy -p "/usage" --output-format json`), with the remembered
  *   quotas and plan added. Print mode takes neither `--gemini-dir` nor
@@ -178,80 +183,101 @@ export function antigravityModelQuotaWindow(model: AcpTurn['model']): Antigravit
   }
 }
 
-const QUOTA_MESSAGE = 'You have reached your Antigravity quota for this model.'
-const RATE_LIMIT_MESSAGE = 'Antigravity is rate limited right now.'
-/** The CLI's own sentence about the error, for the user: "Individual quota
- * reached. Please upgrade...". */
-const CLI_MESSAGE = /(?:\(code \d{3}\): |Message: )([^\n\u0000-\u001f]{1,300}?)(?:, Status: |\n|$)/
+/** What the turn tracker hands the session adapter. */
+export type AntigravityTurnTracker = {
+  turnStarting: (turn: AcpTurnStart) => Promise<void>
+  turnOutcome: (turn: AcpTurn) => Promise<AcpTurnOutcome | undefined>
+}
 
 /**
- * The session adapter's `turnOutcome`, one per process: what the session's
- * log says about the turn that just ended. Only the log's last step is read,
- * once, after the prompt answered; the error it may hold is reported once
- * per process (`afterIndex`). A quota hit ends the turn as `usage_limit`
- * and marks the model's window limited; a clean turn on a model remembered
- * as limited releases it.
+ * The session adapter's `turnStarting`/`turnOutcome`, one per process: what
+ * the session's log says about the turn that just ended.
+ *
+ * Before each prompt the log's last step is taken as the turn's baseline;
+ * after it, only a last step past that baseline is the turn's own. So an
+ * error an earlier turn ended on (in this process or another: a restart, a
+ * resume, a cancelled turn) is never this turn's. Without a baseline (the
+ * log could not be read in time) nothing is read back but the stop reason.
+ *
+ * A turn whose own last step is an error fails with it
+ * (`antigravityTurnError`); a quota error also marks the window of the model
+ * the turn was sent on limited, and remembers it. A turn that added steps
+ * and ended on no error releases a quota remembered for its model. Nothing
+ * is written once `signal` is aborted (the runtime's deadline, or a cancel).
  */
-export function createAntigravityTurnOutcome(
+export function createAntigravityTurnTracker(
   options: { now?: () => number } = {},
-): (turn: AcpTurn) => Promise<AcpTurnOutcome | undefined> {
+): AntigravityTurnTracker {
   const now = options.now ?? Date.now
-  const seen = new Map<string, number>()
-  return async (turn) => {
-    if (turn.stopReason === 'cancelled') return undefined
-    const { geminiDir } = antigravityProfilePaths(turn.stateDir)
-    const step = await antigravityLastStep({
-      profileDir: geminiDir,
-      sessionId: turn.sessionId,
-      afterIndex: seen.get(turn.sessionId) ?? -1,
-    })
-    if (step) seen.set(turn.sessionId, step.index)
-    const at = now()
-    const window = antigravityModelQuotaWindow(turn.model)
-    const errorText = step?.error?.text
-    const failure = errorText ? antigravityQuotaFailure(errorText, at) : undefined
-    const observation = antigravityQuotaObservation({
-      ...(turn.stopReason ? { stopReason: turn.stopReason } : {}),
-      ...(errorText ? { errorText } : {}),
-      nowMs: at,
-      window,
-    })
-    const detail = errorText ? CLI_MESSAGE.exec(errorText)?.[1]?.trim() : undefined
-    if (observation) {
-      updateAntigravityUsageMemory(turn.stateDir, (memory) => ({
-        ...memory,
-        quotas: { ...memory.quotas, [window.windowId]: { observation, at } },
-      }))
-      const problem: ProviderProblem = {
-        code: 'usage_limit',
-        ...(observation.resetsAt ? { resetsAt: observation.resetsAt } : {}),
-        ...(detail ? { detail } : {}),
+  const baselines = new Map<string, number>()
+  return {
+    async turnStarting(turn) {
+      baselines.delete(turn.sessionId)
+      const step = await antigravityLastStep({
+        profileDir: antigravityProfilePaths(turn.stateDir).geminiDir,
+        sessionId: turn.sessionId,
+      })
+      if (step && !turn.signal.aborted) baselines.set(turn.sessionId, step.index)
+    },
+
+    async turnOutcome(turn) {
+      const baseline = baselines.get(turn.sessionId)
+      baselines.delete(turn.sessionId)
+      if (turn.stopReason === 'cancelled') return undefined
+      const window = antigravityModelQuotaWindow(turn.model)
+      const at = now()
+      const step =
+        baseline === undefined
+          ? undefined
+          : await antigravityLastStep({
+              profileDir: antigravityProfilePaths(turn.stateDir).geminiDir,
+              sessionId: turn.sessionId,
+              afterIndex: baseline,
+            })
+      if (turn.signal.aborted) return undefined
+      const errorText = step?.errorText
+      const error = errorText !== undefined ? antigravityTurnError(errorText, at) : undefined
+      const observation =
+        error?.quota?.kind === 'quota' || (!error && turn.stopReason === 'refusal')
+          ? antigravityQuotaObservation({
+              stopReason: 'refusal',
+              ...(errorText ? { errorText } : {}),
+              nowMs: at,
+              window,
+            })
+          : undefined
+      if (observation) {
+        updateAntigravityUsageMemory(turn.stateDir, (memory) => ({
+          ...memory,
+          quotas: { ...memory.quotas, [window.windowId]: { observation, at } },
+        }))
+        return {
+          usageLimits: [observation],
+          failure: error
+            ? { message: error.message, problem: error.problem }
+            : {
+                message: 'You have reached your Antigravity quota for this model.',
+                problem: { code: 'usage_limit' },
+              },
+        }
       }
-      return { usageLimits: [observation], failure: { message: QUOTA_MESSAGE, problem } }
-    }
-    if (failure?.kind === 'rate_limit') {
-      const problem: ProviderProblem = {
-        code: 'rate_limited',
-        action: 'retry',
-        ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}),
-        ...(detail ? { detail } : {}),
+      if (error) return { failure: { message: error.message, problem: error.problem } }
+      // A turn that added steps and ended on no error ran on its model: a
+      // quota remembered for it is over. A turn that added none says nothing.
+      if (!step || baseline === undefined || step.index <= baseline || step.isError)
+        return undefined
+      if (!readAntigravityUsageMemory(turn.stateDir).quotas[window.windowId]) return undefined
+      updateAntigravityUsageMemory(turn.stateDir, (memory) => {
+        const quotas = { ...memory.quotas }
+        delete quotas[window.windowId]
+        return { ...memory, quotas }
+      })
+      return {
+        usageLimits: [
+          { windowId: window.windowId, label: window.label, group: window.group, status: 'ok' },
+        ],
       }
-      return { failure: { message: RATE_LIMIT_MESSAGE, problem } }
-    }
-    // A turn that ended on no error ran on its model: a quota remembered for
-    // it is over. One that ended on another error says nothing either way.
-    if (step?.error || !step) return undefined
-    if (!readAntigravityUsageMemory(turn.stateDir).quotas[window.windowId]) return undefined
-    updateAntigravityUsageMemory(turn.stateDir, (memory) => {
-      const quotas = { ...memory.quotas }
-      delete quotas[window.windowId]
-      return { ...memory, quotas }
-    })
-    return {
-      usageLimits: [
-        { windowId: window.windowId, label: window.label, group: window.group, status: 'ok' },
-      ],
-    }
+    },
   }
 }
 

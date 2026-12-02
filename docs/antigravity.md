@@ -92,6 +92,11 @@ The usage page and the sidebar show what Antigravity itself says:
 
 ## Good to know
 
+- Antigravity reports a failed turn (a server error, a used-up quota, a request
+  to verify your Google account) as an ordinary reply. OpenManager reads
+  Antigravity's own record of the turn afterwards and ends such a turn with
+  that error, instead of letting it look finished.
+
 - So that only the profile's sign-in is used, Antigravity runs without your
   shell's Google credentials and Antigravity settings: `GEMINI_API_KEY`,
   `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_*`,

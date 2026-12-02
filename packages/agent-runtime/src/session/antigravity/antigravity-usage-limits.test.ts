@@ -460,3 +460,51 @@ describe('antigravityQuotaObservation', () => {
     expect(antigravityQuotaObservation({ stopReason: 'end_turn' })).toBeUndefined()
   })
 })
+
+describe('quota errors found in review', () => {
+  const now = Date.parse('2026-12-02T12:00:00Z')
+
+  it('reads "exhausted your capacity ... will reset after" as the quota, with its reset', () => {
+    expect(
+      antigravityQuotaFailure(
+        'RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2h3m.',
+        now,
+      ),
+    ).toEqual({ kind: 'quota', code: 'RESOURCE_EXHAUSTED', resetsAt: '2026-12-02T14:03:00.000Z' })
+  })
+
+  it('takes any 429 that ended a turn as the quota, unless Google says rate limit', () => {
+    expect(
+      antigravityQuotaFailure(
+        'Error 429, Message: Resource has been exhausted (e.g. check quota)., Status: RESOURCE_EXHAUSTED',
+        now,
+      )?.kind,
+    ).toBe('quota')
+  })
+
+  it('reads a reset time with no zone as UTC', () => {
+    expect(
+      antigravityQuotaFailure(
+        'RESOURCE_EXHAUSTED quotaResetTimeStamp:2026-12-02T15:00:00 reason:QUOTA_EXHAUSTED]',
+        now,
+      )?.resetsAt,
+    ).toBe('2026-12-02T15:00:00.000Z')
+    expect(
+      antigravityUsageReading({
+        groups: [{ name: 'G', buckets: [{ name: 'B', reset_time: '2026-12-02T15:00:00' }] }],
+      })?.windows[0]?.resetsAt,
+    ).toBe('2026-12-02T15:00:00.000Z')
+  })
+
+  it('ignores what the stack trace after the error says', () => {
+    expect(
+      antigravityQuotaFailure(
+        'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 4m42s.\n(1) attached stack trace\ngoroutine 1 quotaResetDelay:1h]',
+        now,
+      )?.resetsAt,
+    ).toBe('2026-12-02T12:04:42.000Z')
+    expect(
+      antigravityQuotaFailure('INVALID_ARGUMENT\n(1) attached stack trace\n QUOTA_EXHAUSTED', now),
+    ).toBeUndefined()
+  })
+})

@@ -23,10 +23,6 @@ import { ANTIGRAVITY_APP_DATA_DIR } from '../../providers/antigravity/profile.js
 
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE in the CLI's trajectory. */
 export const ANTIGRAVITY_ERROR_STEP = 17
-/** CORTEX_STEP_TYPE_USER_INPUT: a turn's prompt. */
-export const ANTIGRAVITY_USER_INPUT_STEP = 14
-/** CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered. */
-export const ANTIGRAVITY_PLANNER_RESPONSE_STEP = 15
 /** The harness's error text leads the payload; a Go stack trace follows. */
 const MAX_PAYLOAD_BYTES = 16_384
 /** A session id names a file: nothing that could leave the folder. */
@@ -52,98 +48,54 @@ export type SessionLogOptions = {
   open?: OpenSessionLog
 }
 
-/** The last step's index before a prompt, so the check after it reads only
- * that prompt's own steps. `-1` when the session has no log yet (its first
- * prompt creates it); undefined when there is one that cannot be read. */
-export async function antigravityLastStepIndex(
-  options: SessionLogOptions,
-): Promise<number | undefined> {
-  const file = await sessionLogFile(options)
-  if (file === null) return -1
-  if (file === undefined) return undefined
-  return withDatabase(file, options.open, (database) => {
-    if (!hasStepsTable(database)) return -1
-    const row = record(database.prepare('SELECT max(idx) AS idx FROM steps').get())
-    return typeof row?.idx === 'number' && Number.isFinite(row.idx) ? row.idx : -1
-  })
+export type AntigravityLastStep = {
+  /** The last step's index; `-1` when the session has no step (or no log:
+   * its first prompt creates it). */
+  index: number
+  /** Whether the last step is an error. */
+  isError: boolean
+  /** The error's text, decoded leniently from the step's payload, when the
+   * last step is an error past `afterIndex`. */
+  errorText?: string
 }
 
-export type AntigravityTurnErrorStep = {
-  /** The error's text, decoded leniently from the step's payload. */
-  text: string
-  /** Whether the model answered earlier in the turn. */
-  reachedModel: boolean
-}
-
-/** The error a turn ended on: the session log's last step after `afterIndex`
- * when that step is an error. Undefined when the turn ended any other way,
- * or the log cannot be read. */
-export async function antigravityTurnErrorStep(
-  options: SessionLogOptions & { afterIndex: number },
-): Promise<AntigravityTurnErrorStep | undefined> {
-  if (!Number.isSafeInteger(options.afterIndex)) return undefined
-  const file = await sessionLogFile(options)
-  if (!file) return undefined
-  return withDatabase(file, options.open, (database) => {
-    if (!hasStepsTable(database) || !hasColumns(database, ['idx', 'step_type', 'step_payload']))
-      return undefined
-    const row = record(
-      database
-        .prepare(
-          `SELECT step_type AS type, substr(step_payload, 1, ?) AS payload
-           FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
-        )
-        .get(MAX_PAYLOAD_BYTES, options.afterIndex),
-    )
-    if (row?.type !== ANTIGRAVITY_ERROR_STEP) return undefined
-    const text = payloadText(row.payload)
-    const reachedModel =
-      database
-        .prepare('SELECT 1 AS hit FROM steps WHERE idx > ? AND step_type = ? LIMIT 1')
-        .get(options.afterIndex, ANTIGRAVITY_PLANNER_RESPONSE_STEP) !== undefined
-    return { text, reachedModel }
-  })
-}
-
-/** The session's last step, read after a turn with no baseline taken
- * before it: its index, and when it is an error past `afterIndex` (the last
- * step an earlier turn of this process already looked at), the error.
- * Undefined when the log cannot be read; `{ index: -1 }` when there is none. */
+/**
+ * The session log's last step. Taken before a prompt it is the turn's
+ * baseline; after it, a last step past that baseline is the turn's own, and
+ * its text is read only then (`afterIndex`). Undefined when the log cannot
+ * be read.
+ *
+ * The read is synchronous (`node:sqlite`), on the caller's thread. The CLI
+ * keeps these logs in WAL mode: a read-only open needs the `-wal`/`-shm`
+ * files and may create them when the CLI has not, and a reader never waits
+ * on the CLI's writes. A log in rollback-journal mode under the CLI's write
+ * lock would hold it up to the 100 ms busy timeout, then read as unreadable.
+ */
 export async function antigravityLastStep(
-  options: SessionLogOptions & { afterIndex: number },
-): Promise<{ index: number; error?: AntigravityTurnErrorStep } | undefined> {
-  if (!Number.isSafeInteger(options.afterIndex)) return undefined
+  options: SessionLogOptions & { afterIndex?: number },
+): Promise<AntigravityLastStep | undefined> {
+  const afterIndex = options.afterIndex ?? Number.MAX_SAFE_INTEGER
+  if (!Number.isSafeInteger(afterIndex)) return undefined
   const file = await sessionLogFile(options)
-  if (file === null) return { index: -1 }
+  if (file === null) return { index: -1, isError: false }
   if (!file) return undefined
   return withDatabase(file, options.open, (database) => {
-    if (!hasStepsTable(database)) return { index: -1 }
+    if (!hasStepsTable(database)) return { index: -1, isError: false }
     if (!hasColumns(database, ['idx', 'step_type', 'step_payload'])) return undefined
     const row = record(
-      database
-        .prepare(
-          `SELECT idx, step_type AS type, substr(step_payload, 1, ?) AS payload
-           FROM steps ORDER BY idx DESC LIMIT 1`,
-        )
-        .get(MAX_PAYLOAD_BYTES),
+      database.prepare('SELECT idx, step_type AS type FROM steps ORDER BY idx DESC LIMIT 1').get(),
     )
-    if (!row) return { index: -1 }
+    if (!row) return { index: -1, isError: false }
     const index = typeof row.idx === 'number' && Number.isSafeInteger(row.idx) ? row.idx : undefined
     if (index === undefined) return undefined
-    if (row.type !== ANTIGRAVITY_ERROR_STEP || index <= options.afterIndex) return { index }
-    // The turn began at its user's input; whether the model answered is
-    // asked of the steps since.
-    const input = record(
+    const isError = row.type === ANTIGRAVITY_ERROR_STEP
+    if (!isError || index <= afterIndex) return { index, isError }
+    const payload = record(
       database
-        .prepare('SELECT max(idx) AS idx FROM steps WHERE step_type = ? AND idx < ?')
-        .get(ANTIGRAVITY_USER_INPUT_STEP, index),
-    )
-    const start = typeof input?.idx === 'number' ? input.idx : -1
-    const reachedModel =
-      database
-        .prepare('SELECT 1 AS hit FROM steps WHERE idx > ? AND idx < ? AND step_type = ? LIMIT 1')
-        .get(start, index, ANTIGRAVITY_PLANNER_RESPONSE_STEP) !== undefined
-    return { index, error: { text: payloadText(row.payload), reachedModel } }
+        .prepare('SELECT substr(step_payload, 1, ?) AS payload FROM steps WHERE idx = ?')
+        .get(MAX_PAYLOAD_BYTES, index),
+    )?.payload
+    return { index, isError, errorText: payloadText(payload) }
   })
 }
 

@@ -230,17 +230,35 @@ feed it:
   `<root>/openmanager-usage.json` and, on `authenticate`, given as the account
   (`authenticated.accountLabel`), as Codex gives "ChatGPT Plus" without an email; the health
   check repeats the remembered name, so it does not drop between sessions.
-- **Quota (`turnOutcome`).** agy reports a used-up quota as an ordinary reply and `end_turn`
-  (or as `refusal`); only its session log
-  (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error step last) says so.
-  After each prompt answers, before the turn is reported complete, the log's last step is read
-  once, read-only, bounded to `TURN_OUTCOME_TIMEOUT_MS` (2 s); a hook that is slow or throws
-  changes nothing about the turn. A quota error (ported from T3 Code) ends the turn as
-  `rpc_error` with `problem.code: 'usage_limit'` and the reset the error names, and sends a
-  `usage_limits_update` marking the model's window (`model:<id>`, "Quota · <name>") limited; it
-  is remembered until that reset. A short rate limit is `rate_limited` and leaves the limits
-  alone. The next clean turn on that model releases the window. Each error step is reported
-  once per process.
+- **Turn errors (`turnStarting`, `turnOutcome`).** agy reports every upstream failure, a
+  used-up quota among them, as an ordinary reply and `end_turn` (a quota also as `refusal`);
+  only its session log (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error
+  step last) says so. Just before each prompt is sent the log's last step is taken as the
+  turn's baseline (bounded to `TURN_START_TIMEOUT_MS`, 1 s); after the prompt answers, before
+  the turn is reported complete, the last step is read again (bounded to
+  `TURN_OUTCOME_TIMEOUT_MS`, 2 s). Only a step past the baseline is the turn's own, so an error
+  an earlier turn ended on, in this process or another (a restart, a resume, a cancelled turn),
+  is never reported again; without a baseline only the stop reason counts. A hook that is slow
+  or throws changes nothing about the turn; at its deadline, or when the user cancels while it
+  runs, its signal is aborted, it writes nothing, and the cancel does not reach the agent,
+  which has already answered. A turn the cancel watchdog already ended says nothing more.
+  - A quota error (any 429 or `RESOURCE_EXHAUSTED` that ended the turn, as T3 Code reads it,
+    except Google's own `reason:RATE_LIMIT_EXCEEDED`) ends the turn as `rpc_error` with
+    `problem.code: 'usage_limit'` and the reset the error names (a time with no zone is UTC; a
+    Go stack trace after the error is not read), and sends a `usage_limits_update` marking the
+    window of the model the turn was sent on (`model:<id>`, "Quota · <name>") limited, remembered
+    until that reset. The next turn on that model that adds steps and ends on no error releases
+    it. The turn's token usage is not carried: `rpc_error` has no place for it.
+  - `RATE_LIMIT_EXCEEDED` is `rate_limited` and leaves the limits alone.
+  - Any other error step fails the turn with the CLI's own message, bounded and stripped of
+    control characters (ported from T3 Code): `server_error` or `overloaded` for 5xx, to retry;
+    `unauthorized` asking to verify the Google account for `VALIDATION_REQUIRED`; a conversation
+    whose saved thinking signature the model rejects is said to be unable to go on; anything
+    else is `unknown` with a generic message.
+  - The reads are synchronous (`node:sqlite`), read-only, with a 100 ms busy timeout. The CLI
+    keeps these logs in WAL mode, where a reader never waits on its writes; the read-only open
+    may create the `-wal`/`-shm` files when the CLI has not. A log in rollback-journal mode under
+    a write lock would hold the read up to the busy timeout, then read as unreadable.
 - **Full read (`usageLimits.read`).** The CLI's own `/usage`, with the plan and every quota
   not yet reset added; from that memory alone when `/usage` is off or cannot run (an `ok`
   reading, empty with the plan when nothing is used up; not `unavailable`, which reads as "this

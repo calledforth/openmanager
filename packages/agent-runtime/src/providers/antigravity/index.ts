@@ -27,7 +27,7 @@ import {
 } from './protocol.js'
 import {
   antigravityHandshake,
-  createAntigravityTurnOutcome,
+  createAntigravityTurnTracker,
   readAntigravityUsage,
 } from './usage.js'
 
@@ -102,7 +102,7 @@ export function antigravitySessionAdapter(context: {
     },
     turnEnded: () => reads.reset(),
     handshake: antigravityHandshake,
-    turnOutcome: createAntigravityTurnOutcome(),
+    ...createAntigravityTurnTracker(),
   }
 }
 

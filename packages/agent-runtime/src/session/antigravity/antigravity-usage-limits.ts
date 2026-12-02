@@ -334,8 +334,11 @@ const isCommand = (name: string | undefined, accepted: readonly string[]): boole
 // ---------------------------------------------------------------------------
 
 /** What a stopped turn's error says about limits. `quota`: the plan's quota
- * for the model is used up until `resetsAt`. `rate_limit`: a short
- * per-minute limit the CLI retries on its own; not the plan's. */
+ * for the model is used up until `resetsAt`; any 429 or `RESOURCE_EXHAUSTED`
+ * that ended a turn is one, as T3 Code reads it (the CLI retries short limits
+ * itself, up to four minutes, and stops at once on quota and spend caps).
+ * `rate_limit`: Google's own `reason:RATE_LIMIT_EXCEEDED`, a per-minute limit
+ * that is not the plan's. */
 export type AntigravityQuotaFailure = {
   kind: 'quota' | 'rate_limit'
   /** ISO 8601, when the error said. */
@@ -346,14 +349,15 @@ export type AntigravityQuotaFailure = {
 
 // Ported from T3 Code (MIT): apps/server/src/provider/acp/AntigravityTurnOutcome.ts.
 /** Only the head of an error is read: the harness puts the error text first
- * and a Go stack trace after it. */
+ * and a Go stack trace after it, which can quote anything. */
 const MAX_ERROR_TEXT = 16_384
-const QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b|\bQUOTA_EXHAUSTED\b/
-/** 1.5 with a Google account: "RESOURCE_EXHAUSTED (code 429): Individual
- * quota reached. ... Resets in 4m42s."; the CLI's own words for a used-up
- * plan or credits. */
+const STACK_TRACE = /\n\(\d+\) attached stack trace|\s-- stack trace:|\ngoroutine \d/
+const QUOTA_EXHAUSTED = /\bQUOTA_EXHAUSTED\b/
+/** The CLI's own words for a used-up plan or credits: "Individual quota
+ * reached. ... Resets in 4m42s." (1.5), "You have exhausted your capacity on
+ * this model. Your quota will reset after 2h3m." */
 const QUOTA_WORDS =
-  /\b(?:individual quota reached|exhausted your quota|reached your (?:current )?quota|weekly quota|AI credits balance is too low)\b/i
+  /\b(?:individual quota reached|exhausted your (?:quota|capacity)|quota will reset|reached your (?:current )?quota|weekly quota|AI credits balance is too low)\b/i
 const RESOURCE_EXHAUSTED = /\bRESOURCE_EXHAUSTED\b|\bError 429\b|\(code 429\)/
 const RATE_LIMIT_EXCEEDED = /\breason:RATE_LIMIT_EXCEEDED\b/
 const STATUS = /(?:Status: |(?<![A-Z_]))([A-Z][A-Z_]{2,40})(?: \(code \d{3}\)|,| Details)/
@@ -362,8 +366,8 @@ const GO_DURATION = '((?:\\d{1,9}(?:\\.\\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s)){1,8
 const RESET_DELAY = new RegExp(`\\bquotaResetDelay:${GO_DURATION}(?=[\\s\\]])`)
 // google.rpc.RetryInfo, which plain rate limits carry instead of a quota reset.
 const RETRY_DELAY = new RegExp(`\\bretryDelay:${GO_DURATION}(?=[\\s\\]])`)
-// 1.5 may state the reset only in the message: "... Resets in 4m42s.".
-const RESETS_IN = new RegExp(`\\bResets in ${GO_DURATION}(?![\\w]|\\.\\d)`)
+// The reset said only in the message: "Resets in 4m42s.", "will reset after 2h3m.".
+const RESETS_IN = new RegExp(`\\b[Rr]esets? (?:in|after) ${GO_DURATION}(?![\\w]|\\.\\d)`)
 const GO_DURATION_PART = /(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|μs|ms|h|m|s)/g
 const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
   ns: 1e-6,
@@ -378,21 +382,26 @@ const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
 /** No quota resets further out than this; a later "reset" is not one. */
 const MAX_RESET_MS = 400 * DAY_MS
 
-/** Read an error the CLI reported (an error step's text, or the message it
- * sent as the turn's reply). Undefined when it is not about limits. `nowMs`
- * anchors a relative reset ("Resets in 4m42s"); without it only an absolute
- * one is kept. */
+/** The error's own text: bounded, and cut before the stack trace. */
+export function antigravityErrorHead(errorText: string): string {
+  const head = errorText.slice(0, MAX_ERROR_TEXT)
+  const trace = STACK_TRACE.exec(head)
+  return trace ? head.slice(0, trace.index) : head
+}
+
+/** Read an error the CLI reported (an error step's text). Undefined when it
+ * is not about limits. `nowMs` anchors a relative reset ("Resets in 4m42s");
+ * without it only an absolute one is kept. */
 export function antigravityQuotaFailure(
   errorText: string,
   nowMs?: number,
 ): AntigravityQuotaFailure | undefined {
   if (typeof errorText !== 'string' || !errorText) return undefined
-  const head = errorText.slice(0, MAX_ERROR_TEXT)
-  const quota = QUOTA_EXHAUSTED.test(head) || QUOTA_WORDS.test(head)
-  const exhausted = RESOURCE_EXHAUSTED.test(head)
-  if (!quota && !exhausted) return undefined
-  const kind = quota && !RATE_LIMIT_EXCEEDED.test(head) ? 'quota' : 'rate_limit'
-  const code = QUOTA_EXHAUSTED.test(head) ? 'QUOTA_EXHAUSTED' : STATUS.exec(head)?.[1]
+  const head = antigravityErrorHead(errorText)
+  const quotaExhausted = QUOTA_EXHAUSTED.test(head)
+  if (!quotaExhausted && !QUOTA_WORDS.test(head) && !RESOURCE_EXHAUSTED.test(head)) return undefined
+  const kind = RATE_LIMIT_EXCEEDED.test(head) && !quotaExhausted ? 'rate_limit' : 'quota'
+  const code = quotaExhausted ? 'QUOTA_EXHAUSTED' : STATUS.exec(head)?.[1]
   const resetsAt = resetFrom(head, kind, nowMs)
   return { kind, ...(resetsAt ? { resetsAt } : {}), ...(code ? { code } : {}) }
 }
@@ -472,10 +481,14 @@ export function antigravityQuotaObservation(input: {
 
 // ---------------------------------------------------------------------------
 
+/** A date-time with no zone is UTC, as Google's APIs and the CLI's `--json`
+ * output write them; `Date.parse` would read it as local time. */
+const ZONELESS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/
+
 function isoTimestamp(value: unknown): string | null {
   const raw = text(value, 64)
   if (!raw) return null
-  const time = Date.parse(raw)
+  const time = Date.parse(ZONELESS.test(raw) ? `${raw}Z` : raw)
   return Number.isFinite(time) ? new Date(time).toISOString() : null
 }
 

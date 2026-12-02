@@ -196,23 +196,35 @@ export type AcpSessionAdapter = {
     response: Record<string, unknown>,
     context: { stateDir: string },
   ) => { accountLabel?: string } | undefined
+  /** Just before a prompt goes to the agent, inside the dispatch gate: a
+   * baseline of the agent's own record, so `turnOutcome` reads only what
+   * this turn added. Bounded (`TURN_START_TIMEOUT_MS`); a slow or failing
+   * one leaves no baseline and delays nothing further. */
+  turnStarting?: (turn: AcpTurnStart) => Promise<void> | void
   /** After a turn's prompt answered, before it is reported complete: what
    * the agent's own record of the turn says that its answer did not, such as
    * a used-up quota reported as an ordinary reply and `end_turn`. The
-   * runtime bounds it (`TURN_OUTCOME_TIMEOUT_MS`); one that is slow, throws
-   * or answers nothing changes nothing about the turn. */
+   * runtime bounds it (`TURN_OUTCOME_TIMEOUT_MS`) and aborts `signal` at the
+   * deadline or on a cancel; one that is slow, throws or answers nothing
+   * changes nothing about the turn, and it must leave no side effect once
+   * `signal` is aborted. */
   turnOutcome?: (turn: AcpTurn) => Promise<AcpTurnOutcome | undefined>
 }
 
 export type AcpHandshakeMethod = 'authenticate' | 'session/new' | 'session/load' | 'session/resume'
 
-/** A turn whose prompt has just answered. */
-export type AcpTurn = {
+/** A turn about to be sent. */
+export type AcpTurnStart = {
   sessionId: string
-  stopReason: string | undefined
-  /** The model the session is set to, when it says. */
+  /** The model the turn runs on, as the session is set when it is sent. */
   model?: { id: string; name?: string }
   stateDir: string
+  signal: AbortSignal
+}
+
+/** A turn whose prompt has just answered. */
+export type AcpTurn = AcpTurnStart & {
+  stopReason: string | undefined
 }
 
 /** What `turnOutcome` found. */

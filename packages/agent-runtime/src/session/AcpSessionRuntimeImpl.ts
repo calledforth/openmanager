@@ -54,6 +54,7 @@ import {
   type AcpPermissionQuestion,
   type AcpProviderConfig,
   type AcpSessionAdapter,
+  type AcpTurn,
   type AcpTurnOutcome,
   type ProviderConfig,
 } from '../providers/index.js'
@@ -111,6 +112,8 @@ import {
  * `turnOutcome` (a read of the agent's own files). Past this the turn is
  * reported as the agent answered it. */
 export const TURN_OUTCOME_TIMEOUT_MS = 2_000
+/** How long a prompt waits for the adapter's `turnStarting` before it is sent. */
+export const TURN_START_TIMEOUT_MS = 1_000
 
 /** What an ACP session runtime needs from the outside world.
  *
@@ -214,6 +217,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   private cancelBeforeDispatch = false
   /** The turn the cancel watchdog ended itself before replacing the process. */
   private abandonedTurn: Promise<unknown> | undefined
+  /** The read of a finished turn's outcome in progress (`turnOutcome`). */
+  private outcomeRead: AbortController | undefined
   /** The catalog last handed to `models.remember`, to skip rewriting it. */
   private rememberedCatalog: string | undefined
   /** This process's view of the provider's wire quirks. */
@@ -1025,6 +1030,14 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       // is what the transcript records, carries the user's text alone.
       const instructions = this.pendingInstructions
       this.pendingInstructions = undefined
+      const model = this.currentModel()
+      await this.turnStarting(sessionId, model)
+      // A cancel that came while the baseline was read: still not sent.
+      if (this.cancelBeforeDispatch) {
+        this.cancelBeforeDispatch = false
+        this.pendingInstructions = instructions
+        return { cancelled: true as const }
+      }
       const blocks = instructions
         ? [{ type: 'text' as const, text: instructions }, ...args.prompt.blocks]
         : args.prompt.blocks
@@ -1040,7 +1053,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       void settled.then(() => {
         if (this.inFlightPrompt === settled) this.inFlightPrompt = undefined
       })
-      return { inFlight, settled }
+      return { inFlight, settled, model }
     })
     if ('cancelled' in turn) {
       this.emit(
@@ -1056,7 +1069,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     let failure: AcpTurnOutcome['failure']
     try {
       const result = object(await turn.inFlight)
-      const outcome = await this.turnOutcome(sessionId, string(result.stopReason))
+      const outcome = await this.turnOutcome(sessionId, string(result.stopReason), turn.model)
+      // The cancel watchdog already ended this turn as cancelled while the
+      // outcome was read; it says nothing more.
+      if (this.abandonedTurn === turn.settled) return
       for (const observation of outcome?.usageLimits ?? [])
         this.emit(
           routeEvent(this.route(), sessionId, 'session', 'usage_limits_update', observation),
@@ -1098,46 +1114,73 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     }
   }
 
+  /** The model the session is set to, as `turnStarting`/`turnOutcome` name it. */
+  private currentModel(): AcpTurn['model'] {
+    const listing = modelListingFromConfig(this.configOptions())
+    const current = listing?.availableModels?.find((model) => model.id === listing.currentModelId)
+    if (!current) return undefined
+    return { id: current.id, ...(current.displayName ? { name: current.displayName } : {}) }
+  }
+
+  /** The adapter's `turnStarting`, bounded: it reads the agent's own files
+   * before the prompt is sent, and must not hold the turn up. */
+  private async turnStarting(sessionId: string, model: AcpTurn['model']): Promise<void> {
+    const start = this.adapter.turnStarting
+    const stateDir = this.launch?.stateDir
+    if (!start || !stateDir) return
+    await this.bounded('turnStarting', TURN_START_TIMEOUT_MS, undefined, (signal) =>
+      start({ sessionId, ...(model ? { model } : {}), stateDir, signal }),
+    )
+  }
+
   /** The adapter's `turnOutcome`, bounded: it reads the agent's own files
    * after the turn, and a slow disk or a failing read must cost the turn
-   * nothing but the wait. */
+   * nothing but the wait. A cancel while it runs ends the wait instead of
+   * reaching an agent that has already answered (`cancel`). */
   private async turnOutcome(
     sessionId: string,
     stopReason: string | undefined,
+    model: AcpTurn['model'],
   ): Promise<AcpTurnOutcome | undefined> {
     const read = this.adapter.turnOutcome
     const stateDir = this.launch?.stateDir
     if (!read || !stateDir) return undefined
-    const listing = modelListingFromConfig(this.configOptions())
-    const current = listing?.availableModels?.find((model) => model.id === listing.currentModelId)
-    let timer: ReturnType<typeof setTimeout> | undefined
+    const controller = new AbortController()
+    this.outcomeRead = controller
     try {
-      return await Promise.race([
-        Promise.resolve().then(() =>
-          read({
-            sessionId,
-            stopReason,
-            ...(current
-              ? {
-                  model: {
-                    id: current.id,
-                    ...(current.displayName ? { name: current.displayName } : {}),
-                  },
-                }
-              : {}),
-            stateDir,
-          }),
-        ),
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), TURN_OUTCOME_TIMEOUT_MS)
-          timer.unref?.()
-        }),
-      ])
+      return await this.bounded('turnOutcome', TURN_OUTCOME_TIMEOUT_MS, controller, (signal) =>
+        read({ sessionId, stopReason, ...(model ? { model } : {}), stateDir, signal }),
+      )
+    } finally {
+      if (this.outcomeRead === controller) this.outcomeRead = undefined
+    }
+  }
+
+  /** Run a hook against a deadline. Its signal aborts at the deadline (or
+   * when `controller` is aborted elsewhere), and an aborted hook's answer is
+   * not taken: the hook is told to leave no side effect after that. */
+  private async bounded<T>(
+    name: string,
+    ms: number,
+    controller: AbortController | undefined,
+    run: (signal: AbortSignal) => Promise<T> | T,
+  ): Promise<T | undefined> {
+    const abort = controller ?? new AbortController()
+    const timer = setTimeout(() => abort.abort(), ms)
+    timer.unref?.()
+    const aborted = new Promise<undefined>((resolve) => {
+      if (abort.signal.aborted) resolve(undefined)
+      abort.signal.addEventListener('abort', () => resolve(undefined), { once: true })
+    })
+    try {
+      const answer = await Promise.race([Promise.resolve().then(() => run(abort.signal)), aborted])
+      return abort.signal.aborted ? undefined : answer
     } catch (error) {
-      this.logHookFailure('turnOutcome', error)
+      if (!abort.signal.aborted) this.logHookFailure(name, error)
       return undefined
     } finally {
-      if (timer) clearTimeout(timer)
+      clearTimeout(timer)
+      abort.abort()
     }
   }
 
@@ -1158,6 +1201,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     this.permissions.cancelThread(this.providerId, this.threadIdValue)
     this.interactions.cancelThread(this.providerId, this.threadIdValue)
     const inFlight = this.inFlightPrompt
+    // The agent already answered and the turn is only being read back
+    // (`turnOutcome`): there is nothing to cancel on the wire. The read is
+    // stopped and the turn reports what the agent said.
+    if (this.outcomeRead && !inFlight) {
+      this.outcomeRead.abort()
+      return
+    }
     // A prompt still on its way to the wire (applying config, waiting on the
     // gate) would otherwise reach the agent after this cancel and run to the
     // end. For an agent that waits for its prompt (`config.cancel`), it is
