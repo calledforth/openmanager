@@ -1,9 +1,10 @@
+import { useId } from 'react'
 import { OpenAiLogoIcon } from '@phosphor-icons/react'
 import type { ProviderId } from '@agentpack/contract'
 import { isLightTheme, useTheme } from '../../providers/theme-provider'
 import { cn } from '../../lib/utils'
 
-/** SVGL brand marks — https://svgl.app (OpenCode, Cursor). */
+/** SVGL brand marks — https://svgl.app (OpenCode, Cursor, Google Antigravity). */
 function OpenCodeIcon({ dark, className }: { dark: boolean; className?: string }) {
   // Crop to the mark — full 512 viewBox left too much padding at small sizes.
   if (dark) {
@@ -74,16 +75,61 @@ function ClaudeIcon({ className }: { className?: string }) {
   )
 }
 
-const ANTIGRAVITY_ARCH = 'M12 2.5L21.5 21.5H17.3L12 10.9L6.7 21.5H2.5Z'
+const ANTIGRAVITY_PATH =
+  'M14.0777 13.984C14.945 14.6345 16.2458 14.2008 15.0533 13.0084C11.476 9.53949 12.2349 0 7.79033 0C3.34579 0 4.10461 9.53949 0.527295 13.0084C-0.773543 14.3092 0.635692 14.6345 1.50293 13.984C4.86344 11.7076 4.64663 7.69664 7.79033 7.69664C10.934 7.69664 10.7172 11.7076 14.0777 13.984Z'
 
-/** An original mark, not Google's artwork: an open arch with a dot held
- * beneath it, floating. Drawn in the theme's ink like Cursor's. */
-function AntigravityIcon({ dark, className }: { dark: boolean; className?: string }) {
-  const ink = dark ? '#edecec' : '#26251e'
+/** Google Antigravity mark (SVGL silhouette with Google's four-color gradient).
+ * Uses radial gradients instead of Gaussian blur filters so many sidebar icons
+ * stay cheap and render identically on mobile. Keeps its brand colours on both
+ * themes, like Claude's burst. */
+function AntigravityIcon({ className }: { className?: string }) {
+  const id = useId().replace(/:/g, '')
+  const clipId = `ag-clip-${id}`
+  const greenId = `ag-green-${id}`
+  const yellowId = `ag-yellow-${id}`
+  const redId = `ag-red-${id}`
+  const blueId = `ag-blue-${id}`
+
   return (
-    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden>
-      <path fill={ink} d={ANTIGRAVITY_ARCH} />
-      <circle fill={ink} cx="12" cy="17.6" r="2.1" />
+    <svg
+      viewBox="0 0 16 15"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden
+    >
+      <defs>
+        <clipPath id={clipId}>
+          <path d={ANTIGRAVITY_PATH} />
+        </clipPath>
+        <radialGradient id={greenId} cx="2" cy="5.2" r="7" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#00B95C" />
+          <stop offset="0.52" stopColor="#00B95C" stopOpacity="0.65" />
+          <stop offset="1" stopColor="#00B95C" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={yellowId} cx="7" cy="0.2" r="5.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#FBBC04" />
+          <stop offset="0.48" stopColor="#FFE432" stopOpacity="0.72" />
+          <stop offset="1" stopColor="#FBBC04" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={redId} cx="11.8" cy="2" r="6.6" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#FC413D" />
+          <stop offset="0.46" stopColor="#FC413D" stopOpacity="0.78" />
+          <stop offset="1" stopColor="#FC413D" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={blueId} cx="8" cy="10.2" r="7.8" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#3186FF" />
+          <stop offset="0.52" stopColor="#3186FF" stopOpacity="0.72" />
+          <stop offset="1" stopColor="#3186FF" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <g clipPath={`url(#${clipId})`}>
+        <rect x="-1" y="-1" width="18" height="17" fill="#3186FF" />
+        <rect x="-1" y="-1" width="18" height="17" fill={`url(#${greenId})`} />
+        <rect x="-1" y="-1" width="18" height="17" fill={`url(#${yellowId})`} />
+        <rect x="-1" y="-1" width="18" height="17" fill={`url(#${redId})`} />
+        <rect x="-1" y="-1" width="18" height="17" fill={`url(#${blueId})`} />
+      </g>
     </svg>
   )
 }
@@ -109,7 +155,7 @@ export function ProviderIcon({
     case 'codex':
       return <OpenAiLogoIcon aria-hidden className={cn(sizeClass, 'text-foreground')} />
     case 'antigravity':
-      return <AntigravityIcon dark={dark} className={sizeClass} />
+      return <AntigravityIcon className={sizeClass} />
     default: {
       const label = String(providerId).slice(0, 1)
       return (

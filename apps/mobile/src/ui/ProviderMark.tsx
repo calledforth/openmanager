@@ -1,6 +1,7 @@
+import { useId } from 'react'
 import { OpenAiLogoIcon } from 'phosphor-react-native'
 import { View } from 'react-native'
-import Svg, { Circle, Path } from 'react-native-svg'
+import Svg, { ClipPath, Defs, G, Path, RadialGradient, Rect, Stop } from 'react-native-svg'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
@@ -8,8 +9,9 @@ import { usePhoneTheme } from '../theme/ThemeProvider'
 /**
  * Which tool a session or draft runs on, as its mark and never its name: the
  * phone's copy of web's `ProviderIcon` (the same SVGL / brand paths). The
- * monochrome marks take the scheme's ink; Claude's burst keeps Anthropic's
- * terracotta, the brand colour on both schemes, as web draws it.
+ * monochrome marks take the scheme's ink; Claude's terracotta burst and
+ * Antigravity's four-color arch keep their brand colours on both schemes, as
+ * web draws them.
  */
 const CLAUDE_TERRACOTTA = '#D97757'
 
@@ -19,9 +21,54 @@ const CLAUDE_PATH =
 const CURSOR_PATH =
   'M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z'
 
-/** Web's original Antigravity mark (not Google's artwork): an open arch with
- * a dot floating beneath it. */
-const ANTIGRAVITY_ARCH = 'M12 2.5L21.5 21.5H17.3L12 10.9L6.7 21.5H2.5Z'
+const ANTIGRAVITY_PATH =
+  'M14.0777 13.984C14.945 14.6345 16.2458 14.2008 15.0533 13.0084C11.476 9.53949 12.2349 0 7.79033 0C3.34579 0 4.10461 9.53949 0.527295 13.0084C-0.773543 14.3092 0.635692 14.6345 1.50293 13.984C4.86344 11.7076 4.64663 7.69664 7.79033 7.69664C10.934 7.69664 10.7172 11.7076 14.0777 13.984Z'
+
+function AntigravityMark({ size }: { size: number }) {
+  const id = useId().replace(/:/g, '')
+  const clipId = `ag-clip-${id}`
+  const greenId = `ag-green-${id}`
+  const yellowId = `ag-yellow-${id}`
+  const redId = `ag-red-${id}`
+  const blueId = `ag-blue-${id}`
+
+  return (
+    <Svg width={size} height={size} viewBox="0 0 16 15" fill="none">
+      <Defs>
+        <ClipPath id={clipId}>
+          <Path d={ANTIGRAVITY_PATH} />
+        </ClipPath>
+        <RadialGradient id={greenId} cx="2" cy="5.2" r="7" gradientUnits="userSpaceOnUse">
+          <Stop offset="0" stopColor="#00B95C" />
+          <Stop offset="0.52" stopColor="#00B95C" stopOpacity="0.65" />
+          <Stop offset="1" stopColor="#00B95C" stopOpacity="0" />
+        </RadialGradient>
+        <RadialGradient id={yellowId} cx="7" cy="0.2" r="5.2" gradientUnits="userSpaceOnUse">
+          <Stop offset="0" stopColor="#FBBC04" />
+          <Stop offset="0.48" stopColor="#FFE432" stopOpacity="0.72" />
+          <Stop offset="1" stopColor="#FBBC04" stopOpacity="0" />
+        </RadialGradient>
+        <RadialGradient id={redId} cx="11.8" cy="2" r="6.6" gradientUnits="userSpaceOnUse">
+          <Stop offset="0" stopColor="#FC413D" />
+          <Stop offset="0.46" stopColor="#FC413D" stopOpacity="0.78" />
+          <Stop offset="1" stopColor="#FC413D" stopOpacity="0" />
+        </RadialGradient>
+        <RadialGradient id={blueId} cx="8" cy="10.2" r="7.8" gradientUnits="userSpaceOnUse">
+          <Stop offset="0" stopColor="#3186FF" />
+          <Stop offset="0.52" stopColor="#3186FF" stopOpacity="0.72" />
+          <Stop offset="1" stopColor="#3186FF" stopOpacity="0" />
+        </RadialGradient>
+      </Defs>
+      <G clipPath={`url(#${clipId})`}>
+        <Rect x="-1" y="-1" width="18" height="17" fill="#3186FF" />
+        <Rect x="-1" y="-1" width="18" height="17" fill={`url(#${greenId})`} />
+        <Rect x="-1" y="-1" width="18" height="17" fill={`url(#${yellowId})`} />
+        <Rect x="-1" y="-1" width="18" height="17" fill={`url(#${redId})`} />
+        <Rect x="-1" y="-1" width="18" height="17" fill={`url(#${blueId})`} />
+      </G>
+    </Svg>
+  )
+}
 
 export function ProviderMark({ providerId, size = 14 }: { providerId: string; size?: number }) {
   const theme = usePhoneTheme()
@@ -54,12 +101,7 @@ export function ProviderMark({ providerId, size = 14 }: { providerId: string; si
     case 'codex':
       return <OpenAiLogoIcon size={size} color={theme.fg} />
     case 'antigravity':
-      return (
-        <Svg width={size} height={size} viewBox="0 0 24 24">
-          <Path fill={theme.fg} d={ANTIGRAVITY_ARCH} />
-          <Circle fill={theme.fg} cx="12" cy="17.6" r="2.1" />
-        </Svg>
-      )
+      return <AntigravityMark size={size} />
     default:
       // A tool with no mark yet: its initial on a fill, as web does.
       return (
