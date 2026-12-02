@@ -228,7 +228,8 @@ feed it:
   `_meta.antigravity.tier = { name, id, upgradeUri }` (read from the 1.5.21 binary's own type
   information; `initialize` advertises it as `tier: true`). The name is remembered in
   `<root>/openmanager-usage.json` and, on `authenticate`, given as the account
-  (`authenticated.accountLabel`), as Codex gives "ChatGPT Plus" without an email.
+  (`authenticated.accountLabel`), as Codex gives "ChatGPT Plus" without an email; the health
+  check repeats the remembered name, so it does not drop between sessions.
 - **Quota (`turnOutcome`).** agy reports a used-up quota as an ordinary reply and `end_turn`
   (or as `refusal`); only its session log
   (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error step last) says so.

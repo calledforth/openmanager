@@ -13,6 +13,7 @@ import {
   antigravityProfilePaths,
   antigravityTokenPath,
 } from './profile.js'
+import { readAntigravityUsageMemory } from './usage.js'
 
 /**
  * The model that stands for "whatever Antigravity opens on" until a session
@@ -162,10 +163,14 @@ export async function checkAntigravityVersion(
         }),
       )
   }
+  // The plan a session last named is the account, as `authenticate` gave
+  // it: said here too, so each check does not drop the name a session set.
+  const plan = deps.stateDir ? readAntigravityUsageMemory(deps.stateDir).plan : undefined
   return {
     agentInfo: { name: 'Antigravity CLI', ...(version ? { version } : {}) },
     authMethods: [],
     authenticated: true,
+    ...(plan ? { accountLabel: plan } : {}),
     sessionListAdvertised: false,
     loadSessionAdvertised: true,
   }

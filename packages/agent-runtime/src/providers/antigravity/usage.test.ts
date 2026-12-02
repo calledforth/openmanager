@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExecFile } from '../opencode-models.js'
+import { checkAntigravityVersion } from './models.js'
 import {
   ANTIGRAVITY_APP_DATA_DIR,
   antigravityProfilePaths,
@@ -60,6 +61,20 @@ describe('the plan from the wire', () => {
     expect(antigravityHandshake('authenticate', {}, { stateDir })).toBeUndefined()
     // Nothing named leaves what is known.
     expect(readAntigravityUsageMemory(stateDir).plan).toBe('Google AI Ultra')
+  })
+})
+
+describe('the plan in health', () => {
+  it('names the account by the remembered plan on every check', async () => {
+    signIn()
+    const execFile = vi.fn<ExecFile>(async () => ({ stdout: 'antigravity 1.5.21\n' }))
+    expect((await checkAntigravityVersion(deps(execFile))).accountLabel).toBeUndefined()
+    antigravityHandshake(
+      'authenticate',
+      { _meta: { antigravity: { tier: { name: 'Google AI Pro' } } } },
+      { stateDir },
+    )
+    expect((await checkAntigravityVersion(deps(execFile))).accountLabel).toBe('Google AI Pro')
   })
 })
 
