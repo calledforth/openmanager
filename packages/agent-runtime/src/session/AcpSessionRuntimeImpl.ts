@@ -1012,11 +1012,17 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     }
     const awaitMs = this.config.cancel?.awaitPromptMs
     if (awaitMs === undefined || !inFlight) return
-    // `session/cancel` is a notification: nothing says the turn stopped but
-    // the prompt answering. An agent that keeps a cancelled turn running
-    // (a command it is still waiting on) would hold the thread's queue
-    // forever, so after the grace the process is replaced; the next use
-    // reopens the session.
+    // Watched, not awaited: whoever cancelled is answered now, as on any
+    // other agent, and the watch only acts if the turn never ends.
+    void this.replaceIfTurnOutlives(inFlight, awaitMs)
+  }
+
+  /** `session/cancel` is a notification: nothing says the turn stopped but
+   * the prompt answering. An agent that keeps a cancelled turn running (a
+   * command it is still waiting on) would hold the thread's queue forever,
+   * so after the grace the process is replaced; the next use reopens the
+   * session. */
+  private async replaceIfTurnOutlives(inFlight: Promise<unknown>, awaitMs: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const answered = await Promise.race([
       inFlight.then(() => true),
@@ -1026,14 +1032,14 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       }),
     ])
     if (timer) clearTimeout(timer)
-    if (answered || this.exitValue) return
+    if (answered || this.exitValue || this.inFlightPrompt !== inFlight) return
     this.host.log({
       scope: 'acp',
       level: 'warn',
       message: 'Cancelled turn did not end in time; replacing the agent process',
       data: { providerId: this.providerId, awaitMs },
     })
-    await this.stop({ reason: 'restart' })
+    await this.stop({ reason: 'restart' }).catch(() => undefined)
   }
 
   /** `fs/read_text_file`, served by the provider's adapter for a provider

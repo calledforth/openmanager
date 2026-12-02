@@ -649,7 +649,8 @@ describe('Antigravity turns', () => {
       .catch(() => undefined)
     await vi.waitFor(() => expect(child()).toBeDefined())
     await runtime.cancel()
-    expect(child().terminated).toEqual({ reason: 'restart' })
+    expect(child().terminated).toBeUndefined()
+    await vi.waitFor(() => expect(child().terminated).toEqual({ reason: 'restart' }))
   })
 
   it('leaves the process alone when the cancelled turn ends in time', async () => {

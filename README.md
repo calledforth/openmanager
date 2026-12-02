@@ -1,7 +1,7 @@
 # OpenManager
 
 OpenManager is one app for running and managing AI coding agent sessions:
-**OpenCode**, **Cursor** and **Claude Code** (Codex is planned).
+**OpenCode**, **Cursor**, **Claude Code**, **Codex** and **Google Antigravity**.
 
 Instead of juggling a separate terminal or editor for each agent, you get a single
 chat-style UI to start sessions in your projects, watch them work, answer their
@@ -39,7 +39,9 @@ questions and permission prompts, and pick up where you left off, from any devic
 ## Getting started
 
 You need **Node 24**, **pnpm** (`corepack enable`), and at least one provider
-CLI installed and logged in (`opencode`, `cursor-agent` or `claude`).
+CLI installed and logged in (`opencode`, `cursor-agent`, `claude`, `codex` or
+Antigravity's `agy`; see [docs/antigravity.md](docs/antigravity.md) for
+Antigravity, which signs in separately for OpenManager).
 
 ```bash
 pnpm install
