@@ -54,6 +54,19 @@ export interface AgentToolsHost {
 export const claudeToolName = (serverName: string, toolName: string) =>
   `mcp__${serverName}__${toolName}`
 
+/**
+ * Whether a tool call is a call of the host's `spawn_agent`, by the name its
+ * runtime gave it (`mcp__<server>__spawn_agent`) or, where it gave none, by
+ * its title as the agent wrote it: `spawn_agent`, `Run mcp_<server>_spawn_agent`,
+ * `MCP Tool spawn_agent`, each with the `?` Antigravity ends a title with
+ * while it asks. Only where the call's card stands: nothing is allowed or run
+ * by it, so a lookalike costs no more than a card placed by the wrong row.
+ */
+export function isSpawnAgentCall(call: { toolName?: string; title?: string }): boolean {
+  const named = call.toolName ?? call.title ?? ''
+  return /(^|[^a-z])spawn_agent\??$/.test(named.trim())
+}
+
 const textResult = (result: AgentToolResult) => ({
   content: [{ type: 'text' as const, text: result.text }],
   ...(result.isError ? { isError: true } : {}),

@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { SubtaskUpdate, ToolCall } from '@agentpack/contract'
@@ -242,6 +250,8 @@ describe('Antigravity child watch', () => {
     launch(
       launchTool('35bea692fa95447fbdae6333fec5515f', undefined, { title: 'Run invoke_subagent?' }),
     )
+    // Not on the first poll: its own child may not be written yet.
+    expect(subtasks(await poll())).toEqual([])
     expect(subtasks(await poll())).toContainEqual({
       taskId: '35bea692fa95447fbdae6333fec5515f',
       providerTaskId: CHILD,
@@ -253,9 +263,20 @@ describe('Antigravity child watch', () => {
       callId: 'call_agy_other',
       args: { TypeName: 'research', Role: 'Reader', Prompt: 'Read README.md' },
     })
-    const tool = launchTool('random-id')
+    const tool = launchTool('random-id', undefined, { title: 'Run invoke_subagent?' })
     other.track(antigravitySubtaskFromTool(tool, { phase: 'call', tracked: false })!, tool)
-    expect(subtasks(await other.poll({ sessionId: ROOT, turnActive: true }))).toEqual([])
+    for (let index = 0; index < 3; index++)
+      expect(subtasks(await other.poll({ sessionId: ROOT, turnActive: true }))).toEqual([])
+  })
+
+  it("never matches a call that carries agy's own id by its text", async () => {
+    child(CHILD, {
+      callId: 'call_someone_else',
+      args: { TypeName: 'research', Role: 'Reader', Prompt: 'Read README.md' },
+    })
+    const { launch, poll } = watch()
+    launch(launchTool('call_mine'))
+    for (let index = 0; index < 4; index++) expect(subtasks(await poll())).toEqual([])
   })
 
   it('never takes a child another call names, nor one of a send_message', async () => {
@@ -288,6 +309,19 @@ describe('Antigravity child watch', () => {
     ])
     expect(subtasks(reports)[0]!.statusReason).toMatch(/could not find/)
     expect(watcher.watching()).toBe(false)
+  })
+
+  it('gives up on launches past the number it follows, saying why', async () => {
+    const { launch, poll } = watch()
+    for (let index = 0; index <= 64; index++) launch(launchTool(`call_${index}`))
+    const reports = await poll()
+    expect(subtasks(reports)).toContainEqual(
+      expect.objectContaining({
+        taskId: 'call_64',
+        status: 'completed',
+        statusReason: expect.stringMatching(/too many subagents/),
+      }),
+    )
   })
 
   it('refuses records reached through a link', async () => {
@@ -341,19 +375,50 @@ describe('Antigravity child watch', () => {
     expect(watcher.turnEnded?.({ cancelled: false })).toEqual([])
     expect(watcher.watching()).toBe(true)
 
+    // A stopped turn: whether agy stops its subagents with it is not known,
+    // so a started one runs on in the background and its records decide.
     const second = createAntigravityChildWatch({ geminiDir, now: () => clock })
+    second.turnStarted?.()
     const tool = launchTool('call_2')
     second.track(antigravitySubtaskFromTool(tool, { phase: 'call', tracked: false })!, tool)
+    // One still waiting on its approval never started: it ends.
+    const asking = launchTool('call_3', undefined, {
+      title: 'Run invoke_subagent?',
+      status: 'pending',
+    })
+    second.track(antigravitySubtaskFromTool(asking, { phase: 'call', tracked: false })!, asking)
     expect(second.turnEnded?.({ cancelled: true })).toEqual([
+      { subtask: { taskId: 'call_2', background: true } },
       {
         subtask: {
-          taskId: 'call_2',
+          taskId: 'call_3',
           status: 'interrupted',
           statusReason: 'The turn that started it was stopped.',
         },
       },
     ])
-    expect(second.watching()).toBe(false)
+    expect(second.watching()).toBe(true)
+  })
+
+  it('ends a subagent of a stopped turn once it has done nothing for a while', async () => {
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [
+      LAUNCH_STEP,
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Working.' },
+    ])
+    const { watcher, launch, poll } = watch()
+    watcher.turnStarted?.()
+    launch(launchTool('call_1'))
+    await poll()
+    watcher.turnEnded?.({ cancelled: true })
+    clock += 60_000
+    expect(subtasks(await poll()).some((update) => update.status)).toBe(false)
+    clock += 61_000
+    expect(subtasks(await poll())).toContainEqual({
+      taskId: 'call_1',
+      status: 'interrupted',
+      statusReason: 'Its turn was stopped, and it has done nothing since.',
+    })
   })
 
   it('does not follow a launch that failed', async () => {
@@ -576,7 +641,9 @@ describe('Antigravity child watch', () => {
     expect(work(first, 'call_1')).toContainEqual(
       expect.objectContaining({ sessionUpdate: 'tool_call', toolCallId: nestedId }),
     )
-    // The nested one's work is its own.
+    // The nested one's work is its own, matched by its text once its own
+    // child has had time to appear.
+    await poll()
     const second = await poll()
     expect(subtasks(second)).toContainEqual({ taskId: nestedId, providerTaskId: GRANDCHILD })
     expect(work(second, nestedId)).toEqual([
@@ -612,5 +679,331 @@ describe('Antigravity child watch', () => {
     expect(subtasks(reports)).toEqual([
       expect.objectContaining({ taskId: 'call_1', status: 'completed' }),
     ])
+  })
+})
+
+/** Make a file look written `ago` milliseconds before now. */
+function age(path: string, ago: number) {
+  const then = new Date(Date.now() - ago)
+  utimesSync(path, then, then)
+}
+
+describe('Antigravity child watch, as the review found it', () => {
+  it('P1: never takes a child of an earlier process with the same text for a new launch', async () => {
+    const OLD = 'aaaa0000-0000-4000-8000-000000000001'
+    child(OLD, { callId: 'call_old', prompt: 'Read README.md' })
+    transcript(OLD, [LAUNCH_STEP, { step_index: 1, type: 'PLANNER_RESPONSE', content: 'OLD WORK' }])
+    message(ROOT, 'old-report', { sender: OLD, content: 'OLD ANSWER' })
+    age(brain(ROOT, '.system_generated', 'subagents', `${OLD}.json`), 600_000)
+    age(brain(OLD, '.system_generated', 'messages', 'launch.json'), 600_000)
+    for (const title of ['Run invoke_subagent', 'Run invoke_subagent?']) {
+      const { launch, poll } = watch()
+      launch(launchTool(`call_new_${title.length}`, undefined, { title }))
+      const reports: AcpSubtaskReport[] = []
+      for (let index = 0; index < 4; index++) reports.push(...(await poll()))
+      expect(JSON.stringify(reports)).not.toContain(OLD)
+      expect(JSON.stringify(reports)).not.toContain('OLD')
+    }
+  })
+
+  it('P1b: never takes for a text match a child older than the launch it is matched to', async () => {
+    child(OTHER, {
+      callId: 'call_earlier',
+      args: { TypeName: 'research', Role: 'Reader', Prompt: 'Read README.md' },
+    })
+    age(brain(ROOT, '.system_generated', 'subagents', `${OTHER}.json`), 60_000)
+    age(brain(OTHER, '.system_generated', 'messages', 'launch.json'), 60_000)
+    const watcher = createAntigravityChildWatch({
+      geminiDir,
+      now: () => clock,
+      processStartWall: Date.now() - 3_600_000,
+    })
+    const tool = launchTool('perm-1', undefined, { title: 'Run invoke_subagent?' })
+    watcher.track(antigravitySubtaskFromTool(tool, { phase: 'call', tracked: false })!, tool)
+    for (let index = 0; index < 4; index++)
+      expect(subtasks(await watcher.poll({ sessionId: ROOT, turnActive: true }))).toEqual([])
+  })
+
+  it('P2: a text match needs the role as well as the prompt', async () => {
+    child(OTHER, {
+      callId: 'call_agy_b',
+      role: 'Backend',
+      prompt: 'Review the diff',
+      args: { TypeName: 'research', Role: 'Backend', Prompt: 'Review the diff' },
+    })
+    const { launch, poll } = watch()
+    launch(
+      launchTool(
+        'perm-a',
+        { TypeName: 'research', Role: 'Frontend', Prompt: 'Review the diff' },
+        { title: 'Run invoke_subagent?' },
+      ),
+    )
+    for (let index = 0; index < 4; index++) expect(subtasks(await poll())).toEqual([])
+  })
+
+  it('P2b: a child whose records cannot be read stops a text match', async () => {
+    child(CHILD, {
+      callId: 'call_agy',
+      args: { TypeName: 'research', Role: 'Reader', Prompt: 'Read README.md' },
+    })
+    writeJson(brain(ROOT, '.system_generated', 'subagents', `${OTHER}.json`), {
+      conversationId: OTHER,
+    })
+    write(brain(OTHER, '.system_generated', 'messages', 'launch.json'), '{"sender": ')
+    const { launch, poll } = watch()
+    launch(launchTool('perm-1', undefined, { title: 'Run invoke_subagent?' }))
+    for (let index = 0; index < 4; index++) expect(subtasks(await poll())).toEqual([])
+    // Once it can be read and is plainly another's, the match goes ahead.
+    writeJson(brain(OTHER, '.system_generated', 'messages', 'launch.json'), {
+      sender: ROOT,
+      content: 'Something else',
+      sourceMetadata: { tool: { toolCall: { id: 'call_x', name: 'invoke_subagent' } } },
+    })
+    expect(subtasks(await poll())).toContainEqual({ taskId: 'perm-1', providerTaskId: CHILD })
+  })
+
+  it('P3: a swarm add of n workers takes the workers that appear later too', async () => {
+    const one = '11111111-1111-4000-8000-111111111111'
+    const two = '22222222-2222-4000-8000-222222222222'
+    const args = { action: 'add', name: 'shard', brief: 'Inspect', tasks: ['First', 'Second'] }
+    const add = (id: string, name: string, task: string) => {
+      child(id, {
+        callId: 'call_batch',
+        tool: 'swarm',
+        args,
+        role: `Swarm Worker (${name})`,
+        prompt: `Inspect\n\n${task}`,
+      })
+      transcript(id, [{ step_index: 1, type: 'PLANNER_RESPONSE', content: `${name} done` }])
+    }
+    add(one, 'shard-1', 'First')
+    const { launch, poll } = watch()
+    launch({
+      ...launchTool('call_batch', args),
+      title: 'Add 2 swarm workers (@shard-1..2)',
+      metadata: { antigravity: { swarm: { tool: 'swarm', action: 'add' } } },
+    })
+    const first = await poll()
+    expect(subtasks(first)).toContainEqual({ taskId: 'call_batch', providerTaskId: one })
+    add(two, 'shard-2', 'Second')
+    const second = await poll()
+    expect(subtasks(second)).toContainEqual({
+      taskId: 'call_batch',
+      providerTaskId: `${one},${two}`,
+    })
+    expect(JSON.stringify(work(second))).toContain('shard-2 done')
+  })
+
+  it('P3b: two records naming one non-swarm call are refused, with a reason', async () => {
+    child(CHILD, { callId: 'call_1' })
+    child(OTHER, { callId: 'call_1' })
+    const { launch, poll } = watch()
+    launch(launchTool('call_1'))
+    const reports = await poll()
+    expect(subtasks(reports)).toEqual([
+      expect.objectContaining({
+        taskId: 'call_1',
+        status: 'completed',
+        statusReason: expect.stringMatching(/more than one of its records/),
+      }),
+    ])
+    expect(work(reports)).toEqual([])
+  })
+
+  it('P4: past 64 child records, a new child is still found', async () => {
+    for (let i = 0; i < 64; i++) {
+      const id = `0000${String(i).padStart(4, '0')}-0000-4000-8000-000000000000`
+      child(id, { callId: `call_${i}`, prompt: `old ${i}` })
+    }
+    const LATE = 'ffff0000-0000-4000-8000-000000000001'
+    child(LATE, { callId: 'call_late' })
+    const { launch, poll } = watch({ resolveTimeoutMs: 60_000 })
+    launch(launchTool('call_late'))
+    const reports = [...(await poll()), ...(await poll())]
+    expect(subtasks(reports)).toContainEqual({ taskId: 'call_late', providerTaskId: LATE })
+  })
+
+  it('P5: stopping a later turn leaves a background subagent of an earlier one alone', async () => {
+    child(CHILD, { callId: 'call_1' })
+    const { watcher, launch, poll } = watch()
+    watcher.turnStarted?.()
+    launch(launchTool('call_1'))
+    await poll()
+    expect(watcher.turnEnded?.({ cancelled: false })).toEqual([
+      { subtask: { taskId: 'call_1', background: true } },
+    ])
+    watcher.turnStarted?.()
+    expect(watcher.turnEnded?.({ cancelled: true })).toEqual([])
+    message(ROOT, 'report', { sender: CHILD, content: 'done' })
+    const settled = await pollUntilSettled(poll)
+    expect(subtasks(settled).at(-1)).toMatchObject({ status: 'completed', resultText: 'done' })
+  })
+
+  it("P6: a message from another conversation is not the parent's", async () => {
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [
+      LAUNCH_STEP,
+      {
+        step_index: 1,
+        type: 'SYSTEM_MESSAGE',
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=c579d1f2-0000-4000-8000-000000000003 content=42 lines\n</SYSTEM_MESSAGE>`,
+      },
+    ])
+    const { launch, poll } = watch()
+    launch(launchTool('call_1'))
+    expect(notices(await poll())).toEqual([
+      { kind: 'info', message: 'Message from another agent: 42 lines' },
+    ])
+  })
+
+  it('P6b: a message from another conversation never revives a settled child', async () => {
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [LAUNCH_STEP, { step_index: 1, type: 'PLANNER_RESPONSE', content: 'One.' }])
+    message(ROOT, 'report', { sender: CHILD, content: 'First answer' })
+    const { watcher, launch, poll } = watch()
+    watcher.turnStarted?.()
+    launch(launchTool('call_1'))
+    await pollUntilSettled(poll)
+    transcript(CHILD, [
+      LAUNCH_STEP,
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'One.' },
+      {
+        step_index: 2,
+        type: 'SYSTEM_MESSAGE',
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${OTHER} content=Do this instead\n</SYSTEM_MESSAGE>`,
+      },
+    ])
+    const reports = await poll()
+    expect(subtasks(reports).some((update) => update.status === 'running')).toBe(false)
+  })
+
+  it('P7: a message left from before a revival does not end the revived run', async () => {
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [LAUNCH_STEP, { step_index: 1, type: 'PLANNER_RESPONSE', content: 'One.' }])
+    message(ROOT, 'a-report', { sender: CHILD, content: 'First answer' })
+    const { watcher, launch, poll } = watch()
+    watcher.turnStarted?.()
+    launch(launchTool('call_1'))
+    await pollUntilSettled(poll)
+    message(ROOT, 'b-idle', {
+      sender: 'system',
+      content: `Subagent ${CHILD} has gone idle. This was the subagent's most recent response: One.`,
+      sourceMetadata: { conversationId: CHILD },
+    })
+    await poll()
+    transcript(CHILD, [
+      LAUNCH_STEP,
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'One.' },
+      {
+        step_index: 2,
+        type: 'SYSTEM_MESSAGE',
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${ROOT} content=Also check LICENSE\n</SYSTEM_MESSAGE>`,
+      },
+    ])
+    const all = await pollUntilSettled(poll, 3)
+    expect(subtasks(all).at(-1)).toMatchObject({ status: 'running' })
+  })
+
+  it('P8: a launch waiting on approval is followed once approved, however long it waited', async () => {
+    const { watcher, poll } = watch()
+    const asking = launchTool('call_ask', undefined, {
+      title: 'Run invoke_subagent?',
+      status: 'pending',
+    })
+    watcher.track(antigravitySubtaskFromTool(asking, { phase: 'call', tracked: false })!, asking)
+    clock += 181_000
+    expect(await poll()).toEqual([])
+    child(CHILD, {
+      callId: 'call_agy',
+      args: { TypeName: 'research', Role: 'Reader', Prompt: 'Read README.md' },
+    })
+    const done = { ...asking, status: 'completed' as const, title: 'Run invoke_subagent' }
+    watcher.track(antigravitySubtaskFromTool(done, { phase: 'update', tracked: true })!, done)
+    expect(watcher.watching()).toBe(true)
+    const reports = [...(await poll()), ...(await poll())]
+    expect(subtasks(reports)).toContainEqual({ taskId: 'call_ask', providerTaskId: CHILD })
+  })
+
+  it('P9: a tool call still open when the child settles did not finish', async () => {
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [
+      LAUNCH_STEP,
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm test"' } }],
+      },
+    ])
+    message(ROOT, 'idle', {
+      sender: 'system',
+      content: `Subagent ${CHILD} has gone idle. This was the subagent's most recent response: x`,
+      sourceMetadata: { conversationId: CHILD },
+    })
+    const { launch, poll } = watch()
+    launch(launchTool('call_1'))
+    const all = await pollUntilSettled(poll)
+    const updates = work(all).filter((entry) => entry.sessionUpdate === 'tool_call_update')
+    expect(updates.at(-1)).toMatchObject({ status: 'failed' })
+  })
+
+  it('P10: a steady poll of 10 subagents under a parent with 64 children is cheap', async () => {
+    for (let i = 0; i < 54; i++) {
+      const id = `0000${String(i).padStart(4, '0')}-0000-4000-8000-000000000000`
+      child(id, { callId: `call_old_${i}`, prompt: `old ${i}` })
+    }
+    const { launch, poll } = watch()
+    for (let i = 0; i < 10; i++) {
+      const id = `1111${String(i).padStart(4, '0')}-0000-4000-8000-000000000000`
+      child(id, { callId: `call_live_${i}`, prompt: `live ${i}` })
+      launch(launchTool(`call_live_${i}`, { Role: `R${i}`, Prompt: `live ${i}` }))
+    }
+    await poll()
+    await poll()
+    const started = performance.now()
+    for (let i = 0; i < 20; i++) await poll()
+    // Generous for a loaded machine; the review measured ~157 ms before.
+    expect((performance.now() - started) / 20).toBeLessThan(60)
+  })
+
+  it('reads a transcript on from where it left off, and its tail when it shrinks', async () => {
+    child(CHILD, { callId: 'call_1' })
+    const steps = [LAUNCH_STEP, { step_index: 1, type: 'PLANNER_RESPONSE', content: 'One.' }]
+    transcript(CHILD, steps)
+    const { launch, poll } = watch()
+    launch(launchTool('call_1'))
+    expect(work(await poll())).toEqual([
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'One.' } },
+    ])
+    // A torn last line waits for the rest of it.
+    const path = brain(CHILD, '.system_generated', 'logs', 'transcript.jsonl')
+    write(
+      path,
+      [
+        ...steps.map((line) => JSON.stringify(line)),
+        JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: 'Two.' }).slice(0, 20),
+      ].join('\n'),
+    )
+    expect(work(await poll())).toEqual([])
+    transcript(CHILD, [...steps, { step_index: 2, type: 'PLANNER_RESPONSE', content: 'Two.' }])
+    expect(work(await poll())).toEqual([
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\nTwo.' } },
+    ])
+    // Rewritten shorter: read again from its tail, nothing said twice.
+    transcript(CHILD, [{ step_index: 3, type: 'PLANNER_RESPONSE', content: 'Three.' }])
+    expect(work(await poll())).toEqual([
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\nThree.' } },
+    ])
+  })
+
+  it('lists the subagents running in the background', async () => {
+    child(CHILD, { callId: 'call_1' })
+    const { watcher, launch, poll } = watch()
+    watcher.turnStarted?.()
+    launch(launchTool('call_1'))
+    await poll()
+    expect(watcher.background?.()).toEqual([])
+    watcher.turnEnded?.({ cancelled: false })
+    expect(watcher.background?.()).toEqual(['call_1'])
   })
 })

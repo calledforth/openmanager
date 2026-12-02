@@ -443,8 +443,7 @@ export function createAntigravityChildWatch(
   // -------------------------------------------------------------- tracking
 
   const asking = (tool: ToolCall | ToolCallUpdate) =>
-    tool.status === 'pending' ||
-    (tool.status === undefined && /\?\s*$/u.test(tool.title ?? ''))
+    tool.status === 'pending' || (tool.status === undefined && /\?\s*$/u.test(tool.title ?? ''))
 
   const track = (update: SubtaskUpdate, tool: ToolCall | ToolCallUpdate) => {
     const known = tasks.get(update.taskId)
@@ -566,7 +565,7 @@ export function createAntigravityChildWatch(
 
   /** Find the conversations a launch started, from agy's records (see the
    * rule above). */
-  const resolve = async (root: string, task: Task, reports: AcpSubtaskReport[]) => {
+  const resolve = async (root: string, task: Task) => {
     if (task.workerId) {
       if (!claimedEver.has(task.workerId)) adopt(task, childOf(task.workerId, task.launches[0]))
       task.workerId = undefined
@@ -606,7 +605,6 @@ export function createAntigravityChildWatch(
         if (candidate.launch?.content?.trim()) child.prompt = candidate.launch.content.trim()
         adopt(task, child)
       }
-      void reports
       return
     }
     if (!task.byText || multi || task.children.length > 0) return
@@ -622,9 +620,7 @@ export function createAntigravityChildWatch(
     })
     if (twin) return
     const since = task.startedWall - TEXT_MATCH_SLACK_MS
-    const fits = open.filter(
-      (candidate) => candidate.bornMs >= since && sameText(task, candidate),
-    )
+    const fits = open.filter((candidate) => candidate.bornMs >= since && sameText(task, candidate))
     if (fits.length !== 1) return
     const candidate = fits[0]!
     const child = childOf(candidate.conversationId, task.launches[0])
@@ -642,8 +638,7 @@ export function createAntigravityChildWatch(
     for (const message of read.messages) {
       inbox.files.add(message.file)
       // A runtime notice about a child is filed under that child.
-      const sender =
-        message.sender === 'system' && message.about ? message.about : message.sender
+      const sender = message.sender === 'system' && message.about ? message.about : message.sender
       const list = inbox.bySender.get(sender) ?? []
       list.push(message)
       inbox.bySender.set(sender, list.slice(-16))
@@ -847,7 +842,11 @@ export function createAntigravityChildWatch(
     reports: AcpSubtaskReport[],
   ) => {
     if (task.depth >= ANTIGRAVITY_MAX_DEPTH) return
-    const kind = antigravityLaunchKind({ title: `Run ${entry.name}`, kind: 'other', rawInput: entry.args })
+    const kind = antigravityLaunchKind({
+      title: `Run ${entry.name}`,
+      kind: 'other',
+      rawInput: entry.args,
+    })
     if (!kind || tasks.has(entry.id)) return
     const launches = antigravitySubagentLaunches(entry.args)
     if (!launches) return
@@ -897,7 +896,9 @@ export function createAntigravityChildWatch(
       const answer = (child.report ?? child.lastText)?.trim()
       if (!answer) return []
       return [
-        task.children.length > 1 ? `**${child.role || child.conversationId}**\n\n${answer}` : answer,
+        task.children.length > 1
+          ? `**${child.role || child.conversationId}**\n\n${answer}`
+          : answer,
       ]
     })
     const joined = parts.join('\n\n')
@@ -1011,7 +1012,7 @@ export function createAntigravityChildWatch(
       const wanted = Math.max(1, task.launches.length)
       if (task.state === 'running' && task.children.length < wanted && root) {
         const before = task.children.length
-        await resolve(root, task, reports)
+        await resolve(root, task)
         if (task.refused) {
           giveUp(task, reports, task.refused)
           continue
@@ -1082,8 +1083,7 @@ export function createAntigravityChildWatch(
         })
       }
       // Every launch accounted for, or the rest given up waiting for.
-      const accounted =
-        task.children.length >= wanted || now() - task.startedAt > resolveTimeoutMs
+      const accounted = task.children.length >= wanted || now() - task.startedAt > resolveTimeoutMs
       if (accounted && task.children.every((child) => child.done)) {
         // Seen done: read once more next time (agy may write its last step
         // after the report) and settle then.
@@ -1101,12 +1101,7 @@ export function createAntigravityChildWatch(
         now() - task.stoppedAt > STOPPED_QUIET_MS &&
         task.children.every((child) => child.activeAt <= (task.stoppedAt ?? 0))
       )
-        end(
-          task,
-          reports,
-          'interrupted',
-          'Its turn was stopped, and it has done nothing since.',
-        )
+        end(task, reports, 'interrupted', 'Its turn was stopped, and it has done nothing since.')
     }
     forget()
     return reports
@@ -1116,6 +1111,10 @@ export function createAntigravityChildWatch(
     intervalMs: options.intervalMs ?? 1_500,
     track,
     watching: () => [...tasks.values()].some((task) => live(task) || revivable(task)),
+    background: () =>
+      [...tasks.values()]
+        .filter((task) => live(task) && task.background && task.children.length > 0)
+        .map((task) => task.taskId),
     poll,
     turnStarted: () => {
       turnActive = true

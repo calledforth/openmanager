@@ -11,7 +11,7 @@ import {
   type FakeAcpConnection,
   type FakeWire,
 } from '../../session/test-connection.js'
-import type { AgentToolsHost } from '../../tools/agent-tools.js'
+import { isSpawnAgentCall, type AgentToolsHost } from '../../tools/agent-tools.js'
 import type { AcpProviderConfig } from '../index.js'
 import {
   ANTIGRAVITY_APP_DATA_DIR,
@@ -216,7 +216,7 @@ describe('Antigravity native subagents through the runtime', () => {
     await runtime.stop({ reason: 'disposed' })
   })
 
-  it('ends a running subagent with a stopped turn', async () => {
+  it('follows a subagent on past a stopped turn, in the background, until its records say', async () => {
     const { runtime, events, agent, prompt } = build()
     await runtime.start()
     const turn = prompt()
@@ -224,15 +224,97 @@ describe('Antigravity native subagents through the runtime', () => {
     await agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
     await runtime.cancel()
     await turn
-    const interruptedAt = events.findIndex(
+    // Whether agy's cancel ends its subagents is not known: the host is told
+    // it runs on before the turn ends, so it does not end it.
+    const backgroundAt = events.findIndex(
       (event) =>
         event.event === 'subtask_update' &&
-        (event.data as { status?: string }).status === 'interrupted',
+        (event.data as { background?: boolean }).background === true,
     )
-    expect(interruptedAt).toBeGreaterThanOrEqual(0)
-    expect(interruptedAt).toBeLessThan(
+    expect(backgroundAt).toBeGreaterThanOrEqual(0)
+    expect(backgroundAt).toBeLessThan(
       events.findIndex((event) => event.event === 'prompt_completed'),
     )
+    childStarted('call_1')
+    childReported('Finished anyway.')
+    await vi.waitFor(() =>
+      expect(subtaskUpdates(events).at(-1)).toMatchObject({
+        status: 'completed',
+        resultText: 'Finished anyway.',
+      }),
+    )
+    await runtime.stop({ reason: 'disposed' })
+  })
+
+  it('declines a permission asked outside a turn, saying so on the background subagent', async () => {
+    const { runtime, events, agent, prompt, end } = build()
+    await runtime.start()
+    const turn = prompt()
+    await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
+    await agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    childStarted('call_1')
+    await vi.waitFor(() =>
+      expect(subtaskUpdates(events)).toContainEqual(
+        expect.objectContaining({ taskId: 'call_1', providerTaskId: CHILD }),
+      ),
+    )
+    end()
+    await turn
+    const answer = await agent().requestPermission({
+      sessionId: SESSION,
+      toolCall: { toolCallId: 'late', kind: 'execute', title: 'Run command?' },
+      options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }],
+    })
+    expect(answer).toEqual({ outcome: { outcome: 'cancelled' } })
+    const notice = named(events, 'provider_notice').at(-1)!
+    expect(notice.subtaskId).toBe('call_1')
+    expect((notice.data as { message: string }).message).toMatch(
+      /asked for "Run command\?" after the turn .* ended, so it was declined/,
+    )
+    expect(named(events, 'permission_request')).toHaveLength(0)
+    await runtime.stop({ reason: 'disposed' })
+  })
+
+  it('in Full access, allows a permission asked outside a turn, never a question', async () => {
+    const { runtime, events, agent } = build({
+      setSessionMode: async () => ({}),
+      newSession: async () => ({
+        sessionId: SESSION,
+        modes: {
+          currentModeId: 'default',
+          availableModes: [
+            { id: 'default', name: 'Default' },
+            { id: 'accept-edits', name: 'Accept edits' },
+          ],
+        },
+      }),
+    })
+    await runtime.start()
+    await runtime.setMode('yolo')
+    const options = [
+      { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+    ]
+    expect(
+      await agent().requestPermission({
+        sessionId: SESSION,
+        toolCall: { toolCallId: 'late', kind: 'execute', title: 'Run command?' },
+        options,
+      }),
+    ).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+    // agy asking the user something is never answered for them.
+    expect(
+      await agent().requestPermission({
+        sessionId: SESSION,
+        toolCall: { toolCallId: 'interaction_1', title: 'Which branch?' },
+        options: [
+          { optionId: 'main', name: 'main', kind: 'allow_once' },
+          { optionId: 'dev', name: 'dev', kind: 'allow_once' },
+        ],
+      }),
+    ).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(named(events, 'permission_request')).toHaveLength(0)
+    expect(named(events, 'question_request')).toHaveLength(0)
     await runtime.stop({ reason: 'disposed' })
   })
 
@@ -367,8 +449,12 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
     expect(calls[0]).not.toHaveProperty('toolName')
     // Either way the host finds the pending spawn_agent call for its card, by
     // the name or the title it is given (thread-service `spawnCalls`).
-    const claims = /(^|[^a-z])spawn_agent$/
-    for (const call of calls) expect(claims.test(String(call.toolName ?? call.title))).toBe(true)
+    for (const call of calls)
+      expect(isSpawnAgentCall(call as { toolName?: string; title?: string })).toBe(true)
+    // The title agy gives a call while it asks for it names the same call.
+    expect(isSpawnAgentCall({ title: 'Run mcp_openmanager_spawn_agent?' })).toBe(true)
+    expect(isSpawnAgentCall({ title: 'MCP Tool spawn_agent?' })).toBe(true)
+    expect(isSpawnAgentCall({ title: 'Run mcp_openmanager_spawn_agents' })).toBe(false)
     expect(named(events, 'subtask_update')).toHaveLength(0)
     await runtime.stop({ reason: 'disposed' })
   })

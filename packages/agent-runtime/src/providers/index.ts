@@ -217,6 +217,8 @@ export type AcpSubtaskWatch = {
   watching: () => boolean
   /** What happened since the last poll. `sessionId` is the agent's session. */
   poll: (context: { sessionId: string; turnActive: boolean }) => Promise<AcpSubtaskReport[]>
+  /** The subagents still running in the background, by `taskId`. */
+  background?: () => string[]
   /** The session's turn started: its agent may now give a settled subagent
    * more work, which the watch looks out for. */
   turnStarted?: () => void

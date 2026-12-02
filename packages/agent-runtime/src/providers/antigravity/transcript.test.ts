@@ -197,13 +197,17 @@ describe('Antigravity child transcripts', () => {
     expect(entries[1]).toMatchObject({ args: { Role: 'Helper', Prompt: 'Count' } })
   })
 
-  it('finds a delivered message in linear time', () => {
+  it('finds a delivered message, and who sent it, in linear time', () => {
     const started = Date.now()
     expect(
       deliveredMessage(`<SYSTEM_MESSAGE>\n[Message] sender=root content=hi${' '.repeat(200_000)}x`),
-    ).toBe(`hi${' '.repeat(200_000)}x`)
+    ).toEqual({ text: `hi${' '.repeat(200_000)}x`, sender: 'root' })
     expect(Date.now() - started).toBeLessThan(1000)
     expect(deliveredMessage('<SYSTEM_MESSAGE>\nReminder</SYSTEM_MESSAGE>')).toBeUndefined()
-    expect(deliveredMessage('[Message] sender=root content=plain')).toBe('plain')
+    expect(deliveredMessage('[Message] content=plain')).toEqual({ text: 'plain' })
+    // A sender= inside the body is the body's, not the header's.
+    expect(
+      deliveredMessage('[Message] timestamp=1 sender=abc-1 priority=HIGH content=see sender=x'),
+    ).toEqual({ text: 'see sender=x', sender: 'abc-1' })
   })
 })

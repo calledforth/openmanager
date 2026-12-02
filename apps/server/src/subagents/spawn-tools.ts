@@ -136,7 +136,9 @@ export interface SpawnHost {
   markDelivered(parentSessionId: string, subagentId: string): void
   /** Send a follow-up: run now when the child is idle, queued after its turn when not. */
   send(parentSessionId: string, subagentId: string, message: string): Promise<'started' | 'queued'>
-  stop(parentSessionId: string, subagentId: string): Promise<void>
+  /** Stop a child. Answers a note for the caller when part of its work runs
+   * on regardless (its provider's own subagents that cannot be stopped). */
+  stop(parentSessionId: string, subagentId: string): Promise<string | void>
 }
 
 const fail = (text: string): AgentToolResult => ({ text, isError: true })
@@ -501,13 +503,14 @@ export function createSpawnAgentTools(host: SpawnHost): readonly AgentTool[] {
       const id = child.subagentId
       if (isSettledSubagentStatus(child.status))
         return { text: `${line(child)} had already finished.` }
+      let note: string | void
       try {
-        await host.stop(caller.sessionId, id)
+        note = await host.stop(caller.sessionId, id)
       } catch (error) {
         return fail(`Not stopped: ${error instanceof Error ? error.message : String(error)}`)
       }
       host.markDelivered(caller.sessionId, id)
-      return { text: `Stopped ${line(child)}.` }
+      return { text: `Stopped ${line(child)}.${note ? ` ${note}` : ''}` }
     },
   }
 

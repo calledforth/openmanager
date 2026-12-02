@@ -277,27 +277,54 @@ stopped or killed.
   tells the watch of each subagent it reports and, while the watch follows
   any, polls it (1.5 s) and emits what it finds tagged with `subtaskId`.
   Antigravity's watch (`createAntigravityChildWatch`, `children.ts`) finds the
-  child by the launching call's id in its inbox (by its exact text, and only
-  when that is unambiguous, for a call whose ACP id is not agy's own), reads
-  the tail of its transcript (256 KB) when it changed, and turns each step
+  child (see Matching), reads its transcript on from where it last read
+  (its last 256 KB when it is first read, or when the file shrank or was
+  replaced; 512 KB a poll for all children together), and turns each step
   into thinking, text and tool calls with their results
   (`transcriptEntries`). Edit bodies are left out, as everywhere. A batch's
   children share the card; each one's text is headed with its role.
+- **Matching.** One subagent's work shown on another's card is far worse than
+  none shown, so a child is matched only when that is certain:
+  - by agy's own id for the launching call, named in the child's launch
+    message. Two children naming one call that started a single child are
+    refused, with a reason. A batch or `swarm add` with more workers keeps
+    taking the ones that appear later;
+  - by its text only for a launch whose ACP id cannot be agy's (one first
+    seen asking, `Run invoke_subagent?`; a child's own launch), never on the
+    first two polls, only when role and prompt both match (from the call's
+    recorded arguments when agy recorded them), exactly one child fits, no
+    child of that conversation is unreadable, no other launch says the same,
+    and the child was written no earlier than 15 s before the launch went
+    ahead;
+  - never a child written before this process started, nor one matched
+    before.
+
+  A launch waiting on approval is not matched until it is approved, and its
+  three minutes start then. A launch never matched is ended with a reason
+  saying its work cannot be shown. More than 64 followed at once are ended
+  likewise.
 - **End.** A report in the parent's inbox (or the idle notice) settles the
   record `completed` with the report as its answer; a killed child is
   `cancelled`. It waits one more poll after the report so the transcript's
-  last steps land first. A launch with no record after three minutes is ended
-  with a reason saying its work cannot be shown.
+  last steps land first; a tool call still open then did not finish and is
+  marked failed.
 - **Background.** When the session's turn ends with a child still at work,
   the runtime says it is `background` before the turn's end, so the host lets
-  it run on. A turn the user stopped ends them (`interrupted`): agy's cancel
-  stops its subagents. A process that exits takes them with it, and the host
-  ends their records on its exit.
+  it run on. Whether agy's cancel stops the subagents a turn started is not
+  known: when the user stops a turn, the ones that turn started are followed
+  on in the background and their records say how they end (a report, the
+  idle notice, `KILLED`); one that has done nothing for two minutes since is
+  ended `interrupted`. Subagents of earlier turns are not touched. One still
+  waiting on its approval never started and is ended. A process that exits
+  takes them with it, and the host ends their records on its exit.
 - **More work.** A message the parent sends a settled child
   (`send_message`) shows in its transcript: the record runs again with that
-  message as the run's prompt, and the next report settles it again. A
-  message to a running child is shown on its page as a notice. Settled ones
-  are looked at only while the parent's turn runs, and for 30 s after.
+  message as the run's prompt, and the next report settles it again; a
+  report left over from before that is dropped. Only a message whose
+  `sender=` is the parent counts: one from the child's own subagent or
+  another agent is shown on its page as a notice, saying whose, and revives
+  nothing. A message to a running child is shown as a notice too. Settled
+  ones are looked at only while the parent's turn runs, and for 30 s after.
 - **Nested.** A child's own `invoke_subagent` call is a nested record under
   it (`parentTaskId`, depth + 1), in place of that call in the child's page,
   found by its text among the child's own children; followed to depth 3.
@@ -311,36 +338,55 @@ stopped or killed.
   agent's own `manage_subagents`), so records are `stoppable: false`, and no
   child is a session a person can prompt (`promptable: false`).
 - **Safety.** Read-only, bounded (1 MB a record, 256 inbox files, 64 child
-  records, 64 followed subagents), every path checked to be exactly where it
-  says with no link on the way (a link could name another child's records),
-  and a record that does not parse is read as absent. Conversation ids must be
-  plain (`[A-Za-z0-9-]`).
+  records parsed a poll, newest first, each once; 64 followed subagents),
+  every path checked to be exactly where it says with no link on the way (a
+  link could name another child's records), and opened without following a
+  link, its handle checked to be the file that was checked. A record that
+  does not parse is read as absent. Conversation ids must be plain
+  (`[A-Za-z0-9-]`).
 
 ### What stays on the parent
 
 agy asks for a child's permissions, and serves a child's `client_view_file`
 reads, on the parent's own ACP session with nothing saying which child asked;
-they show in the parent chat. So no such request has a subagent to be filed
-under, and one raised after the parent's turn ended (a background child's)
-is declined at once like any other request outside a turn
-(`quirks.cancelPermissionsOutsideTurn`): a background child that needs
-approval is refused it, in Full access too. A subagent's answer reaches the parent agent
+they show in the parent chat. So no such request is filed as a subagent's.
+One raised after the parent's turn ended (a background child's, say) is
+answered by the host tools rule and Full access as in a turn, never when it
+is a question; anything else is declined at once
+(`quirks.cancelPermissionsOutsideTurn`), and a warning notice says so on the
+page of each subagent then running in the background (saying it may have
+been that one, or one of several). A subagent's answer reaches the parent agent
 inside agy, which wakes the parent with no prompt open; that reply is not
 shown (see Not done here), though the answer is on the card.
 
+A child that calls the host's MCP tools does so through the parent's own
+bridge, so the host takes it for the parent: it can start, wait on, message
+and stop the parent's `spawn_agent` children, and what it starts is filed as
+the parent's. Nothing tells the two apart; it is no wider than what the
+parent itself can do.
+
 ### OpenManager's spawn tools
 
-The host MCP server reaches agy as the stdio bridge, and its calls arrive as
-`Run mcp_openmanager_<tool>` or through `call_mcp_tool` (`MCP Tool <tool>`
-with `ServerName`/`ToolName`). The proxied one is named
-`mcp__openmanager__<tool>`; the titled one keeps agy's title, since a title
-names no server for sure (see Host tools). The host claims a pending
-`spawn_agent` call for its card by either (`spawnCalls` matches a name or
-title ending in `spawn_agent`), so the card stands in the call's place both
-ways. Only the proxied one, or one agy marks `is_mcp_tool_call`, runs without
-asking; a titled one asks like any other tool.
+The host MCP server reaches agy as the stdio bridge, and its calls arrive in
+three forms: through `call_mcp_tool` (`MCP Tool <tool>` with
+`ServerName`/`ToolName`), marked `_meta.is_mcp_tool_call`, or titled
+`Run mcp_openmanager_<tool>`; while agy asks, the title ends in `?`. The
+first two are named `mcp__openmanager__<tool>` and run without asking; the
+titled one keeps agy's title (a title names no server for sure, see Host
+tools) and asks like any other tool. The card of a `spawn_agent` call stands
+in its place in all three, asking or not (`isSpawnAgentCall`, on a call's
+first frame or a later one): the host takes the pending call whose input
+asked for exactly that title and prompt, else one whose input it has not
+seen, never one that asked for something else nor one that already ended
+(refused, failed).
 A spawned Antigravity child starts with no mode of its own, in agy's
-`default`, where it asks; it is never given its parent's mode. With
+`default`, where it asks; it is never given its parent's mode. A child of
+ours that ends its turn while subagents of agy's own it started run on is
+not done: its card stays running ("Waiting on N of its own subagents"), and
+it settles, waking its parent, when the last of them does, its answer
+followed by theirs (each cut to 4 000 characters, 16 000 in all). Stopping
+it then stops waiting for them; they cannot be stopped from outside and run
+on, which `stop_agent` says. With
 Antigravity as the parent, the "subagents finished" message is queued, never
 steered, and runs after the parent's turn.
 

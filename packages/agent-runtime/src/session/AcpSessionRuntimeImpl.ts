@@ -1667,20 +1667,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const p = object(params)
     const requestId = crypto.randomUUID()
     const tool = object(p.toolCall)
-    if (this.config.quirks.cancelPermissionsOutsideTurn && !this.inFlightPrompt) {
-      this.host.log({
-        scope: 'acp',
-        level: 'warn',
-        message: 'Declining a permission request raised outside any turn',
-        data: { providerId: this.providerId, title: string(tool.title) },
-      })
-      return { outcome: { outcome: 'cancelled' } }
-    }
+    const outsideTurn = !!this.config.quirks.cancelPermissionsOutsideTurn && !this.inFlightPrompt
     // A question the agent asks through the permission method is put to the
     // user as a question, never answered by any approval rule below. One
     // that cannot be read as a question is still never answered for the
     // user: it is shown as a plain request.
     const question = this.hook('permissionQuestion', () => this.adapter.permissionQuestion?.(p))
+    if (question && outsideTurn) return this.declineOutsideTurn(sessionId, tool)
     if (question)
       return this.permissionAsQuestion(requestId, sessionId, question, string(tool.toolCallId))
     const asksUser =
@@ -1722,6 +1715,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       const allowed = allowOnce()
       if (allowed) return allowed
     }
+    // Nothing above answered it, and there is no turn to show it in.
+    if (outsideTurn) return this.declineOutsideTurn(sessionId, tool)
     const options =
       this.hook('permissionOptions', () => this.adapter.permissionOptions?.(offered, p)) ?? offered
     const rawTitle = string(tool.title) ?? ''
@@ -1752,6 +1747,45 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         resolve,
       }),
     )
+  }
+
+  /**
+   * A request raised while no turn runs (an agent working on after its
+   * turn: a command it kept running, a subagent in the background), with no
+   * turn to show it in: declined at once rather than left five minutes for
+   * an answer nobody can give, and said where the user can see it. The
+   * request names no subagent, so it is not filed as one's; the notice goes
+   * to the page of the subagents then running in the background, saying
+   * which of them asked is not known when more than one is.
+   */
+  private declineOutsideTurn(
+    sessionId: string,
+    tool: Record<string, unknown>,
+  ): acp.RequestPermissionResponse {
+    const title = string(tool.title)?.trim()
+    this.host.log({
+      scope: 'acp',
+      level: 'warn',
+      message: 'Declining a permission request raised outside any turn',
+      data: { providerId: this.providerId, title },
+    })
+    const watch = this.adapter.subtaskWatch
+    const background =
+      (watch?.background && this.hook('subtaskWatch.background', () => watch.background?.())) || []
+    const asked = title ? `"${title.slice(0, 200)}"` : 'a permission'
+    const message =
+      background.length === 1
+        ? `Antigravity asked for ${asked} after the turn that started this subagent ended, so it was declined; it may have been this subagent asking.`
+        : `Antigravity asked for ${asked} after the turn ended, so it was declined; it may have been one of the ${background.length} subagents running in the background.`
+    for (const taskId of background)
+      this.emit({
+        ...routeEvent(this.route(), sessionId, 'session', 'provider_notice', {
+          kind: 'warning',
+          message,
+        }),
+        subtaskId: taskId,
+      })
+    return { outcome: { outcome: 'cancelled' } }
   }
 
   /** A permission request put to the user as the question it really is. */

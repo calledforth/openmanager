@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentRuntime } from '@agentpack/runtime/node'
+import { AuthRequiredError, type AgentRuntime } from '@agentpack/runtime/node'
 import {
   ProofResponseSchemas,
   type CommandEnvelope,
@@ -172,6 +172,7 @@ function setup() {
     return args
   }
   return {
+    runtime,
     database,
     published,
     service,
@@ -204,7 +205,11 @@ describe('spawn_agent called from an Antigravity session', () => {
           title: 'Run mcp_openmanager_spawn_agent',
           kind: 'other',
           status: 'in_progress',
-          rawInput: { provider: 'claude', prompt: 'Review', title: 'Review' },
+          rawInput: {
+            provider: 'claude',
+            prompt: 'Review src/parser.ts',
+            title: 'Review the parser',
+          },
         },
       },
       `run-${parentArgs.userMessageId}`,
@@ -387,5 +392,309 @@ describe("Antigravity's own subagents on the thread service", () => {
         result: 'Marker 4242 found.',
       }),
     )
+  })
+})
+
+/** The host id of the parent's tool row whose input or title mentions `marker`. */
+function rowOf(t: ReturnType<typeof setup>, marker: string): string | undefined {
+  return t.published
+    .filter(
+      (event) =>
+        event.name === 'tool.updated' &&
+        (event.scope as { threadId?: string }).threadId === t.parent.threadId &&
+        JSON.stringify(event.payload).includes(marker),
+    )
+    .map((event) => (event.payload as { toolCallId: string }).toolCallId)[0]
+}
+
+describe('spawn_agent from Antigravity, as the review found it', () => {
+  const spawnCall = (
+    t: ReturnType<typeof setup>,
+    run: string,
+    toolCallId: string,
+    data: Record<string, unknown>,
+    event: 'tool_call' | 'tool_call_update' = 'tool_call',
+  ) =>
+    t.emit(
+      t.parent.threadId,
+      { category: 'tool', event, data: { toolCallId, kind: 'other', ...data } },
+      run,
+    )
+
+  it('claims the call in every form agy names it, asking first or not', async () => {
+    for (const [form, data] of [
+      // `call_mcp_tool`, or `_meta.is_mcp_tool_call`: named by the runtime.
+      ['proxy', { title: 'spawn_agent (openmanager)', toolName: 'mcp__openmanager__spawn_agent' }],
+      ['titled', { title: 'Run mcp_openmanager_spawn_agent' }],
+      ['asking', { title: 'Run mcp_openmanager_spawn_agent?' }],
+      ['proxy asking', { title: 'MCP Tool spawn_agent?' }],
+    ] as const) {
+      const t = setup()
+      const args = await t.parentTurn()
+      spawnCall(t, `run-${args.userMessageId}`, `call-${form}`, {
+        ...data,
+        status: 'pending',
+        rawInput: { provider: 'claude', prompt: `Review ${form}`, title: 'Review' },
+      })
+      await t.call('spawn_agent', { provider: 'claude', prompt: `Review ${form}`, title: 'Review' })
+      expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, `Review ${form}`))
+    }
+  })
+
+  it('claims a call first named on a later frame (once it was approved)', async () => {
+    const t = setup()
+    const args = await t.parentTurn()
+    const run = `run-${args.userMessageId}`
+    spawnCall(t, run, 'call_q', {
+      title: 'Run mcp_something',
+      status: 'pending',
+      rawInput: { provider: 'claude', prompt: 'Review', title: 'Review' },
+    })
+    spawnCall(
+      t,
+      run,
+      'call_q',
+      { title: 'Run mcp_openmanager_spawn_agent', status: 'in_progress' },
+      'tool_call_update',
+    )
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'Review', title: 'Review' })
+    expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, '"prompt":"Review"'))
+  })
+
+  it('never gives a refused call the next spawn card', async () => {
+    const t = setup()
+    const args = await t.parentTurn()
+    const run = `run-${args.userMessageId}`
+    spawnCall(t, run, 'denied', {
+      title: 'Run mcp_openmanager_spawn_agent?',
+      status: 'pending',
+      rawInput: { provider: 'claude', prompt: 'A-prompt', title: 'A' },
+    })
+    spawnCall(t, run, 'denied', { status: 'failed' }, 'tool_call_update')
+    spawnCall(t, run, 'approved', {
+      title: 'Run mcp_openmanager_spawn_agent',
+      status: 'in_progress',
+      rawInput: { provider: 'claude', prompt: 'B-prompt', title: 'B' },
+    })
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'B-prompt', title: 'B' })
+    const card = t.latest(t.parent.threadId)
+    expect(card.toolCallId).toBe(rowOf(t, 'B-prompt'))
+    expect(card.toolCallId).not.toBe(rowOf(t, 'A-prompt'))
+  })
+
+  it('matches calls made together by what each asked for', async () => {
+    const t = setup()
+    const args = await t.parentTurn()
+    const run = `run-${args.userMessageId}`
+    for (const name of ['first', 'second'])
+      spawnCall(t, run, `call-${name}`, {
+        title: 'Run mcp_openmanager_spawn_agent',
+        status: 'in_progress',
+        rawInput: { provider: 'claude', prompt: `${name}-prompt`, title: name },
+      })
+    // The second runs first.
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'second-prompt', title: 'second' })
+    expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, 'second-prompt'))
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'first-prompt', title: 'first' })
+    expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, 'first-prompt'))
+  })
+})
+
+describe('an Antigravity child of ours, as the review found it', () => {
+  /** Spawn an Antigravity child, start its turn, and have it start one of
+   * agy's own subagents that runs on past its turn. */
+  const childWithSubagent = async (t: ReturnType<typeof setup>, background = true) => {
+    await t.parentTurn()
+    await t.call('spawn_agent', {
+      provider: 'antigravity',
+      prompt: 'Audit',
+      title: 'Audit',
+      background,
+    })
+    const card = t.latest(t.parent.threadId)
+    const childThread = t.threadOf(card.childSessionId!)
+    const child = await t.promptOn(childThread)
+    t.started(child)
+    const run = `run-${child.userMessageId}`
+    t.emit(
+      childThread,
+      {
+        category: 'session',
+        event: 'subtask_update',
+        data: {
+          taskId: 'call_n',
+          status: 'running',
+          statusSource: 'task_event',
+          title: 'Reader',
+          prompt: 'Read',
+          stoppable: false,
+          promptable: false,
+        },
+      },
+      run,
+    )
+    t.emit(
+      childThread,
+      {
+        category: 'stream',
+        event: 'agent_message_chunk',
+        data: { content: { type: 'text', text: 'I started a subagent; I will report.' } },
+      },
+      run,
+    )
+    t.emit(
+      childThread,
+      {
+        category: 'session',
+        event: 'subtask_update',
+        data: { taskId: 'call_n', background: true },
+      },
+      run,
+    )
+    t.finish(child)
+    return { card, childThread }
+  }
+
+  it('is not done while its own subagents run, and its answer carries theirs', async () => {
+    const t = setup()
+    const { childThread } = await childWithSubagent(t)
+    await vi.waitFor(() =>
+      expect(t.latest(t.parent.threadId)).toMatchObject({
+        status: 'running',
+        activity: 'Waiting on 1 of its own subagent',
+      }),
+    )
+    // No wake yet: there is no answer to give.
+    await new Promise((resolve) => setTimeout(resolve, 1_700))
+    expect(
+      t.published.some(
+        (event) =>
+          event.name === 'thread.queue.updated' &&
+          (event.scope as { threadId?: string }).threadId === t.parent.threadId &&
+          (event.payload as { items: { origin?: string }[] }).items.some(
+            (item) => item.origin === 'subagents',
+          ),
+      ),
+    ).toBe(false)
+    t.emit(childThread, {
+      category: 'session',
+      event: 'subtask_update',
+      data: {
+        taskId: 'call_n',
+        status: 'completed',
+        statusSource: 'task_event',
+        resultText: 'README says hello.',
+      },
+    })
+    await vi.waitFor(() => expect(t.latest(t.parent.threadId).status).toBe('completed'))
+    const done = t.latest(t.parent.threadId)
+    expect(done.result).toContain('I started a subagent; I will report.')
+    expect(done.result).toContain('- Reader (completed):\nREADME says hello.')
+    const waited = await t.call('wait_agent', { id: done.subagentId })
+    expect(waited.text).toContain('README says hello.')
+  }, 20_000)
+
+  it('wakes its parent only once its own subagents are done', async () => {
+    const t = setup()
+    const { childThread } = await childWithSubagent(t)
+    await vi.waitFor(() => expect(t.latest(t.parent.threadId).status).toBe('running'))
+    t.emit(childThread, {
+      category: 'session',
+      event: 'subtask_update',
+      data: { taskId: 'call_n', status: 'completed', resultText: 'Found it.' },
+    })
+    const queued = () =>
+      t.published
+        .filter(
+          (event) =>
+            event.name === 'thread.queue.updated' &&
+            (event.scope as { threadId?: string }).threadId === t.parent.threadId,
+        )
+        .at(-1)?.payload as { items: { origin?: string; text: string }[] } | undefined
+    await vi.waitFor(() => expect(queued()?.items[0]?.origin).toBe('subagents'), { timeout: 4000 })
+    expect(queued()!.items[0]!.text).toContain('Found it.')
+  }, 20_000)
+
+  it('stop_agent says its own subagents cannot be stopped from outside', async () => {
+    const t = setup()
+    await childWithSubagent(t)
+    await vi.waitFor(() => expect(t.latest(t.parent.threadId).status).toBe('running'))
+    const card = t.latest(t.parent.threadId)
+    const stopped = await t.call('stop_agent', { id: card.subagentId })
+    expect(stopped.text).toMatch(/Reader\) cannot be stopped from outside and runs on/)
+    await vi.waitFor(() =>
+      expect(t.latest(t.parent.threadId)).toMatchObject({
+        status: 'cancelled',
+        statusReason: expect.stringMatching(/still ran; it runs on/),
+      }),
+    )
+  })
+
+  it('waits on, messages and stops an Antigravity child by either id', async () => {
+    const t = setup()
+    await t.parentTurn()
+    await t.call('spawn_agent', { provider: 'antigravity', prompt: 'Count', title: 'Count' })
+    const card = t.latest(t.parent.threadId)
+    const childThread = t.threadOf(card.childSessionId!)
+    const first = await t.promptOn(childThread)
+    t.started(first)
+    t.emit(
+      childThread,
+      {
+        category: 'stream',
+        event: 'agent_message_chunk',
+        data: { content: { type: 'text', text: '12 files.' } },
+      },
+      `run-${first.userMessageId}`,
+    )
+    t.finish(first)
+    const waited = await t.call('wait_agent', { id: card.childSessionId! })
+    expect(waited.text).toContain('12 files.')
+    const sent = await t.call('send_agent', { id: card.subagentId, message: 'And folders?' })
+    expect(sent.isError).toBeUndefined()
+    const second = await t.promptOn(childThread, 1)
+    expect(second.prompt.text).toBe('And folders?')
+    expect(second.providerId).toBe('antigravity')
+    t.started(second)
+    const stopped = await t.call('stop_agent', { id: card.childSessionId! })
+    expect(stopped.text).toMatch(/^Stopped /)
+    await vi.waitFor(() => expect(t.latest(t.parent.threadId).status).toBe('cancelled'))
+  })
+
+  it('says why a child failed to start: not signed in', async () => {
+    const t = setup()
+    await t.parentTurn()
+    t.runtime.ensureSession.mockImplementationOnce(async () => {
+      throw new AuthRequiredError(
+        'antigravity' as never,
+        'not signed in',
+        'Antigravity is not signed in. Run `agy acp --login` and retry.',
+      )
+    })
+    const result = await t.call('spawn_agent', {
+      provider: 'antigravity',
+      prompt: 'Audit',
+      title: 'Audit',
+      background: false,
+    })
+    expect(result.text).toContain('[failed]')
+    expect(result.text).toContain('agy acp --login')
+    expect(t.latest(t.parent.threadId).statusReason).toContain('agy acp --login')
+  })
+
+  it('says why a child failed to start: not installed', async () => {
+    const t = setup()
+    await t.parentTurn()
+    t.runtime.ensureSession.mockImplementationOnce(async () => {
+      throw new Error('spawn agy ENOENT')
+    })
+    const result = await t.call('spawn_agent', {
+      provider: 'antigravity',
+      prompt: 'Audit',
+      title: 'Audit',
+      background: false,
+    })
+    expect(result.text).toContain('[failed]')
+    expect(result.text).toMatch(/Reason: .+/)
   })
 })

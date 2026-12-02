@@ -184,7 +184,12 @@ export {
 export { findOnPath, resolveAcpLaunch, resolveStateDir } from './providers/acp-launch.js'
 export { projectAgentEvent, ToolCallTracker } from './protocol/projectAgentEvent.js'
 export type { ProtocolEventContext } from './protocol/projectAgentEvent.js'
-export { callAgentTool, claudeToolName, serveAgentToolsHttp } from './tools/agent-tools.js'
+export {
+  callAgentTool,
+  claudeToolName,
+  isSpawnAgentCall,
+  serveAgentToolsHttp,
+} from './tools/agent-tools.js'
 export type {
   AgentTool,
   AgentToolContext,

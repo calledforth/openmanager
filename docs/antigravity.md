@@ -73,9 +73,12 @@ start a chat.
 - Antigravity's own subagents (`invoke_subagent`) and swarm workers: each is a
   card in the chat with a page of its own showing what it does, and its
   answer when it is done. Ones that keep running after Antigravity's turn
-  ends carry on in the background. They cannot be stopped from the card
-  (Antigravity offers no way to). Antigravity asks for their permissions in
-  the parent chat, with nothing saying which subagent asks.
+  ends carry on in the background, also when you stop the turn that started
+  them (their records then say how they end). They cannot be stopped from the
+  card (Antigravity offers no way to). Antigravity asks for their permissions
+  in the parent chat, with nothing saying which subagent asks. A subagent of
+  Antigravity's that calls OpenManager's tools acts as the chat that started
+  it.
 - Your skills and `GEMINI.md`/`AGENTS.md` from `~/.gemini` are linked into the
   profile, so Antigravity sees them here too.
 
@@ -89,8 +92,12 @@ start a chat.
   they see `SSH_CONNECTION` set (it keeps the sign-in in the profile). Your
   home directory, git identity and other credentials are untouched.
 - If Antigravity asks for a permission after its turn has ended (a command it
-  kept running, or a subagent still at work in the background), OpenManager
-  declines it at once; there is no turn to show it in yet.
+  kept running, or a subagent still at work in the background), there is no
+  turn to show it in. In Full access it is allowed, as in a turn (a question
+  Antigravity asks you never is). Otherwise OpenManager declines it at once,
+  and a warning on the page of the subagent running in the background says
+  so (with several running, on each, since Antigravity does not say which
+  one asked).
 
 Not yet: signing in from the app, usage limits, and work Antigravity does on
 its own after its turn ends (a command it kept running, or its reply when a
