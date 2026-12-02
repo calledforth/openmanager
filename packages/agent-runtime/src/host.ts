@@ -77,4 +77,8 @@ export type HostDeps = {
    * environment server's default data directory (`OPENMANAGER_DATA_DIR`,
    * else `~/.openmanager`). */
   stateDir?: string
+  /** The host's own version, which an agent is told on `initialize`
+   * (`clientInfo.version`) where the provider introduces the client by name.
+   * Absent: the runtime package's. */
+  clientVersion?: string
 }
