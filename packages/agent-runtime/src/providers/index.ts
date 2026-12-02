@@ -332,12 +332,12 @@ export type AcpProviderConfig = ProviderConfigBase & {
   /** A cheap health check in place of the ACP handshake. */
   health?: AcpHealthCheck
   /** Per-process wire quirks. Told the session's folder, where the host keeps
-   * provider-private state (`resolveStateDir`), and the name of the MCP
-   * server the host serves its own tools as, when it does. */
+   * provider-private state (`resolveStateDir`; the runtime always says), and
+   * the name of the MCP server the host serves its own tools as, when it does. */
   session?: (context: {
     cwd: string
-    stateDir: string
     hostServerName?: string
+    stateDir?: string
   }) => AcpSessionAdapter
   /**
    * Environment that lets the host's own MCP tools run without the agent

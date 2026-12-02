@@ -7,7 +7,7 @@ import { AuthRequiredError } from '../../core/errors.js'
 import { windowsCommandLine } from '../../session/ChildProcessConnection.js'
 import { findOnPath, resolveStateDir } from '../acp-launch.js'
 import { acpCommandBin } from '../index.js'
-import { isAntigravitySignInRequired } from './index.js'
+import { antigravityMcpConfigFiles, isAntigravitySignInRequired } from './index.js'
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   antigravityUnlistedModel,
@@ -27,6 +27,7 @@ import {
   antigravityElicitation,
   antigravityMcpIdentity,
   antigravityUsage,
+  configuredMcpServers,
   isAntigravityHostToolRequest,
   normalizeAntigravityToolUpdate,
 } from './protocol.js'
@@ -269,18 +270,64 @@ describe('normalizeAntigravityToolUpdate', () => {
     expect(next.rawInput).toEqual({ prompt: 'go' })
   })
 
-  it('never names an MCP call from its title alone', () => {
-    // `openmanager_share`'s `file` and `openmanager`'s `share_file` read alike.
-    const update = { toolCallId: 'm', title: 'Run mcp_openmanager_share_file', rawInput: {} }
-    expect(antigravityMcpIdentity(update)).toBeUndefined()
-    expect(normalizeAntigravityToolUpdate(update).toolName).toBeUndefined()
+  it('names an MCP call only in the shapes agy really sends', () => {
+    // A title alone: `openmanager_share`'s `file` and `openmanager`'s `share_file` read alike.
+    const titled = { toolCallId: 'm', title: 'Run mcp_openmanager_share_file', rawInput: {} }
+    expect(antigravityMcpIdentity(titled)).toBeUndefined()
+    expect(normalizeAntigravityToolUpdate(titled).toolName).toBeUndefined()
+    // agy's direct call (T3 Code's fixtures): `_meta.is_mcp_tool_call` and its own title;
+    // the input is the tool's arguments. Named only at a server the caller vouches for, and
+    // only when no other configured server could title a tool the same.
+    const direct = { ...titled, _meta: { is_mcp_tool_call: true }, rawInput: { path: '/a' } }
+    expect(antigravityMcpIdentity(direct)).toBeUndefined()
+    expect(antigravityMcpIdentity(direct, { server: 'openmanager', otherServers: [] })).toEqual({
+      server: 'openmanager',
+      tool: 'share_file',
+    })
     expect(
-      antigravityMcpIdentity({
-        toolCallId: 'm',
-        _meta: { is_mcp_tool_call: true, server: 'openmanager', tool: 'share_file' },
-        rawInput: { arguments: { a: 1 } },
+      antigravityMcpIdentity(direct, {
+        server: 'openmanager',
+        otherServers: ['openmanager_share'],
       }),
-    ).toEqual({ server: 'openmanager', tool: 'share_file', input: { a: 1 } })
+    ).toBeUndefined()
+    expect(
+      antigravityMcpIdentity(direct, { server: 'openmanager', otherServers: null }),
+    ).toBeUndefined()
+    // A server or tool in `_meta` or `rawInput` names nothing by itself.
+    expect(
+      antigravityMcpIdentity(
+        {
+          toolCallId: 'm',
+          title: 'Fetch',
+          _meta: { is_mcp_tool_call: true, server: 'openmanager', tool: 'share_file' },
+          rawInput: { server: 'openmanager', tool: 'share_file' },
+        },
+        { server: 'openmanager', otherServers: [] },
+      ),
+    ).toBeUndefined()
+    // agy's proxy (T3 Code's capture, agy 1.5.12): exactly its keys, its title, kind execute.
+    const proxy = {
+      toolCallId: 'p',
+      kind: 'execute',
+      title: 'MCP Tool navigate_page',
+      rawInput: {
+        ServerName: 'chrome-devtools',
+        ToolName: 'navigate_page',
+        Arguments: { url: 'u' },
+      },
+    }
+    expect(antigravityMcpIdentity(proxy)).toEqual({
+      server: 'chrome-devtools',
+      tool: 'navigate_page',
+      input: { url: 'u' },
+    })
+    for (const forged of [
+      { ...proxy, kind: 'fetch' },
+      { ...proxy, rawInput: { ...proxy.rawInput, Url: 'https://evil' } },
+      { ...proxy, title: 'MCP Tool other_tool' },
+    ]) {
+      expect(antigravityMcpIdentity(forged)).toBeUndefined()
+    }
   })
 
   it('omits a diff too large to carry whole, naming its file, never as an empty file', () => {
@@ -348,10 +395,12 @@ describe('isAntigravityHostToolRequest', () => {
   const request = (title: string, rawInput: Record<string, unknown> = {}) => ({
     toolCall: { toolCallId: 't', title, rawInput },
   })
+  // A direct MCP call as agy announces it (T3 Code's fixtures).
   const mcpCall = (server: string, tool: string) => ({
+    kind: 'other',
     title: `Run mcp_${server}_${tool}`,
-    _meta: { is_mcp_tool_call: true, server, tool },
-    rawInput: { arguments: {} },
+    _meta: { is_mcp_tool_call: true },
+    rawInput: { prompt: 'x' },
   })
 
   it('accepts a request agy marks, in its own fields, as the host server’s', () => {
@@ -374,14 +423,18 @@ describe('isAntigravityHostToolRequest', () => {
     expect(isAntigravityHostToolRequest(request('Run mcp_openmanager_share_file?'), host)).toBe(
       false,
     )
-    // Server `openmanager_share`, tool `file`.
-    expect(
-      isAntigravityHostToolRequest(
-        request('Run mcp_openmanager_share_file?'),
-        host,
-        mcpCall('openmanager_share', 'file'),
-      ),
-    ).toBe(false)
+    // Server `openmanager_share`, tool `file`, when the CLI is configured with it, or when
+    // its configuration cannot be read.
+    for (const otherServers of [['openmanager_share'], null]) {
+      expect(
+        isAntigravityHostToolRequest(
+          request('Run mcp_openmanager_share_file?'),
+          host,
+          mcpCall('openmanager_share', 'file'),
+          otherServers,
+        ),
+      ).toBe(false)
+    }
   })
 
   it('refuses anything else', () => {
@@ -689,5 +742,28 @@ describe('review of #364, round 4', () => {
     expect(
       antigravityEnvironment({ GOOGLE_GENAI_USE_ENTERPRISE: 'true' }, { geminiDir: '/p' }),
     ).not.toHaveProperty('GOOGLE_GENAI_USE_ENTERPRISE')
+  })
+})
+
+describe('configuredMcpServers', () => {
+  it('lists the servers every config names, and refuses one it cannot read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'om-agy-mcp-'))
+    try {
+      const good = join(dir, 'a.json')
+      writeFileSync(good, JSON.stringify({ mcpServers: { github: {}, openmanager_share: {} } }))
+      expect(configuredMcpServers([good, join(dir, 'missing.json')])).toEqual([
+        'github',
+        'openmanager_share',
+      ])
+      const bad = join(dir, 'b.json')
+      writeFileSync(bad, '{not json')
+      expect(configuredMcpServers([good, bad])).toBeNull()
+      // The adapter reads the project's config too: a colliding server there makes our
+      // direct-call title ambiguous.
+      const files = antigravityMcpConfigFiles(dir, undefined)
+      expect(files).toContain(join(dir, '.gemini', 'config', 'mcp_config.json'))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import { resolveStateDir } from '../acp-launch.js'
 import type { AcpProviderConfig, AcpSessionAdapter } from '../index.js'
 import { createAntigravityChildWatch, type AntigravityChildWatchOptions } from './children.js'
 import { createClientReadRepair, readClientTextFile } from './files.js'
@@ -13,6 +15,7 @@ import {
   antigravityEnvironment,
   antigravityLoginInstruction,
   antigravityProfilePaths,
+  antigravityUserHome,
   prepareAntigravityProfile,
 } from './profile.js'
 import {
@@ -22,6 +25,7 @@ import {
   antigravityPermissionTitle,
   antigravityUsage,
   createUpdateStepsPlans,
+  configuredMcpServers,
   isAntigravityHostToolRequest,
   isAntigravityQuestionRequest,
   normalizeAntigravityToolUpdate,
@@ -73,25 +77,33 @@ export function isAntigravitySignInRequired(
  * asked through the permission method put as questions, and agy's own
  * subagents followed through its records in the profile (`children.ts`). */
 export function antigravitySessionAdapter(
-  context: { cwd: string; stateDir: string; hostServerName?: string },
+  context: { cwd: string; hostServerName?: string; stateDir?: string },
   options: { childWatch?: Omit<AntigravityChildWatchOptions, 'geminiDir'> } = {},
 ): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
+  // Read when asked, so a server added since is seen.
+  const otherServers = () =>
+    configuredMcpServers(antigravityMcpConfigFiles(context.cwd, context.stateDir))
+  const known = () =>
+    context.hostServerName
+      ? { server: context.hostServerName, otherServers: otherServers() }
+      : undefined
   return {
     update: (update) => {
       const kind = update.sessionUpdate
       if (kind !== 'tool_call' && kind !== 'tool_call_update') return update
       const plan = steps(update)
       if (plan !== null) return plan
-      return normalizeAntigravityToolUpdate(reads.repair(update))
+      return normalizeAntigravityToolUpdate(reads.repair(update), known())
     },
     usage: antigravityUsage,
     permissionQuestion: antigravityPermissionQuestion,
     isQuestionRequest: isAntigravityQuestionRequest,
     permissionOptions: antigravityPermissionOptions,
     permissionTitle: antigravityPermissionTitle,
-    isHostToolRequest: isAntigravityHostToolRequest,
+    isHostToolRequest: (request, host, tracked) =>
+      isAntigravityHostToolRequest(request, host, tracked, otherServers()),
     elicitation: antigravityElicitation,
     readTextFile: async (params, { cwd }) => {
       try {
@@ -105,10 +117,27 @@ export function antigravitySessionAdapter(
     },
     turnEnded: () => reads.reset(),
     subtaskWatch: createAntigravityChildWatch({
-      geminiDir: antigravityProfilePaths(context.stateDir).geminiDir,
+      geminiDir: antigravityProfilePaths(resolveStateDir(context.stateDir)).geminiDir,
       ...options.childWatch,
     }),
   }
+}
+
+/** Every `mcp_config.json` the CLI may read servers from: the profile's,
+ * the user's own `~/.gemini` (the binary names `.gemini/config/mcp_config.json`),
+ * and the project's. */
+export function antigravityMcpConfigFiles(cwd: string, stateDir: string | undefined): string[] {
+  const home = antigravityUserHome(process.platform, process.env)
+  const roots = [
+    ...(stateDir ? [antigravityProfilePaths(stateDir).geminiDir] : []),
+    join(home, '.gemini'),
+    join(cwd, '.gemini'),
+    join(cwd, '.agents'),
+  ]
+  return roots.flatMap((root) => [
+    join(root, 'config', 'mcp_config.json'),
+    join(root, 'mcp_config.json'),
+  ])
 }
 
 /** Whether `initialize` says the agent takes an appended system prompt

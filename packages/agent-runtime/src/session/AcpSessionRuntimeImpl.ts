@@ -1091,6 +1091,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       )
       this.subtaskToolIds.clear()
       this.trackedTools.clear()
+      this.hostToolCallIds.clear()
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
       return
     }
@@ -1126,6 +1127,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     } finally {
       this.subtaskToolIds.clear()
       this.trackedTools.clear()
+      this.hostToolCallIds.clear()
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
     }
   }
@@ -1701,7 +1703,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       !asksUser &&
       ((toolCallId !== undefined && this.hostToolCallIds.has(toolCallId)) ||
         this.isHostToolCall(tool) ||
-        this.isHostToolRequest(p, tracked))
+        (this.isHostToolRequest(p, tracked?.latest) &&
+          (!tracked || this.isHostToolRequest(p, tracked.first))))
     ) {
       const allowed = allowOnce()
       if (allowed) return allowed
@@ -1848,18 +1851,28 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   private readonly hostToolCallIds = new Set<string>()
   /** What each of this turn's tool calls reported, as the agent sent it
    * (before the adapter rewrote it), for a permission request that names its
-   * call by id alone: its kind, title, input, locations, content, `_meta`. */
-  private readonly trackedTools = new Map<string, Record<string, unknown>>()
+   * call by id alone: its kind, title, input, locations, content, `_meta`.
+   * `first` is the call as first announced, kept as it was; `latest` is what
+   * it says now. A host-tool rule must hold for both, so a later
+   * `tool_call` reusing the id cannot borrow an earlier call's marks. */
+  private readonly trackedTools = new Map<
+    string,
+    { first: Record<string, unknown>; latest: Record<string, unknown> }
+  >()
 
   private trackTool(raw: Record<string, unknown>): void {
     const id = string(raw.toolCallId)
     if (!id) return
-    const previous = this.trackedTools.get(id) ?? {}
-    const next: Record<string, unknown> = { ...previous }
+    const known = this.trackedTools.get(id)
+    // A new `tool_call` announces a call afresh: nothing carries over.
+    const base = raw.sessionUpdate === 'tool_call' || !known ? {} : known.latest
+    const latest: Record<string, unknown> = { ...base }
     for (const key of ['kind', 'title', 'rawInput', 'locations', 'content', '_meta'] as const) {
-      if (raw[key] !== undefined && raw[key] !== null) next[key] = raw[key]
+      // An explicit null clears the field; only an absent one leaves it.
+      if (raw[key] === null) delete latest[key]
+      else if (raw[key] !== undefined) latest[key] = raw[key]
     }
-    this.trackedTools.set(id, next)
+    this.trackedTools.set(id, { first: known?.first ?? latest, latest })
   }
 
   /** Whether the agent names this call as one of the host's tools, by a field
@@ -1881,8 +1894,11 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     )
   }
 
-  private noteHostToolCall(tool: { toolCallId: string; rawInput?: unknown }) {
-    if (tool.toolCallId && this.isHostToolCall(tool)) this.hostToolCallIds.add(tool.toolCallId)
+  private noteHostToolCall(tool: { toolCallId: string; rawInput?: unknown }, fresh: boolean) {
+    if (!tool.toolCallId) return
+    if (this.isHostToolCall(tool)) this.hostToolCallIds.add(tool.toolCallId)
+    // A call announced afresh under the same id is judged afresh.
+    else if (fresh) this.hostToolCallIds.delete(tool.toolCallId)
   }
 
   private async sessionUpdate(params: acp.SessionNotification): Promise<void> {
@@ -1917,7 +1933,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       this.trackTool(raw)
       // Marked from what the agent sent, never from an adapter's rewrite:
       // a rewrite can put a tool's own arguments where the agent's marks were.
-      this.noteHostToolCall({ toolCallId: string(raw.toolCallId) ?? '', rawInput: raw.rawInput })
+      this.noteHostToolCall(
+        { toolCallId: string(raw.toolCallId) ?? '', rawInput: raw.rawInput },
+        rawKind === 'tool_call',
+      )
     }
     if (rewritten === undefined) return
     const update = object(rewritten)
