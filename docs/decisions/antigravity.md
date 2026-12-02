@@ -205,17 +205,37 @@ isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs`
 - **Host tools.** The host's MCP server reaches agy as the stdio bridge (agy advertises no HTTP
   MCP). `rawInput` is the model's own tool arguments, so under prompt injection it says whatever
   the attacker wants: nothing in it alone may mark a call as the host's. A permission request is
-  answered without asking only on what agy itself writes, on the request or on the tool call it
-  names: agy's proxy title `MCP Tool <tool>` with that same tool as `ToolName` and the host's
-  server as `ServerName` (agy routes `call_mcp_tool` by those, so a call that names our server
-  reaches our server), or `_meta.is_mcp_tool_call` with the server and tool in `_meta`. All such
-  marks must agree and name one of the host's tools, and a title must not name another. A call of
-  kind edit, delete, move or execute, or one whose input holds a command (`CommandLine`,
-  `command_line`, `commandLine`, `command`), never passes, and a title alone never does
-  (`Run mcp_openmanager_share_file` is also how a server named `openmanager_share` titles its tool
-  `file`). Cursor's `rawInput.providerIdentifier` mark is opt-in per provider
-  (`quirks.hostToolMark`) and read from what the agent sent, before any adapter rewrite; Antigravity
-  does not use it. If agy turns out not to write these marks, host tools prompt: the safe failure.
+  answered without asking only when the request, or the tool call it names, has one of the two
+  shapes agy really sends, matched against T3 Code's captures, and names one of the host's tools:
+  - **The `call_mcp_tool` proxy** (T3 `runtimeModel.test.ts`, "recovers server, tool, and arguments
+    from Antigravity call_mcp_tool calls", agy 1.5.12): title `MCP Tool <tool>`, kind `execute`
+    (or `other`, or none), and input of exactly `ServerName`, `ToolName`, `Arguments` (plus agy's
+    `toolSummary`), with `ToolName` the title's tool and `ServerName` the host's server. agy routes
+    the call by `ServerName`, so a call that names our server does reach our server.
+  - **A direct call** (T3 `AntigravityProtocol.test.ts`: `_meta: { is_mcp_tool_call: true }` on the
+    tool call, title `Run mcp_<server>_<tool>`, kind `other`, input being the tool's own arguments;
+    the binary formats the name as `mcp_%s_%s`): the `_meta` mark and agy's title naming the host's
+    server and tool. The title cannot be split by itself (`openmanager_share` + `file` reads like
+    `openmanager` + `share_file`), so it is trusted only when no other server in the
+    `mcp_config.json` files the CLI reads (the profile's, the user's `~/.gemini`, the project's
+    `.gemini`/`.agents`) could title a tool the same, and not at all when one of them cannot be
+    read. Server names in `_meta` or `rawInput` are not read: in codex-acp's shape
+    `rawInput.server` is written by the agent, but in agy's the input is the model's.
+
+  Any other kind (fetch, read, search, edit, ...), any extra input key on the proxy, any command
+  input (`CommandLine`, `command_line`, `commandLine`, `command`), an MCP mark that does not read
+  as ours, or a title that names another tool is asked. A tool call announced again under the same
+  id starts afresh, an explicit `null` clears a field, and the rule must hold both for the call as
+  first announced and as it stands, so a reused id cannot borrow an earlier call's marks; marks
+  are forgotten at the end of each turn. T3 Code allows its own server the same way (title
+  `Run mcp_t3-code_<tool>` for a known tool, or the proxy with matching `ServerName`/`ToolName`);
+  this adds the `_meta` mark, the kind, the exact proxy keys and the collision check. Residual
+  risk: a plugin or extension server the CLI adds by itself, named `openmanager_<x>`, is not
+  listed in any file it can be asked about; it would still have to be installed by the user. No
+  per-server trust setting for ACP-provided servers was found in the CLI, so none is relied on.
+  Cursor's `rawInput.providerIdentifier` mark is opt-in per provider (`quirks.hostToolMark`), read
+  from what the agent sent before any adapter rewrite, and also forgotten at the end of each turn;
+  Antigravity does not use it.
 - **Cancel.** A cancel that arrives while the prompt is still on its way to the wire (opening the
   session, applying config) stops it from being sent at all; the turn ends as cancelled. Otherwise
   `session/cancel`, then up to 10 s for the prompt to answer (`cancel.awaitPromptMs`). If it does

@@ -1,5 +1,6 @@
 // Ported from T3 Code (MIT): apps/server/src/provider/acp/AntigravityProtocol.ts,
 // AntigravityAcpSupport.ts and the Antigravity parts of provider-acp's runtimeModel.ts.
+import { readFileSync } from 'node:fs'
 import type * as acp from '@agentclientprotocol/sdk'
 import type { PermissionOption, Question, TokenUsage } from '@agentpack/contract'
 import {
@@ -129,34 +130,74 @@ const PROXIED_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_.-]+)\??$/
 
 export type McpIdentity = { server: string; tool: string; input?: unknown }
 
+/** Keys agy writes on a `call_mcp_tool` proxy call; anything else is not one. */
+const PROXY_INPUT_KEYS = new Set(['ServerName', 'ToolName', 'Arguments', 'toolSummary'])
+/** Kinds agy gives MCP calls: the proxy is `execute` (agy 1.5.12, as T3 Code
+ * captured it), a direct call `other`. Anything else is a native tool. */
+const MCP_KINDS = new Set(['execute', 'other'])
+
+const mcpKind = (update: RecordValue): boolean =>
+  update.kind === undefined || update.kind === null || MCP_KINDS.has(String(update.kind))
+
 /**
- * Which MCP server and tool a call is, from what agy itself writes, never
- * from the call's input alone: `rawInput` is the model's own arguments, and a
- * prompt injection can fill it with anything.
- *
- * - The `call_mcp_tool` proxy: agy titles it `MCP Tool <tool>`, and its
- *   `ServerName`/`ToolName` are where agy routes the call, so they count
- *   only with that title, for that same tool.
- * - `_meta.is_mcp_tool_call` with the server and tool in `_meta`, which the
- *   ACP tool call carries and the model does not write.
- *
- * Never from a title alone: `Run mcp_<server>_<tool>` cannot be split, since
- * a server named `openmanager_share` with a tool `file` reads exactly like
- * the server `openmanager` with a tool `share_file`.
+ * A `call_mcp_tool` proxy call exactly as agy sends it (T3 Code's capture
+ * from agy 1.5.12): titled `MCP Tool <tool>`, kind `execute` (or none), and
+ * input of only `ServerName`, `ToolName` and `Arguments` (plus agy's
+ * `toolSummary`), with `ToolName` the title's tool. agy routes the call by
+ * `ServerName`, so one that names a server does reach it.
  */
-export function antigravityMcpIdentity(update: RecordValue): McpIdentity | undefined {
-  const input = object(update.rawInput)
-  const proxiedTitle = PROXIED_TITLE.exec(text(update.title)?.trim() ?? '')?.groups?.tool
-  const proxiedServer = trimmed(input.ServerName)
-  const proxiedTool = trimmed(input.ToolName)
-  if (proxiedTitle !== undefined && proxiedServer && proxiedTool === proxiedTitle)
-    return { server: proxiedServer, tool: proxiedTool, input: input.Arguments }
-  const meta = object(update._meta)
-  const server = trimmed(meta.server) ?? trimmed(meta.serverName)
-  const tool = trimmed(meta.tool) ?? trimmed(meta.toolName)
-  if (meta.is_mcp_tool_call === true && server && tool)
-    return { server, tool, ...(input.arguments !== undefined ? { input: input.arguments } : {}) }
-  return undefined
+function proxyIdentity(update: RecordValue): McpIdentity | undefined {
+  const tool = PROXIED_TITLE.exec(text(update.title) ?? '')?.groups?.tool
+  if (tool === undefined || !mcpKind(update) || !isRecord(update.rawInput)) return undefined
+  const input = update.rawInput
+  if (!Object.keys(input).every((key) => PROXY_INPUT_KEYS.has(key))) return undefined
+  const server = text(input.ServerName)
+  if (!server || input.ToolName !== tool) return undefined
+  return { server, tool, input: input.Arguments }
+}
+
+/**
+ * A direct MCP call to `server`, as agy sends one (T3 Code's agy fixtures):
+ * `_meta.is_mcp_tool_call` set, and agy's own title `Run mcp_<server>_<tool>`
+ * (from agy 1.5.8; the binary formats it as `mcp_%s_%s`), kind `other` (or
+ * none). The input is the tool's own arguments and names nothing.
+ *
+ * The title cannot be split by itself (`openmanager_share` + `file` reads like
+ * `openmanager` + `share_file`), so it is split only at `server`, and only
+ * when no other server the CLI was configured with could produce the same
+ * title (`otherServers`; `null` means they could not be read, which
+ * refuses).
+ */
+function directIdentity(
+  update: RecordValue,
+  server: string,
+  otherServers: readonly string[] | null,
+): McpIdentity | undefined {
+  if (object(update._meta).is_mcp_tool_call !== true || !mcpKind(update)) return undefined
+  const name = RUN_TITLE.exec(text(update.title) ?? '')?.groups?.name
+  const prefix = `mcp_${server}_`
+  if (!name?.startsWith(prefix) || name.length === prefix.length) return undefined
+  if (otherServers === null) return undefined
+  if (otherServers.some((other) => other !== server && name.startsWith(`mcp_${other}_`)))
+    return undefined
+  return { server, tool: name.slice(prefix.length) }
+}
+
+/**
+ * Which MCP server and tool a call is, from what agy itself writes in the
+ * shapes it really uses (`proxyIdentity`, `directIdentity`), never from the
+ * call's input alone: `rawInput` is the model's own arguments, and a prompt
+ * injection can fill it with anything. A direct call is named only at a
+ * server the caller vouches for (`known`).
+ */
+export function antigravityMcpIdentity(
+  update: RecordValue,
+  known?: { server: string; otherServers: readonly string[] | null },
+): McpIdentity | undefined {
+  return (
+    proxyIdentity(update) ??
+    (known ? directIdentity(update, known.server, known.otherServers) : undefined)
+  )
 }
 
 /** agy adds a `toolSummary` of its own to MCP call arguments; the tool
@@ -213,10 +254,13 @@ function editLine(input: RecordValue): number | undefined {
  *   input (unwrapping `call_mcp_tool`), less agy's `toolSummary`;
  * - an edit located at its file (and first line) when it names no location.
  */
-export function normalizeAntigravityToolUpdate(update: RecordValue): RecordValue {
+export function normalizeAntigravityToolUpdate(
+  update: RecordValue,
+  known?: { server: string; otherServers: readonly string[] | null },
+): RecordValue {
   const input = object(update.rawInput)
   const output = object(update.rawOutput)
-  const identity = antigravityMcpIdentity(update)
+  const identity = antigravityMcpIdentity(update, known)
   const next: RecordValue = { ...update }
   if (typeof update.title === 'string') next.title = boundText(update.title)
 
@@ -468,58 +512,71 @@ export function antigravityPermissionTitle(title: string, request: RecordValue):
   return warning ? `${title}\n\nAllowing for this session: ${warning}` : title
 }
 
-/** Tool kinds that are never the host's MCP tools, whatever they claim. */
-const NOT_MCP_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
-
 /**
  * Whether a permission request is certainly for one of the host's own MCP
- * tools. It must name the host's server exactly, by what agy itself writes
- * (`antigravityMcpIdentity`), on the request or on the tool call it names;
- * every such mark present must agree; and a title, where agy gave one that
- * names a tool, must name the same one. A call of a file or shell kind, or
- * one carrying a command, never passes. Anything less is asked: a spurious
- * prompt costs a click, a silent approval does not come back.
+ * tools, by agy's real shapes (`antigravityMcpIdentity`) on the request or on
+ * the tool call it names. Every source that has a title or a mark must read
+ * as the same host tool, at least one must, and none may carry a command.
+ * Anything else is asked: a spurious prompt costs a click, a silent approval
+ * does not come back.
  */
 export function isAntigravityHostToolRequest(
   request: RecordValue,
   host: { serverName: string; toolNames: readonly string[] },
   tracked?: RecordValue,
+  otherServers: readonly string[] | null = [],
 ): boolean {
   const toolCall = object(request.toolCall)
   const sources = tracked ? [toolCall, tracked] : [toolCall]
-  if (
-    sources.some((source) => {
-      const kind = text(source.kind)
-      const input = object(source.rawInput)
-      return (
-        (kind !== undefined && NOT_MCP_KINDS.has(kind)) ||
-        NATIVE_COMMAND_INPUT.some((key) => key in input)
-      )
-    })
-  )
-    return false
-  const identities = sources.flatMap((source) => {
-    const identity = antigravityMcpIdentity(source)
-    return identity ? [identity] : []
-  })
-  if (identities.length === 0) return false
-  const tool = identities[0]!.tool
-  if (
-    !identities.every(
-      (identity) => identity.server === host.serverName && identity.tool === tool,
-    ) ||
-    !host.toolNames.includes(tool)
-  )
-    return false
   for (const source of sources) {
-    const title = text(source.title)?.trim() ?? ''
-    const proxied = PROXIED_TITLE.exec(title)?.groups?.tool
-    if (proxied !== undefined && proxied !== tool) return false
-    const named = RUN_TITLE.exec(title)?.groups?.name
-    if (named !== undefined && named !== `mcp_${host.serverName}_${tool}` && named !== tool)
-      return false
+    if (!mcpKind(source)) return false
+    const input = object(source.rawInput)
+    if (NATIVE_COMMAND_INPUT.some((key) => key in input)) return false
   }
-  return true
+  const known = { server: host.serverName, otherServers }
+  const identities = sources.map((source) => antigravityMcpIdentity(source, known))
+  const tool = identities.find((identity) => identity !== undefined)?.tool
+  if (tool === undefined || !host.toolNames.includes(tool)) return false
+  return sources.every((source, index) => {
+    const identity = identities[index]
+    if (identity) return identity.server === host.serverName && identity.tool === tool
+    // Not readable as a call by itself (a permission request carries no
+    // `_meta`): it may still say nothing, or name the same tool, and nothing
+    // else. An MCP mark that did not read as ours is a refusal.
+    if (object(source._meta).is_mcp_tool_call !== undefined) return false
+    const title = text(source.title)
+    if (title === undefined) return true
+    const proxied = PROXIED_TITLE.exec(title)?.groups?.tool
+    const named = RUN_TITLE.exec(title)?.groups?.name
+    return proxied === tool || named === `mcp_${host.serverName}_${tool}`
+  })
+}
+
+/** The MCP servers the CLI could know besides the host's, from the
+ * `mcp_config.json` files it reads (the profile's, the user's `~/.gemini`,
+ * the project's), for `directIdentity`. `null` when one exists but
+ * cannot be read: the title is then not trusted. Plugin and extension
+ * servers the CLI adds itself are not listed anywhere it can be asked; a
+ * server named `<host>_<something>` there would still need the user to have
+ * installed it. */
+export function configuredMcpServers(files: readonly string[]): string[] | null {
+  const names: string[] = []
+  for (const file of files) {
+    let raw: string
+    try {
+      raw = readFileSync(file, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      return null
+    }
+    try {
+      const servers = object(object(JSON.parse(raw)).mcpServers)
+      names.push(...Object.keys(servers))
+    } catch {
+      return null
+    }
+  }
+  return names
 }
 
 /** agy asks questions through the permission method with a tool call id of

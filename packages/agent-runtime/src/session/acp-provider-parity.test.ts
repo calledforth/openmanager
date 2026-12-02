@@ -138,3 +138,67 @@ describe('ACP providers without the Antigravity hooks', () => {
     }
   })
 })
+
+// Adversarial review of #364 at 2b764233: Cursor/OpenCode parity.
+describe('ADV #364 parity', () => {
+  const tools: AgentToolsHost = {
+    serverName: 'openmanager',
+    tools: [{ name: 'spawn_agent', description: '', inputSchema: {}, call: vi.fn() }],
+    openRemote: () => ({
+      http: { url: 'http://127.0.0.1:1/mcp', headers: {} },
+      stdio: { command: 'node', args: ['bridge.js'], env: {} },
+      close: vi.fn(),
+    }),
+  }
+  const options = [
+    { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+  async function run(config: AcpProviderConfig, mark: 'tool_call' | 'request') {
+    const { runtime, events, connections } = build(
+      config,
+      { newSession: async () => ({ sessionId: 's' }) },
+      {},
+      tools,
+    )
+    await runtime.start()
+    const rawInput = { providerIdentifier: 'openmanager', toolName: 'spawn_agent', args: {} }
+    if (mark === 'tool_call')
+      await connections.last.sessionUpdate({
+        sessionId: 's',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'k', title: 'spawn_agent', rawInput },
+      } as never)
+    let result: unknown
+    void connections.last
+      .requestPermission({
+        sessionId: 's',
+        toolCall:
+          mark === 'tool_call'
+            ? { toolCallId: 'k', title: 'spawn_agent' }
+            : { toolCallId: 'k', title: 'spawn_agent', rawInput },
+        options,
+      } as never)
+      .then((r) => (result = r))
+    await new Promise((r) => setTimeout(r, 20))
+    if (events.some((event) => event.event === 'permission_request')) return 'asked'
+    return JSON.stringify(result) ===
+      JSON.stringify({ outcome: { outcome: 'selected', optionId: 'once' } })
+      ? 'auto'
+      : 'other'
+  }
+  it('Cursor: mark on the tool_call, request by id only: auto', async () => {
+    expect(await run(cursor, 'tool_call')).toBe('auto')
+  })
+  it('Cursor: mark on the request: auto', async () => {
+    expect(await run(cursor, 'request')).toBe('auto')
+  })
+  // On origin/main this was auto for OpenCode too (no hostToolMark gate):
+  // a forgeable path, now closed. OpenCode's genuine host calls never prompt
+  // (allowHostTools), so nothing genuine changes.
+  it('OpenCode: mark on the tool_call: asked', async () => {
+    expect(await run(opencode, 'tool_call')).toBe('asked')
+  })
+  it('OpenCode: mark on the request: asked', async () => {
+    expect(await run(opencode, 'request')).toBe('asked')
+  })
+})
