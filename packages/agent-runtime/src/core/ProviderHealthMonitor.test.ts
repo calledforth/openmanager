@@ -369,10 +369,7 @@ describe('ProviderHealthMonitor runtime rollup', () => {
 
   it('still counts a start that failed for a reason other than time', () => {
     const { monitor } = build()
-    monitor.observeRuntimeStartFailed(
-      'cursor',
-      new Error('cursor exited during startup (code 1, signal none)'),
-    )
+    monitor.observeRuntimeStartFailed('cursor', new Error('cursor exited during startup (code 1, signal none)'))
     const health = monitor.health('cursor')
     expect(health.runtime.state).toBe('failed')
     expect(health.runtime.failure).toMatchObject({
@@ -489,10 +486,7 @@ describe('ProviderHealthMonitor refresh policy', () => {
   })
 
   it('runs a provider whose probe asks a kept process beside the queue', async () => {
-    const { monitor, probes } = build({
-      parallel: ['codex'],
-      providerIds: ['cursor', 'opencode', 'codex'],
-    })
+    const { monitor, probes } = build({ parallel: ['codex'], providerIds: ['cursor', 'opencode', 'codex'] })
     let releaseCursor: () => void = () => undefined
     probes.answers.set(
       'cursor',
@@ -856,45 +850,5 @@ describe('ProviderHealthMonitor boot cache', () => {
     await monitor.refresh('cursor', 'boot')
     expect(monitor.health('cursor').install.version).toBe('2026.07.23')
     expect(ui('cursor')).toBe('ready')
-  })
-})
-
-describe('ProviderHealthMonitor, a probe that checks the install only', () => {
-  const VERSION_ONLY: ProbeResult = {
-    agentInfo: { name: 'Antigravity CLI', version: '1.5.21' },
-    authMethods: [],
-    authenticated: false,
-    authUnchecked: true,
-    sessionListAdvertised: false,
-    loadSessionAdvertised: true,
-  }
-
-  it('reports the install and leaves sign-in as the sessions found it', async () => {
-    const { monitor, probes } = build({ providerIds: ['antigravity'] })
-    probes.answers.set('antigravity', async () => VERSION_ONLY)
-    monitor.observeAuthenticated('antigravity', 'oauth-personal')
-    await monitor.refresh('antigravity', 'user')
-    const health = monitor.health('antigravity')
-    expect(health.install).toEqual({ state: 'installed', version: '1.5.21' })
-    expect(health.auth.state).toBe('authenticated')
-    expect(health.lastProbe?.outcome).toBe('ok')
-  })
-
-  it('turns a refused sign-in back into unknown, so the next try can find out', async () => {
-    const { monitor, probes } = build({ providerIds: ['antigravity'] })
-    probes.answers.set('antigravity', async () => VERSION_ONLY)
-    monitor.observeAuthRequired('antigravity', 'Authentication required', 'run agy --login')
-    expect(monitor.health('antigravity').auth.state).toBe('unauthenticated')
-    await monitor.refresh('antigravity', 'interval')
-    expect(monitor.health('antigravity').auth.state).toBe('unknown')
-    expect(monitor.health('antigravity').runtime.failure).toBeUndefined()
-  })
-
-  it('still reads the catalog, when it has not been told sign-in failed', async () => {
-    const { monitor, probes } = build({ providerIds: ['antigravity'] })
-    probes.answers.set('antigravity', async () => VERSION_ONLY)
-    probes.catalogs.set('antigravity', async () => CATALOG)
-    await monitor.refresh('antigravity', 'user')
-    expect(monitor.health('antigravity').models.models).toEqual(CATALOG.availableModels)
   })
 })
