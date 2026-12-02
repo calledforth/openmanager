@@ -17,8 +17,10 @@ export function resolveStateDir(
 }
 
 /** Whether `name` would be found on PATH, the way a spawn looks for it. A
- * name with a directory in it is checked where it is. Windows also tries each
- * PATHEXT extension, since `agy` is installed as `agy.exe` or `agy.cmd`. */
+ * name with a directory in it is checked where it is. On Windows, as cmd.exe
+ * does, a name without one of the PATHEXT extensions is only ever found with
+ * one (`agy.exe`, `agy.cmd`): npm installs an extensionless sh shim beside
+ * `agy.cmd`, which Windows cannot run. */
 export function findOnPath(
   name: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -32,9 +34,11 @@ export function findOnPath(
     const match = Object.keys(env).find((candidate) => candidate.toUpperCase() === key)
     return match === undefined ? undefined : env[match]
   }
-  const extensions = windows
-    ? ['', ...(read('PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)]
-    : ['']
+  const pathext = (read('PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+  const hasExtension = pathext.some((extension) =>
+    name.toLowerCase().endsWith(extension.toLowerCase()),
+  )
+  const extensions = !windows ? [''] : hasExtension ? ['', ...pathext] : pathext
   const candidates = (base: string) => extensions.map((extension) => base + extension.toLowerCase())
   const isFile = (path: string): boolean => {
     try {
