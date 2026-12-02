@@ -480,6 +480,52 @@ describe('spawn_agent from Antigravity, as the review found it', () => {
     expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, 'Review ours'))
   })
 
+  it("gives the card to our call agy asked about, never to one marked not OpenManager's", async () => {
+    const t = setup()
+    const args = await t.parentTurn()
+    const run = `run-${args.userMessageId}`
+    // Another server claiming our name, as the runtime marks it: named, and
+    // titled only. Same input as ours.
+    spawnCall(t, run, 'call_marked', {
+      title: 'spawn_agent (openmanager, not OpenManager)',
+      toolName: 'mcp__openmanager__spawn_agent (not OpenManager)',
+      status: 'in_progress',
+      rawInput: { provider: 'claude', prompt: 'Review it', title: 'Review' },
+    })
+    spawnCall(t, run, 'call_marked_titled', {
+      title: 'Run mcp_openmanager_spawn_agent (not OpenManager)',
+      status: 'in_progress',
+      rawInput: { provider: 'claude', prompt: 'Review it', title: 'Review' },
+    })
+    // Ours, called directly: asked about first, then approved.
+    spawnCall(t, run, 'call_direct', {
+      title: 'Run mcp_openmanager_spawn_agent?',
+      status: 'pending',
+      rawInput: { provider: 'claude', prompt: 'Review it', title: 'Review' },
+    })
+    spawnCall(
+      t,
+      run,
+      'call_direct',
+      { title: 'Run mcp_openmanager_spawn_agent', status: 'in_progress' },
+      'tool_call_update',
+    )
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'Review it', title: 'Review' })
+    const card = t.latest(t.parent.threadId)
+    const rows = t.published
+      .filter(
+        (event) =>
+          event.name === 'tool.updated' &&
+          (event.scope as { threadId?: string }).threadId === t.parent.threadId,
+      )
+      .map((event) => event.payload as { toolCallId: string; title?: string })
+    const hostIdOf = (title: string) => rows.find((row) => row.title === title)?.toolCallId
+    expect(card.toolCallId).toBeDefined()
+    expect(card.toolCallId).not.toBe(hostIdOf('spawn_agent (openmanager, not OpenManager)'))
+    expect(card.toolCallId).not.toBe(hostIdOf('Run mcp_openmanager_spawn_agent (not OpenManager)'))
+    expect(card.toolCallId).toBe(hostIdOf('Run mcp_openmanager_spawn_agent?'))
+  })
+
   it('claims a call first named on a later frame (once it was approved)', async () => {
     const t = setup()
     const args = await t.parentTurn()

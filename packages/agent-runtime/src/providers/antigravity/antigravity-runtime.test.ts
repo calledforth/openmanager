@@ -588,7 +588,7 @@ describe('Antigravity modes and permissions', () => {
     }),
   })
 
-  it("allows the host's own MCP tools without asking, when agy names our server", async () => {
+  it("allows the host's own MCP tools without asking when agy routes them to our server, and asks for a direct call", async () => {
     const turn = hangingPrompt()
     const newSession = vi.fn(async () => ({ sessionId: 'session-1' }))
     const harness = build({ newSession, prompt: turn.prompt }, { agentTools: agentTools() })
@@ -624,13 +624,31 @@ describe('Antigravity modes and permissions', () => {
     // Past the runtime it goes by the stable name, never the random one.
     expect(call.toolName).toBe('mcp__openmanager__spawn_agent')
     expect(call.title).toBe('spawn_agent (openmanager)')
-    const answer = await harness.child().requestPermission({
+    // A direct call's title joins server and tool with `_`, which another
+    // server's tool can spell the same: asked, under the stable name.
+    void harness.child().requestPermission({
       sessionId: 'session-1',
       toolCall: { toolCallId: 'mcp-1', title: `Run mcp_${name}_spawn_agent?` },
       options: COMMAND.options,
     })
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
+    const asked = of(harness.events, 'permission_request')[0]?.data as {
+      toolCall: { title: string }
+    }
+    expect(asked.toolCall.title).toBe('Run mcp_openmanager_spawn_agent?')
+    // `call_mcp_tool`, which agy routes by the exact server name: allowed.
+    const answer = await harness.child().requestPermission({
+      sessionId: 'session-1',
+      toolCall: {
+        toolCallId: 'mcp-2',
+        kind: 'execute',
+        title: 'MCP Tool spawn_agent?',
+        rawInput: { ServerName: name, ToolName: 'spawn_agent', Arguments: {} },
+      },
+      options: COMMAND.options,
+    })
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
-    expect(of(harness.events, 'permission_request')).toHaveLength(0)
+    expect(of(harness.events, 'permission_request')).toHaveLength(1)
   })
 
   // Review of #364: a title alone matched another server's tool.
@@ -1608,8 +1626,10 @@ describe('ADV #364: genuine host calls, as agy sends them, are allowed', () => {
     ).toBe('auto')
   })
   // agy marks a direct MCP call with `_meta: { is_mcp_tool_call: true }` and titles it
-  // `Run mcp_<server>_<tool>`; its rawInput is not read for the server.
-  it('genuine direct MCP call (agy title and _meta.is_mcp_tool_call) is allowed', async () => {
+  // `Run mcp_<server>_<tool>`: server and tool joined by `_`, so a server
+  // `<served>_spawn` with a tool `agent` is titled the same. Asked, never
+  // approved by its title (adversarial round 3).
+  it('genuine direct MCP call (agy title and _meta.is_mcp_tool_call) is asked', async () => {
     expect(
       await outcomeOf(
         {},
@@ -1623,7 +1643,7 @@ describe('ADV #364: genuine host calls, as agy sends them, are allowed', () => {
           }),
         (h) => ({ toolCall: { toolCallId: 'm9', title: `Run mcp_${h.hostName()}_spawn_agent?` } }),
       ),
-    ).toBe('auto')
+    ).toBe('asked')
   })
 })
 

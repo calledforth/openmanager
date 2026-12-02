@@ -125,7 +125,7 @@ every file the CLI may open.
   method; -32000 alone is JSON-RPC's generic server error), or, while the session opens, -32603 starting "No browser is available here". Both become
   `AuthRequiredError`, whose `loginHint` is the exact command that signs the profile in
   (`antigravityLoginCommand`: `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-cli
-  --login` with the isolation variables and `AGY_CLI_DISABLE_AUTO_UPDATE`, quoted for sh, or for
+--login` with the isolation variables and `AGY_CLI_DISABLE_AUTO_UPDATE`, quoted for sh, or for
   PowerShell with each variable's previous value put back afterwards). Verified: the command prints a Google
   link and waits for the code. The environment server puts that instruction in the failed turn's
   `detail`, the one place a client shows it (provider health is published without it). The
@@ -220,39 +220,72 @@ isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs`
   tried to rule collisions out by reading those configs, and an adversarial review bypassed it in
   four ways (same name, sanitized names, unread locations, and a config changed between agy reading
   it and us). A name no file written in advance can contain removes the whole class: nothing can
-  take, shadow or imitate it. Every other provider keeps `openmanager`. Past the runtime the
-  server goes by its stable name again: tool names are `mcp__openmanager__<tool>` and titles say
-  `openmanager`, so the spawn-card matching and everything downstream are unchanged.
+  take, shadow or imitate it. Every other provider keeps `openmanager`. The suffix is drawn from
+  `crypto.randomBytes` by rejection sampling (bytes from 252 up are drawn again, 252 = 7 x 36), so
+  each of the 36 characters is equally likely: about 51.7 bits.
+
+  Past the runtime the server goes by its stable name again: tool names are
+  `mcp__openmanager__<tool>` and titles say `openmanager`, so the spawn-card matching and
+  everything downstream are unchanged. That name is reserved for it. Only a call identified under
+  the exact served name is shown as `openmanager`; any other server whose name contains
+  `openmanager` in any case or spelling of separators (`OpenManager`, `open-manager`,
+  `openmanager_x`, `plugin_openmanager`; the chat drops `plugin_`/`claude_ai_` prefixes) is marked
+  after the tool, where no matcher keyed on the tool's name can take it: tool name
+  `mcp__openmanager__spawn_agent (not OpenManager)`, title
+  `spawn_agent (openmanager, not OpenManager)`, and any `mcp_openmanager...` in a title or prompt
+  (a direct call's, or text the model wrote) gets ` (not OpenManager)` after it. This holds whether
+  or not the process serves host tools. A `call_mcp_tool` prompt, whose title names no server,
+  names it the same way (`MCP Tool spawn_agent (openmanager, not OpenManager)?`).
 
   `rawInput` is the model's own tool arguments, so under prompt injection it says whatever the
   attacker wants: nothing in it alone may mark a call as the host's. A permission request is
-  answered without asking only when the request, or the tool call it names, has one of the two
-  shapes agy really sends, matched against T3 Code's captures, and names one of the host's tools
-  under the served name:
-  - **The `call_mcp_tool` proxy** (T3 `runtimeModel.test.ts`, "recovers server, tool, and arguments
-    from Antigravity call_mcp_tool calls", agy 1.5.12): title `MCP Tool <tool>`, kind `execute`
-    (or `other`, or none), and input of exactly `ServerName`, `ToolName`, `Arguments` (plus agy's
-    `toolSummary`), with `ToolName` the title's tool and `ServerName` the served name. agy routes
-    the call by `ServerName`, so a call that names our server does reach our server.
-  - **A direct call** (T3 `AntigravityProtocol.test.ts`: `_meta: { is_mcp_tool_call: true }` on the
-    tool call, title `Run mcp_<server>_<tool>`, kind `other`, input being the tool's own arguments;
-    the binary formats the name as `mcp_%s_%s`): the `_meta` mark, kind `other` (or none), and
-    agy's title naming the served name and the tool. Server names in `_meta` or `rawInput` are not
-    read: in codex-acp's shape `rawInput.server` is written by the agent, but in agy's the input is
-    the model's.
+  answered without asking only when the request, or the tool call it names, is **the
+  `call_mcp_tool` proxy** exactly as agy sends it (T3 `runtimeModel.test.ts`, "recovers server,
+  tool, and arguments from Antigravity call_mcp_tool calls", agy 1.5.12): title `MCP Tool <tool>`,
+  kind `execute` (or `other`, or none), and input of exactly `ServerName`, `ToolName`, `Arguments`
+  (plus agy's `toolSummary`), with `ToolName` the title's tool, one of the host's, and `ServerName`
+  exactly the served name. agy routes the call by `ServerName`, a whole server name, so a call
+  that names our server does reach our server.
 
-  Any other kind (fetch, read, search, edit, ...; `execute` on a direct call), any extra input key
-  on the proxy, any command input (`CommandLine`, `command_line`, `commandLine`, `command`), an MCP
-  mark that does not read as ours, or a title that names another tool is asked. A tool call
+  **A direct call is always asked.** agy marks one with `_meta: { is_mcp_tool_call: true }` and
+  titles it `Run mcp_<server>_<tool>` (T3 `AntigravityProtocol.test.ts`; the binary formats it as
+  `mcp_%s_%s`), kind `other`, its input the tool's own arguments. The title joins server and tool
+  with `_`, so a server named `<served>_spawn` with a tool `agent` is titled exactly like the host's
+  `spawn_agent`. No file written in advance can know the served name, but the model can read it
+  from its own tool list, and agy picks servers up mid-session (fsnotify watchers on its configs,
+  `RefreshMcpServers`, plugins "picked up without a restart"), so an injected model that writes
+  such a server into a config it can reach would have its tool approved silently. An adversarial
+  review (round 3) showed it; the runtime no longer approves a direct call from its title. It is
+  still shown under the stable name (`mcp__openmanager__spawn_agent`), since a server that could
+  imitate it is the same one-in-a-session case, and the prompt says `Run
+mcp_openmanager_spawn_agent?`.
+
+  agy's own allow rule was checked as a way to keep direct calls to the host from prompting, and
+  is not used. agy reads `permissions.allow` from its `settings.json`, with rules
+  `mcp(<server>/<tool>)` and `mcp(<server>/*)` (from the 1.5.21 binary's strings and its
+  changelog). Verified against agy 1.5.21 without signing in: `agy acp` rejects `--settings`
+  (usage and exit 1; `agy acp --help` lists no such flag), so there is no per-launch settings
+  flag; `--cli_dir_name <dir>` makes the ACP server read `<app data>/<dir>/settings.json` (and
+  log there) while the token stays at `<app data>/antigravity-oauth-token` (strace), so a
+  per-process settings file holding the per-process name would be possible. Not verifiable here,
+  since it needs a signed-in session and a model calling a tool: whether the rule's server is
+  matched exactly or by prefix (`mcp(<served>/*)` against a server `<served>_spawn`), and whether
+  an allow rule answers an ACP `session/request_permission` at all instead of only agy's terminal
+  prompt. With those unknown it could approve exactly the lookalike above, so direct calls prompt.
+
+  Any other kind (fetch, read, search, edit, ...), any extra input key on the proxy, any command
+  input (`CommandLine`, `command_line`, `commandLine`, `command`), an MCP mark that does not read
+  as a proxy call, or a title that names another tool is asked. A tool call
   announced again under the same id starts afresh, an explicit `null` clears a field, and the rule
   must hold both for the call as first announced and as it stands, so a reused id cannot borrow an
   earlier call's marks; marks are forgotten at the end of each turn. T3 Code allows its own server
   the same way (title `Run mcp_t3-code_<tool>` for a known tool, or the proxy with matching
-  `ServerName`/`ToolName`); this adds the `_meta` mark, the kinds, the exact proxy keys and the
-  unguessable name. No per-server trust setting for ACP-provided servers was found in the CLI, so
+  `ServerName`/`ToolName`); this drops the title match, and adds the kinds, the exact proxy keys
+  and the unguessable name. No per-server trust setting for ACP-provided servers was found in the CLI, so
   none is relied on. Cursor's `rawInput.providerIdentifier` mark is opt-in per provider
   (`quirks.hostToolMark`), read from what the agent sent before any adapter rewrite, and also
   forgotten at the end of each turn; Antigravity does not use it.
+
 - **Cancel.** A cancel that arrives while the prompt is still on its way to the wire (opening the
   session, applying config) stops it from being sent at all; the turn ends as cancelled. Otherwise
   `session/cancel`, then up to 10 s for the prompt to answer (`cancel.awaitPromptMs`). If it does

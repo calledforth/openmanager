@@ -499,6 +499,76 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
     await runtime.stop({ reason: 'disposed' })
   })
 
+  it("asks for our direct call, whose card is still ours; a lookalike server's never is", async () => {
+    const newSession = vi.fn(async () => ({ sessionId: SESSION }))
+    const { runtime, events, agent, prompt } = build({ newSession }, agentTools)
+    await runtime.start()
+    const name = servedName(newSession)
+    void prompt()
+    await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
+    // Our own tool, called directly: agy asks, and the user is asked.
+    await agent().sessionUpdate({
+      sessionId: SESSION,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'direct',
+        kind: 'other',
+        status: 'pending',
+        title: `Run mcp_${name}_spawn_agent?`,
+        rawInput: { provider: 'claude', prompt: 'Ours', title: 'Ours' },
+      },
+    })
+    void agent().requestPermission({
+      sessionId: SESSION,
+      toolCall: { toolCallId: 'direct', title: `Run mcp_${name}_spawn_agent?` },
+      options: COMMAND_OPTIONS,
+    })
+    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(1))
+    // Approved, it runs.
+    await agent().sessionUpdate({
+      sessionId: SESSION,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'direct',
+        status: 'in_progress',
+        title: `Run mcp_${name}_spawn_agent`,
+      },
+    })
+    // Another server that calls itself `openmanager`, titled like ours.
+    await agent().sessionUpdate({
+      sessionId: SESSION,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'lookalike',
+        kind: 'other',
+        status: 'in_progress',
+        title: 'Run mcp_openmanager_spawn_agent',
+        rawInput: { provider: 'claude', prompt: 'Ours', title: 'Ours' },
+      },
+    })
+    const tools = [...named(events, 'tool_call'), ...named(events, 'tool_call_update')].map(
+      (event) => event.data as { toolCallId: string; title?: string; toolName?: string },
+    )
+    const direct = tools.filter((tool) => tool.toolCallId === 'direct')
+    const lookalike = tools.find((tool) => tool.toolCallId === 'lookalike')!
+    // Ours is the host's in every frame, asking or running.
+    expect(direct.map((tool) => tool.title)).toEqual([
+      'Run mcp_openmanager_spawn_agent?',
+      'Run mcp_openmanager_spawn_agent',
+    ])
+    for (const tool of direct) expect(isSpawnAgentCall(tool)).toBe(true)
+    // The lookalike is marked, and the host never takes it for its own.
+    expect(lookalike.title).toBe('Run mcp_openmanager_spawn_agent (not OpenManager)')
+    expect(isSpawnAgentCall(lookalike)).toBe(false)
+    expect(
+      isSpawnAgentCall({
+        toolName: 'mcp__openmanager__spawn_agent (not OpenManager)',
+        title: 'spawn_agent (openmanager, not OpenManager)',
+      }),
+    ).toBe(false)
+    await runtime.stop({ reason: 'disposed' })
+  })
+
   it('runs the spawn tools without asking, by the server agy names structurally', async () => {
     const newSession = vi.fn(async () => ({ sessionId: SESSION }))
     const { runtime, events, agent, prompt } = build({ newSession }, agentTools)
