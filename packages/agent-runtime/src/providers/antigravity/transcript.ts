@@ -270,8 +270,11 @@ export function transcriptToolCall(
 export type TranscriptEntry =
   | { kind: 'thought'; id: string; text: string }
   | { kind: 'text'; id: string; text: string }
-  /** A message delivered to the child after its first: a follow-up. */
-  | { kind: 'message'; id: string; text: string }
+  /** A message delivered to the child after its first: a follow-up from
+   * the agent that started it, or a word from another (a subagent of its
+   * own reporting, a peer). `sender` is the conversation agy names; a typed
+   * `USER_INPUT` names none and is `user`. */
+  | { kind: 'message'; id: string; text: string; sender?: string; user?: boolean }
   | { kind: 'error'; id: string; text: string }
   | {
       kind: 'tool'
@@ -288,9 +291,12 @@ const NOTICE_LIMIT = 4_000
 const cap = (value: string, limit: number) =>
   value.length <= limit ? value : `${value.slice(0, limit)}…`
 
-/** The body of an inter-agent `<SYSTEM_MESSAGE>[Message] ... content=...`.
- * A linear scan: the text is the agent's and can be long. */
-export function deliveredMessage(content: string | undefined): string | undefined {
+/** The body of an inter-agent `<SYSTEM_MESSAGE>[Message] ... sender=<id>
+ * ... content=...`, and who sent it. A linear scan: the text is the agent's
+ * and can be long. */
+export function deliveredMessage(
+  content: string | undefined,
+): { text: string; sender?: string } | undefined {
   if (content === undefined) return undefined
   const open = '<SYSTEM_MESSAGE>'
   let inner: string | undefined
@@ -312,7 +318,11 @@ export function deliveredMessage(content: string | undefined): string | undefine
   const at = inner.indexOf(marker)
   if (at === -1) return undefined
   const body = inner.slice(at + marker.length).trim()
-  return body || undefined
+  if (!body) return undefined
+  // The header's fields, up to the body: `sender=` among them.
+  const header = inner.slice(0, at)
+  const sender = /(?:^|\s)sender=(\S+)/u.exec(header)?.[1]
+  return { text: body, ...(sender ? { sender } : {}) }
 }
 
 /**
@@ -337,15 +347,22 @@ export function transcriptEntries(
     const step = ordered[at]!
     if (step.type === 'CHECKPOINT') continue
     if (step.type === 'SYSTEM_MESSAGE' || step.type === 'USER_INPUT') {
-      const delivered =
-        step.type === 'USER_INPUT'
-          ? step.content?.trim() || undefined
-          : deliveredMessage(step.content)
+      const typed = step.type === 'USER_INPUT' ? step.content?.trim() || undefined : undefined
+      const delivered = typed ? { text: typed } : deliveredMessage(step.content)
       const isLaunch =
         step.index === 0 ||
-        (launch !== '' && delivered !== undefined && delivered === launch && entries.length === 0)
+        (launch !== '' &&
+          delivered !== undefined &&
+          delivered.text === launch &&
+          entries.length === 0)
       if (delivered && !isLaunch)
-        entries.push({ kind: 'message', id: id(step, 'message'), text: cap(delivered, TEXT_LIMIT) })
+        entries.push({
+          kind: 'message',
+          id: id(step, 'message'),
+          text: cap(delivered.text, TEXT_LIMIT),
+          ...(delivered.sender ? { sender: delivered.sender } : {}),
+          ...(typed ? { user: true } : {}),
+        })
       continue
     }
     if (step.type === 'ERROR_MESSAGE') {
