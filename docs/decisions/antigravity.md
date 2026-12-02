@@ -407,17 +407,21 @@ titled one keeps agy's title (a title names no server for sure, see Host
 tools) and asks like any other tool. The card of a `spawn_agent` call stands
 in its place in all three, asking or not (`isSpawnAgentCall`, on a call's
 first frame or a later one): the host takes the pending call whose input
-asked for exactly that title and prompt, else one whose input it has not
-seen, never one that asked for something else nor one that already ended
-(refused, failed).
+asked for that title and prompt (a prompt agy's payload cut to its tail
+still matches, `sameToolText`), else one whose input it has not seen, else
+the only open call unless it plainly named another title; never one that
+already ended (refused, failed).
 A spawned Antigravity child starts with no mode of its own, in agy's
 `default`, where it asks; it is never given its parent's mode. A child of
 ours that ends its turn while subagents of agy's own it started run on is
-not done: its card stays running ("Waiting on N of its own subagents"), and
-it settles, waking its parent, when the last of them does, its answer
-followed by theirs (each cut to 4 000 characters, 16 000 in all). Stopping
-it then stops waiting for them; they cannot be stopped from outside and run
-on, which `stop_agent` says. With
+not done (the provider's `subtasks.detached`, read by the host): its card
+stays running ("Waiting on N of its own subagents", counting only those it
+started in this run), and it settles, waking its parent, when the last of
+them does, its answer followed by theirs (each cut to 4 000 characters,
+16 000 in all), or after 30 minutes with what it has and why. Stopping it
+then stops waiting for them; they cannot be stopped from outside and run on,
+which `stop_agent` says. Deleting its session ends it. The runtime likewise
+stops following a subagent that has shown no work for 30 minutes. With
 Antigravity as the parent, the "subagents finished" message is queued, never
 steered, and runs after the parent's turn.
 

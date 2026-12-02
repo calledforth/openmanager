@@ -1007,3 +1007,73 @@ describe('Antigravity child watch, as the review found it', () => {
     expect(watcher.background?.()).toEqual(['call_1'])
   })
 })
+
+describe('Antigravity child watch, as the re-review found it', () => {
+  const askThenApprove = (watcher: ReturnType<typeof watch>['watcher'], id: string) => {
+    const asking = launchTool(id, undefined, { title: 'Run invoke_subagent?', status: 'pending' })
+    watcher.track(antigravitySubtaskFromTool(asking, { phase: 'call', tracked: false })!, asking)
+    const approved = { ...asking, status: 'in_progress' as const, title: 'Run invoke_subagent' }
+    watcher.track(
+      antigravitySubtaskFromTool(approved, { phase: 'update', tracked: true })!,
+      approved,
+    )
+  }
+
+  for (const torn of [false, true]) {
+    it(`U1: an asked launch is matched by its text ${torn ? 'beside' : 'without'} an old torn record`, async () => {
+      if (torn) {
+        const path = brain(ROOT, '.system_generated', 'subagents', 'deadbeef0000.json')
+        write(path, '{"conversationId": "deadbeef0000", "subagentDe')
+        age(path, 365 * 86_400_000)
+      }
+      const { watcher, poll } = watch()
+      askThenApprove(watcher, 'perm-1')
+      child(CHILD, { callId: 'agy-internal-1' })
+      const all: AcpSubtaskReport[] = []
+      for (let i = 0; i < 4; i++) all.push(...(await poll()))
+      expect(subtasks(all)).toContainEqual({ taskId: 'perm-1', providerTaskId: CHILD })
+    })
+  }
+
+  it('U2: a child that shows no work for 30 minutes is no longer followed, saying why', async () => {
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [LAUNCH_STEP])
+    const { watcher, launch, poll } = watch()
+    launch(launchTool('call_1'))
+    await poll()
+    clock += 29 * 60_000
+    expect(subtasks(await poll()).some((update) => update.status)).toBe(false)
+    clock += 2 * 60_000
+    expect(subtasks(await poll())).toContainEqual({
+      taskId: 'call_1',
+      status: 'interrupted',
+      statusReason:
+        "Antigravity's records showed no work from it for 30 minutes, so it is no longer followed.",
+    })
+    expect(watcher.watching()).toBe(false)
+  })
+
+  it('lets go of a settled run, and shows only what comes after it', async () => {
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [LAUNCH_STEP, { step_index: 1, type: 'PLANNER_RESPONSE', content: 'One.' }])
+    message(ROOT, 'report', { sender: CHILD, content: 'First' })
+    const { watcher, launch, poll } = watch()
+    watcher.turnStarted?.()
+    launch(launchTool('call_1'))
+    await pollUntilSettled(poll)
+    // The same file read again from the start (rewritten): nothing said twice.
+    transcript(CHILD, [
+      LAUNCH_STEP,
+      { step_index: 1, type: 'PLANNER_RESPONSE', content: 'One.' },
+      {
+        step_index: 2,
+        type: 'SYSTEM_MESSAGE',
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${ROOT} content=More\n</SYSTEM_MESSAGE>`,
+      },
+      { step_index: 3, type: 'PLANNER_RESPONSE', content: 'Two.' },
+    ])
+    const revived = await poll()
+    expect(JSON.stringify(work(revived))).not.toContain('One.')
+    expect(JSON.stringify(work(revived))).toContain('Two.')
+  })
+})

@@ -25,7 +25,11 @@ const WORKSPACE = '/workspace/project'
 const ENVIRONMENT = 'environment-1'
 const resolver: WorkspaceRuntimeResolver = (workspaceId) =>
   workspaceId === WORKSPACE
-    ? { providerId: 'antigravity', providers: ['antigravity', 'claude'], cwd: WORKSPACE }
+    ? {
+        providerId: 'antigravity',
+        providers: ['antigravity', 'claude', 'opencode'],
+        cwd: WORKSPACE,
+      }
     : undefined
 
 type PromptArgs = {
@@ -36,7 +40,7 @@ type PromptArgs = {
   desiredConfig?: { modeId?: string; modelId?: string }
 }
 
-function setup() {
+function setup(options: { nativeWaitMs?: number } = {}) {
   const database = new DatabaseSync(':memory:', { enableForeignKeyConstraints: true })
   runMigrations(database, MIGRATIONS)
   database.exec(
@@ -77,6 +81,7 @@ function setup() {
       flush: events.flush,
       appendAtomic: events.appendAtomic,
       finalizeNow: events.finalizeNow,
+      ...(options.nativeWaitMs !== undefined ? { nativeWaitMs: options.nativeWaitMs } : {}),
       spawnProviders: () => [
         {
           providerId: 'antigravity',
@@ -86,6 +91,7 @@ function setup() {
           defaultModelId: 'antigravity-default',
         },
         { providerId: 'claude', name: 'Claude', available: true, models: [] },
+        { providerId: 'opencode', name: 'OpenCode', available: true, models: [] },
       ],
     },
   )
@@ -696,5 +702,289 @@ describe('an Antigravity child of ours, as the review found it', () => {
     })
     expect(result.text).toContain('[failed]')
     expect(result.text).toMatch(/Reason: .+/)
+  })
+})
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const wakeItems = (t: ReturnType<typeof setup>) =>
+  t.published
+    .filter(
+      (event) =>
+        event.name === 'thread.queue.updated' &&
+        (event.scope as { threadId?: string }).threadId === t.parent.threadId,
+    )
+    .flatMap((event) => (event.payload as { items: { origin?: string; text: string }[] }).items)
+    .filter((item) => item.origin === 'subagents')
+const cardOf = (t: ReturnType<typeof setup>, subagentId: string) =>
+  t
+    .records(t.parent.threadId)
+    .filter((record) => record.subagentId === subagentId)
+    .at(-1)!
+
+/** Spawn a child on `provider`, run its turn, have it start one subagent of
+ * its provider's own and end its turn with that still running. */
+async function childWithNative(
+  t: ReturnType<typeof setup>,
+  provider: string,
+  options: { background?: boolean; parentTurn?: boolean; title?: string } = {},
+) {
+  if (options.parentTurn !== false) await t.parentTurn()
+  const title = options.title ?? `Child ${provider}`
+  const result = await t.call('spawn_agent', { provider, prompt: 'Work', title })
+  expect(result.isError).toBeUndefined()
+  const card = t
+    .records(t.parent.threadId)
+    .filter((record) => record.title === title)
+    .at(-1)!
+  const childThread = t.threadOf(card.childSessionId!)
+  const child = await t.promptOn(childThread)
+  t.started(child)
+  const run = `run-${child.userMessageId}`
+  t.emit(
+    childThread,
+    {
+      category: 'session',
+      event: 'subtask_update',
+      data: {
+        taskId: 'native_1',
+        status: 'running',
+        statusSource: 'task_event',
+        title: 'Native helper',
+        prompt: 'Help',
+        stoppable: provider !== 'antigravity',
+        promptable: false,
+        ...(options.background === false ? {} : { background: true }),
+      },
+    },
+    run,
+    provider,
+  )
+  t.emit(
+    childThread,
+    {
+      category: 'stream',
+      event: 'agent_message_chunk',
+      data: { content: { type: 'text', text: 'Started a helper; will report.' } },
+    },
+    run,
+    provider,
+  )
+  t.finish(child)
+  return { card, childThread }
+}
+
+describe('children of ours on other providers, as the re-review found it', () => {
+  it('a Claude child settles with its turn and wakes its parent, its background Agent aside', async () => {
+    const t = setup()
+    const { card, childThread } = await childWithNative(t, 'claude')
+    await vi.waitFor(() => expect(cardOf(t, card.subagentId).status).toBe('completed'))
+    await vi.waitFor(() => expect(wakeItems(t)).toHaveLength(1), { timeout: 4_000 })
+    expect(wakeItems(t)[0]!.text).toContain('Started a helper; will report.')
+    // Claude wakes the child itself when its Agent finishes: a turn of its own.
+    t.emit(
+      childThread,
+      {
+        category: 'session',
+        event: 'subtask_update',
+        data: { taskId: 'native_1', status: 'completed', resultText: 'helper says 42' },
+      },
+      undefined,
+      'claude',
+    )
+    t.emit(
+      childThread,
+      { category: 'lifecycle', event: 'background_turn_started', data: {} },
+      'bg-1',
+      'claude',
+    )
+    t.emit(
+      childThread,
+      {
+        category: 'stream',
+        event: 'agent_message_chunk',
+        data: { content: { type: 'text', text: 'Final: 42.' } },
+      },
+      'bg-1',
+      'claude',
+    )
+    t.emit(
+      childThread,
+      { category: 'lifecycle', event: 'prompt_completed', data: {} },
+      'bg-1',
+      'claude',
+    )
+    await sleep(50)
+    // Its card says what it says on any provider: its own text, nothing waited for.
+    expect(cardOf(t, card.subagentId).result).not.toContain('Its own subagents')
+  }, 20_000)
+
+  it('an OpenCode child left with a task open at a completed turn settles with the turn', async () => {
+    const t = setup()
+    const { card } = await childWithNative(t, 'opencode', { background: false })
+    await vi.waitFor(() => expect(cardOf(t, card.subagentId).status).toBe('completed'))
+  })
+})
+
+describe('an Antigravity child waiting on its own subagents, as the re-review found it', () => {
+  it('ends when its session is deleted, and stop_agent then says it had finished', async () => {
+    const t = setup()
+    const { card } = await childWithNative(t, 'antigravity')
+    await vi.waitFor(() => expect(cardOf(t, card.subagentId).status).toBe('running'))
+    t.service.dispatch({
+      type: 'command',
+      requestId: 'delete-child',
+      name: 'session.delete',
+      payload: { sessionId: card.childSessionId! },
+    })
+    await vi.waitFor(() =>
+      expect(cardOf(t, card.subagentId)).toMatchObject({
+        status: 'interrupted',
+        statusReason: 'Its session was deleted.',
+      }),
+    )
+    const stopped = await t.call('stop_agent', { id: card.subagentId })
+    expect(stopped.text).toMatch(/had already finished/)
+    // A deletion is the user's doing: nobody is woken for it.
+    await sleep(1_700)
+    expect(wakeItems(t)).toHaveLength(0)
+  })
+
+  it('settles with what it has once it has waited its bound, saying why', async () => {
+    const t = setup({ nativeWaitMs: 200 })
+    const { card } = await childWithNative(t, 'antigravity')
+    await vi.waitFor(() => expect(cardOf(t, card.subagentId).status).toBe('running'))
+    await vi.waitFor(() =>
+      expect(cardOf(t, card.subagentId)).toMatchObject({
+        status: 'completed',
+        statusReason: expect.stringMatching(
+          /1 of its own subagent had not finished 0 minutes after/,
+        ),
+      }),
+    )
+    expect(cardOf(t, card.subagentId).result).toContain('Started a helper; will report.')
+    await vi.waitFor(() => expect(wakeItems(t)).toHaveLength(1), { timeout: 4_000 })
+  })
+
+  it("waits only on this run's subagents, not an earlier run's", async () => {
+    const t = setup()
+    const { card, childThread } = await childWithNative(t, 'antigravity')
+    await vi.waitFor(() => expect(cardOf(t, card.subagentId).status).toBe('running'))
+    // Stopped: it no longer waits; the helper runs on.
+    await t.call('stop_agent', { id: card.subagentId })
+    await vi.waitFor(() => expect(cardOf(t, card.subagentId).status).toBe('cancelled'))
+    // A follow-up run with no subagent of its own settles with its turn.
+    await t.call('send_agent', { id: card.subagentId, message: 'Anything else?' })
+    const second = await t.promptOn(childThread, 1)
+    t.started(second)
+    t.emit(
+      childThread,
+      {
+        category: 'stream',
+        event: 'agent_message_chunk',
+        data: { content: { type: 'text', text: 'No.' } },
+      },
+      `run-${second.userMessageId}`,
+    )
+    t.finish(second)
+    await vi.waitFor(() =>
+      expect(cardOf(t, card.subagentId)).toMatchObject({ status: 'completed', result: 'No.' }),
+    )
+  })
+})
+
+describe('the spawn card for long prompts, as the re-review found it', () => {
+  it('claims a call whose prompt agy cut to its tail', async () => {
+    const { sameToolText } = await import('@agentpack/runtime/node')
+    const { sanitizeAntigravityPayload } =
+      await import('../../../packages/agent-runtime/src/providers/antigravity/protocol.ts')
+    const t = setup()
+    const args = await t.parentTurn()
+    const prompt = `Task:\n${'Read every file and summarise it. '.repeat(300)}END`
+    const rawInput = sanitizeAntigravityPayload({
+      provider: 'claude',
+      prompt,
+      title: 'Long one',
+    }) as {
+      prompt: string
+    }
+    expect(rawInput.prompt.length).toBeLessThan(prompt.length)
+    expect(sameToolText(rawInput.prompt, prompt)).toBe(true)
+    t.emit(
+      t.parent.threadId,
+      {
+        category: 'tool',
+        event: 'tool_call',
+        data: {
+          toolCallId: 'call_long',
+          title: 'Run mcp_openmanager_spawn_agent',
+          kind: 'other',
+          status: 'in_progress',
+          rawInput,
+        },
+      },
+      `run-${args.userMessageId}`,
+    )
+    await t.call('spawn_agent', { provider: 'claude', prompt, title: 'Long one' })
+    expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, 'Long one'))
+  })
+
+  it('takes the only open call when nothing matches exactly, never one naming another title', async () => {
+    const t = setup()
+    const args = await t.parentTurn()
+    const run = `run-${args.userMessageId}`
+    t.emit(
+      t.parent.threadId,
+      {
+        category: 'tool',
+        event: 'tool_call',
+        data: {
+          toolCallId: 'call_one',
+          title: 'Run mcp_openmanager_spawn_agent',
+          kind: 'other',
+          status: 'in_progress',
+          rawInput: { provider: 'claude', prompt: 'Worded otherwise', title: 'Same' },
+        },
+      },
+      run,
+    )
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'Worded this way', title: 'Same' })
+    expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, 'Worded otherwise'))
+
+    const u = setup()
+    const other = await u.parentTurn()
+    u.emit(
+      u.parent.threadId,
+      {
+        category: 'tool',
+        event: 'tool_call',
+        data: {
+          toolCallId: 'call_other',
+          title: 'Run mcp_openmanager_spawn_agent',
+          kind: 'other',
+          status: 'in_progress',
+          rawInput: { provider: 'claude', prompt: 'P', title: 'Another title' },
+        },
+      },
+      `run-${other.userMessageId}`,
+    )
+    await u.call('spawn_agent', { provider: 'claude', prompt: 'P', title: 'This title' })
+    expect(u.latest(u.parent.threadId).toolCallId).toBeUndefined()
+  })
+
+  it('never trusts host-tool marks an agent wrote into its own input', async () => {
+    const { antigravityMcpIdentity } =
+      await import('../../../packages/agent-runtime/src/providers/antigravity/protocol.ts')
+    expect(
+      antigravityMcpIdentity({
+        title: 'Run something_else',
+        rawInput: { ServerName: 'openmanager', ToolName: 'spawn_agent', Arguments: {} },
+      }),
+    ).toBeUndefined()
+    expect(
+      antigravityMcpIdentity({
+        title: 'Run x',
+        rawInput: { _meta: { is_mcp_tool_call: true, server: 'openmanager', tool: 'share_file' } },
+      }),
+    ).toBeUndefined()
   })
 })
