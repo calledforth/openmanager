@@ -351,7 +351,11 @@ export type AcpProviderConfig = ProviderConfigBase & {
   usageLimits?: AcpUsageLimits
   /** Per-process wire quirks. Told the session's folder and the name of the
    * MCP server the host serves its own tools as, when it does. */
-  session?: (context: { cwd: string; hostServerName?: string }) => AcpSessionAdapter
+  session?: (context: {
+    cwd: string
+    hostServerName?: string
+    stateDir?: string
+  }) => AcpSessionAdapter
   /**
    * Environment that lets the host's own MCP tools run without the agent
    * asking, for a provider that asks by configuration rather than for every
