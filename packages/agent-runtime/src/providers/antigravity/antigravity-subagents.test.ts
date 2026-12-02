@@ -294,7 +294,7 @@ describe('Antigravity native subagents through the runtime', () => {
     await runtime.stop({ reason: 'disposed' })
   })
 
-  it('in Full access, allows a permission asked outside a turn, never a question', async () => {
+  it('declines a permission asked outside a turn even in Full access, and never answers a question', async () => {
     const { runtime, events, agent } = build({
       setSessionMode: async () => ({}),
       newSession: async () => ({
@@ -320,7 +320,7 @@ describe('Antigravity native subagents through the runtime', () => {
         toolCall: { toolCallId: 'late', kind: 'execute', title: 'Run command?' },
         options,
       }),
-    ).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+    ).toEqual({ outcome: { outcome: 'cancelled' } })
     // agy asking the user something is never answered for them.
     expect(
       await agent().requestPermission({

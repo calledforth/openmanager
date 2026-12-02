@@ -438,12 +438,11 @@ export const ANTIGRAVITY_QUOTA_WINDOW: AntigravityQuotaWindow = {
   group: 'other',
 }
 
-/** A `usage_limits_update` for a turn that stopped on the plan's quota, or
- * undefined. The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to
- * `refusal`, so `refusal` alone is enough; the error's text adds the reset.
- * A short rate limit says nothing about the plan and yields nothing. */
+/** A `usage_limits_update` for a turn whose error step says the plan's quota
+ * is used up, or undefined. A `refusal` stop reason alone claims nothing: a
+ * model's safety refusal looks the same. A short rate limit says nothing
+ * about the plan and yields nothing. */
 export function antigravityQuotaObservation(input: {
-  stopReason?: string
   errorText?: string
   nowMs?: number
   /** Where to file it, e.g. the `/usage` bucket of the model the turn ran on. */
@@ -452,8 +451,7 @@ export function antigravityQuotaObservation(input: {
   const failure = input.errorText
     ? antigravityQuotaFailure(input.errorText, input.nowMs)
     : undefined
-  const refused = input.stopReason === 'refusal'
-  if (!refused && failure?.kind !== 'quota') return undefined
+  if (failure?.kind !== 'quota') return undefined
   const window = input.window ?? ANTIGRAVITY_QUOTA_WINDOW
   return {
     windowId: window.windowId,

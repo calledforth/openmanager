@@ -42,7 +42,7 @@ const OPTIONAL_CAPABILITIES: ReadonlyArray<{
   {
     capability: 'admin',
     label: 'Manage access',
-    detail: 'Pair and revoke devices, like this one.',
+    detail: 'Pair and revoke devices like this one, and sign providers in or out.',
   },
 ]
 

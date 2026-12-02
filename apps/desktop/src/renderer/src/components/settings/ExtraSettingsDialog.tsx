@@ -392,6 +392,7 @@ export function ExtraSettingsDialog({
                   key={`sign-in:${provider.id}`}
                   providerId={provider.id}
                   displayName={provider.displayName}
+                  named
                   className="m-2"
                 />
               ))}

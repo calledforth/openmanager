@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -78,7 +79,8 @@ describe('antigravityEnvironment', () => {
 describe('antigravityProfilePaths', () => {
   it('lays the profile out as a home of its own', () => {
     const paths = antigravityProfilePaths('/data')
-    expect(paths.root).toBe(join('/data', 'providers', 'antigravity'))
+    // Resolved: on Windows `/data` is on the current drive.
+    expect(paths.root).toBe(join(resolve('/data'), 'providers', 'antigravity'))
     expect(paths.geminiDir).toBe(join(paths.root, '.gemini'))
     expect(antigravityTokenPath(paths.geminiDir)).toBe(
       join(paths.geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
@@ -95,13 +97,68 @@ describe('antigravityLoginCommand', () => {
         platform: 'linux',
       }),
     ).toBe(
-      "GEMINI_HOME='/home/j o'\"'\"'n/.openmanager/providers/antigravity/.gemini' " +
+      // A subshell: what a session runs without is unset first (by name, and
+      // every exported AGY_*/GOOGLE_CLOUD_*), then the profile's variables set.
+      '(unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS GOOGLE_GENAI_USE_VERTEXAI ' +
+        'GOOGLE_GENAI_USE_ENTERPRISE GCLOUD_PROJECT CLOUDSDK_CORE_PROJECT CLOUDSDK_CONFIG BROWSER ' +
+        'PYTHONUNBUFFERED CLOUD_CODE_URL GOOGLE_GEMINI_BASE_URL; ' +
+        `for v in $(env | awk -F= '/^(GOOGLE_CLOUD|AGY)_/ { print $1 }'); do unset "$v"; done; ` +
+        "GEMINI_HOME='/home/j o'\"'\"'n/.openmanager/providers/antigravity/.gemini' " +
         "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_ACP_FORCE_FILE_STORAGE=1 SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' " +
         'AGY_CLI_DISABLE_AUTO_UPDATE=true ' +
-        "agy acp --gemini-dir '/home/j o'\"'\"'n/.openmanager/providers/antigravity/.gemini' " +
-        '--app-data-dir antigravity-cli --login',
+        "exec agy acp --gemini-dir '/home/j o'\"'\"'n/.openmanager/providers/antigravity/.gemini' " +
+        '--app-data-dir antigravity-cli --login)',
     )
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'runs in a POSIX shell without the variables a session runs without',
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), 'om-login-'))
+      try {
+        const bin = join(dir, 'agy')
+        writeFileSync(bin, '#!/bin/sh\necho "$*"; env | sort\n')
+        chmodSync(bin, 0o755)
+        const command = antigravityLoginCommand({
+          command: bin,
+          geminiDir: join(dir, 'p q', '.gemini'),
+          platform: 'linux',
+        })
+        const out = execFileSync('/bin/sh', ['-c', `${command}; echo "after=$AGY_ADC_AUTH"`], {
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH ?? '',
+            AGY_ADC_AUTH: '1',
+            AGY_LLM_GATEWAY_URL: 'http://gw',
+            GEMINI_API_KEY: 'k',
+            GOOGLE_CLOUD_PROJECT: 'p',
+            CLOUD_CODE_URL: 'http://x',
+            GEMINI_HOME: '/elsewhere',
+            KEEP_ME: '1',
+          },
+        })
+        const lines = out.split('\n')
+        expect(lines[0]).toBe(
+          `acp --gemini-dir ${join(dir, 'p q', '.gemini')} --app-data-dir antigravity-cli --login`,
+        )
+        expect(lines).toContain(`GEMINI_HOME=${join(dir, 'p q', '.gemini')}`)
+        expect(lines).toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1')
+        expect(lines).toContain('KEEP_ME=1')
+        for (const gone of [
+          'AGY_ADC_AUTH',
+          'AGY_LLM_GATEWAY_URL',
+          'GEMINI_API_KEY',
+          'GOOGLE_CLOUD_PROJECT',
+          'CLOUD_CODE_URL',
+        ])
+          expect(lines.some((line) => line.startsWith(`${gone}=`))).toBe(false)
+        // The terminal keeps its own.
+        expect(lines).toContain('after=1')
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('quotes for PowerShell, and leaves the window as it was', () => {
     const command = antigravityLoginCommand({
@@ -113,6 +170,15 @@ describe('antigravityLoginCommand', () => {
     expect(command).toContain("$env:GEMINI_HOME='C:\\Users\\Jane O\u2019\u2019Doe\\.openmanager")
     expect(command).toContain("$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'")
     expect(command).toContain("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'")
+    // What a session runs without is saved and cleared too, by name and prefix.
+    expect(command).toContain("'GEMINI_API_KEY',")
+    expect(command).toContain("'CLOUD_CODE_URL','GOOGLE_GEMINI_BASE_URL','GEMINI_HOME',")
+    expect(command).toContain(
+      "@(Get-ChildItem env: | Where-Object { $_.Name -match '^(GOOGLE_CLOUD|AGY)_' } | ForEach-Object { $_.Name })",
+    )
+    expect(command).toContain(
+      '{ if (-not $omSaved.ContainsKey($k)) { $omSaved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null) } }',
+    )
     expect(command).toContain("try { & 'agy' 'acp' '--gemini-dir' 'C:\\Users\\Jane O")
     expect(command).toContain(
       "'--login' } finally { foreach ($k in $omSaved.Keys) { [Environment]::SetEnvironmentVariable($k, $omSaved[$k]) } }",
@@ -158,19 +224,27 @@ describe('binary resolution', () => {
 
   const command = { bin: 'agy', fallbackBins: ['antigravity'], envOverride: 'ACP_ANTIGRAVITY_BIN' }
 
+  // The host's own platform: a real directory of this host in PATH, split by
+  // this host's delimiter (a Windows path holds a `:`).
+  const host = process.platform === 'win32' ? 'win32' : 'linux'
+  const ext = host === 'win32' ? '.exe' : ''
+  const env = (extra: Record<string, string> = {}) => ({
+    PATH: dir,
+    PATHEXT: '.COM;.EXE',
+    ...extra,
+  })
+
   it('prefers the override, then agy, then antigravity', () => {
-    writeFileSync(join(dir, 'antigravity'), '')
-    chmodSync(join(dir, 'antigravity'), 0o755)
-    expect(acpCommandBin(command, { PATH: dir }, 'linux')).toBe('antigravity')
-    writeFileSync(join(dir, 'agy'), '')
-    expect(acpCommandBin(command, { PATH: dir }, 'linux')).toBe('agy')
-    expect(acpCommandBin(command, { PATH: dir, ACP_ANTIGRAVITY_BIN: '/opt/agy' }, 'linux')).toBe(
-      '/opt/agy',
-    )
+    writeFileSync(join(dir, `antigravity${ext}`), '')
+    chmodSync(join(dir, `antigravity${ext}`), 0o755)
+    expect(acpCommandBin(command, env(), host)).toBe('antigravity')
+    writeFileSync(join(dir, `agy${ext}`), '')
+    expect(acpCommandBin(command, env(), host)).toBe('agy')
+    expect(acpCommandBin(command, env({ ACP_ANTIGRAVITY_BIN: '/opt/agy' }), host)).toBe('/opt/agy')
   })
 
   it('keeps the primary name when nothing is installed', () => {
-    expect(acpCommandBin(command, { PATH: dir }, 'linux')).toBe('agy')
+    expect(acpCommandBin(command, env(), host)).toBe('agy')
   })
 
   it('finds a Windows install by its PATHEXT extension', () => {
@@ -747,7 +821,9 @@ describe('review of #364, round 4', () => {
       platform: 'win32',
     })
     expect(line).toContain('O\u2019\u2019Brien')
-    expect(line).toMatch(/^\$omSaved = @\{\}; foreach \(\$k in 'GEMINI_HOME',.*'SSH_CONNECTION'/)
+    expect(line).toMatch(
+      /^\$omSaved = @\{\}; foreach \(\$k in @\('GEMINI_API_KEY',.*'GEMINI_HOME',.*'SSH_CONNECTION'/,
+    )
     expect(line).toContain('[Environment]::SetEnvironmentVariable($k, $omSaved[$k])')
     expect(line).not.toContain('Remove-Item')
   })
@@ -780,6 +856,16 @@ describe('review of #364, round 4', () => {
       content: [{ type: 'diff', newText: 'y'.repeat(40_000) }],
     })
     expect(JSON.stringify(large.content)).toContain('[Diff omitted: too large]')
+  })
+
+  it('strips the endpoint overrides the binary reads', () => {
+    const env = antigravityEnvironment(
+      { CLOUD_CODE_URL: 'http://x', google_gemini_base_url: 'http://y', PATH: '/bin' },
+      { geminiDir: '/p' },
+    )
+    expect(env).not.toHaveProperty('CLOUD_CODE_URL')
+    expect(env).not.toHaveProperty('google_gemini_base_url')
+    expect(env.PATH).toBe('/bin')
   })
 
   it('strips GOOGLE_GENAI_USE_ENTERPRISE', () => {

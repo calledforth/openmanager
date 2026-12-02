@@ -559,6 +559,21 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     this.emulatedMode = this.config.emulatedModes?.[modeId] ? modeId : undefined
   }
 
+  /** The agent says which of its own modes it is in, however it says it
+   * (`current_mode_update`, its mode config option): off the mode an
+   * emulated one runs under (into plan, say), the emulation is over, and its
+   * approvals with it. */
+  private noteAgentMode(modeId: string | undefined): void {
+    const emulated = this.emulatedMode
+    if (
+      emulated !== undefined &&
+      modeId !== undefined &&
+      modeId !== this.config.emulatedModes?.[emulated]?.agentMode
+    ) {
+      this.emulatedMode = undefined
+    }
+  }
+
   private reportMode(modeId: string): void {
     const sessionId = this.sessionIdValue
     if (!sessionId) return
@@ -1555,6 +1570,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
    * against the write's response, which repairs it. */
   private noteExternalChange(configId: string | undefined, currentValue: string | undefined): void {
     if (!configId || currentValue === undefined) return
+    if (configId === this.appliedCache.modeConfigId) this.noteAgentMode(currentValue)
     const state = this.appliedCache.state
     const option = state?.options.get(configId)
     if (!state || !option || configValueMatches(option, currentValue)) return
@@ -1846,13 +1862,16 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const p = object(params)
     const requestId = crypto.randomUUID()
     const tool = object(p.toolCall)
-    const outsideTurn = !!this.config.quirks.cancelPermissionsOutsideTurn && !this.inFlightPrompt
+    // Raised while no turn runs (agy working on after its turn): declined
+    // at once, whatever would answer it in a turn (the host's tools, Full
+    // access), and said where the user can see it.
+    if (this.config.quirks.cancelPermissionsOutsideTurn && !this.inFlightPrompt)
+      return this.declineOutsideTurn(sessionId, tool)
     // A question the agent asks through the permission method is put to the
     // user as a question, never answered by any approval rule below. One
     // that cannot be read as a question is still never answered for the
     // user: it is shown as a plain request.
     const question = this.hook('permissionQuestion', () => this.adapter.permissionQuestion?.(p))
-    if (question && outsideTurn) return this.declineOutsideTurn(sessionId, tool)
     if (question)
       return this.permissionAsQuestion(requestId, sessionId, question, string(tool.toolCallId))
     const asksUser =
@@ -1865,10 +1884,15 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         kind: (string(o.kind) ?? 'reject_once') as PermissionOption['kind'],
       }
     })
+    // Only ever the one call, unless the provider opts in to its "always"
+    // (`quirks.autoAllowAlways`): with no `allow_once` offered, the user is
+    // asked instead.
     const allowOnce = (): acp.RequestPermissionResponse | undefined => {
       const allow =
         offered.find((option) => option.kind === 'allow_once') ??
-        offered.find((option) => option.kind === 'allow_always')
+        (this.config.quirks.autoAllowAlways
+          ? offered.find((option) => option.kind === 'allow_always')
+          : undefined)
       return allow ? { outcome: { outcome: 'selected', optionId: allow.optionId } } : undefined
     }
     // The host's own tools act only on the host's records: the agent asking
@@ -1895,8 +1919,6 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       const allowed = allowOnce()
       if (allowed) return allowed
     }
-    // Nothing above answered it, and there is no turn to show it in.
-    if (outsideTurn) return this.declineOutsideTurn(sessionId, tool)
     const options =
       this.hook('permissionOptions', () => this.adapter.permissionOptions?.(offered, p)) ?? offered
     const rawTitle = string(tool.title) ?? ''
@@ -2209,16 +2231,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         ...(modes.availableModes ? { availableModes: modes.availableModes } : {}),
         ...(modes.currentModeId !== undefined ? { currentModeId: modes.currentModeId } : {}),
       }
-      // The agent moved itself off the mode an emulated one runs under (into
-      // plan, say): the emulation is over, and its approvals with it.
-      const emulated = this.emulatedMode
-      if (
-        emulated !== undefined &&
-        modes.currentModeId !== undefined &&
-        modes.currentModeId !== this.config.emulatedModes?.[emulated]?.agentMode
-      ) {
-        this.emulatedMode = undefined
-      }
+      this.noteAgentMode(modes.currentModeId)
       this.emit(
         routeEvent(
           this.route(),
@@ -2244,6 +2257,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     if (kind === 'config_option_update') {
       const configOptions = (update.configOptions ?? []) as SessionConfigOption[]
       this.appliedCache.refresh(configOptions, 'config_option_update')
+      // Its mode option, if it sent one: the agent may move itself this way.
+      const modeConfigId = this.appliedCache.modeConfigId
+      const mode = configOptions.find((option) => option.id === modeConfigId)
+      if (mode && typeof mode.currentValue === 'string') this.noteAgentMode(mode.currentValue)
       this.emit(
         routeEvent(this.route(), sessionId, 'session', 'config_option_update', { configOptions }),
       )

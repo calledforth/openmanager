@@ -268,8 +268,21 @@ export function createProviderAuth(deps: {
 
   /** Record a finished sign-in once, from whichever notices first: its own
    * result, or the cancel that ended it. */
-  const settle = async (flow: AntigravityLogin) => {
-    if (login !== flow) return
+  /** Each settle in progress, by flow id, so a second caller (the cancel
+   * command, after the flow's own result) waits for the first one instead of
+   * answering while its hold is still up. */
+  const settling = new Map<string, Promise<void>>()
+
+  const settle = (flow: AntigravityLogin): Promise<void> => {
+    const running = settling.get(flow.id)
+    if (running) return running
+    if (login !== flow) return Promise.resolve()
+    const work = settleOnce(flow).finally(() => settling.delete(flow.id))
+    settling.set(flow.id, work)
+    return work
+  }
+
+  const settleOnce = async (flow: AntigravityLogin) => {
     settled = flow.snapshot()
     login = undefined
     try {

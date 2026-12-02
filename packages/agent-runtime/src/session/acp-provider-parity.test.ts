@@ -202,3 +202,57 @@ describe('ADV #364 parity', () => {
     expect(await run(opencode, 'request')).toBe('asked')
   })
 })
+
+// Final review of #364: the runtime answering a request itself picks only
+// `allow_once`; `allow_always` only where a provider opts in. Cursor does, so
+// its host-tool approvals are unchanged.
+describe('allow_always on requests the runtime answers itself', () => {
+  const tools: AgentToolsHost = {
+    serverName: 'openmanager',
+    tools: [{ name: 'spawn_agent', description: '', inputSchema: {}, call: vi.fn() }],
+    openRemote: () => ({
+      http: { url: 'http://127.0.0.1:1/mcp', headers: {} },
+      stdio: { command: 'node', args: ['bridge.js'], env: {} },
+      close: vi.fn(),
+    }),
+  }
+  const alwaysOnly = [
+    { optionId: 'always', name: 'Always allow', kind: 'allow_always' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+  async function answer(config: AcpProviderConfig) {
+    const { runtime, events, connections } = build(
+      config,
+      { newSession: async () => ({ sessionId: 's' }) },
+      {},
+      tools,
+    )
+    await runtime.start()
+    let result: unknown
+    void connections.last
+      .requestPermission({
+        sessionId: 's',
+        toolCall: {
+          toolCallId: 'k',
+          title: 'spawn_agent',
+          rawInput: { providerIdentifier: 'openmanager', toolName: 'spawn_agent' },
+        },
+        options: alwaysOnly,
+      } as never)
+      .then((r) => (result = r))
+    await new Promise((r) => setTimeout(r, 20))
+    if (events.some((event) => event.event === 'permission_request')) return 'asked'
+    return result
+  }
+
+  it('Cursor opts in: its host tool is still allowed through allow_always', async () => {
+    expect(cursor.quirks.autoAllowAlways).toBe(true)
+    expect(await answer(cursor)).toEqual({ outcome: { outcome: 'selected', optionId: 'always' } })
+  })
+
+  it('without the opt-in, the same request is asked', async () => {
+    expect(await answer({ ...cursor, quirks: { ...cursor.quirks, autoAllowAlways: false } })).toBe(
+      'asked',
+    )
+  })
+})

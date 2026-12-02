@@ -90,6 +90,9 @@ export function describeProviderSignIn(
     healthAuth?: ProviderHealth['auth'] | undefined
     /** Why the state could not be read, when it could not. */
     readError?: string | null | undefined
+    /** The provider's health `install`: with no CLI there is nothing to sign
+     * in with, so Sign in is not offered. */
+    healthInstall?: ProviderHealth['install'] | undefined
   } = {},
 ): ProviderSignInView {
   const base = {
@@ -116,6 +119,15 @@ export function describeProviderSignIn(
           canRetry: true,
         }
       : { ...base, headline: 'Checking sign-in…', tone: 'muted' }
+  }
+  if (context.healthInstall === 'missing' && !isRunning(state)) {
+    return {
+      ...base,
+      headline: `${displayName} CLI not installed`,
+      detail: `Install it (\`agy\`) on the machine running OpenManager, then sign in.`,
+      tone: 'error',
+      canSignOut: state.signedIn === true,
+    }
   }
   const expired = state.signedIn === true && context.healthAuth === 'unauthenticated'
   /** At rest: whatever the last flow did, what the profile holds now. */
@@ -194,12 +206,19 @@ export function describeProviderSignIn(
   }
 }
 
-/** The words for a refused command: a phone paired without `admin` is the
- * common case, and it deserves more than "capability missing". */
+function isRunning(state: ProviderAuthState): boolean {
+  return (
+    state.phase === 'starting' || state.phase === 'waiting_for_code' || state.phase === 'verifying'
+  )
+}
+
+/** The words for a refused command: a phone paired without `admin` (shown
+ * to people as "Manage access") is the common case, and it deserves more
+ * than "capability missing". */
 export function signInErrorText(error: unknown): string {
   if (isEnvironmentClientError(error)) {
     if (error.code === 'capability_missing') {
-      return 'This device cannot change sign-ins. Pair it with the Admin permission, or sign in from the computer the environment runs on.'
+      return 'This device cannot change sign-ins. Pair it again with Manage access ticked, or sign in from the computer the environment runs on.'
     }
     return error.message
   }
@@ -212,6 +231,8 @@ export type ProviderSignInControls = {
   state: ProviderAuthState | undefined
   /** The provider's health `auth`, for `describeProviderSignIn`. */
   healthAuth: ProviderHealth['auth'] | undefined
+  /** The provider's health `install`, for `describeProviderSignIn`. */
+  healthInstall: ProviderHealth['install'] | undefined
   /** A command this client sent is waiting for its answer. */
   pending: boolean
   /** Why the last command was refused, for the user. */
@@ -236,6 +257,9 @@ const selectSignIn = (providerId: string) => (state: EnvironmentState) =>
 const selectHealthAuth = (providerId: string) => (state: EnvironmentState) =>
   state.providers[providerId]?.health.auth
 
+const selectHealthInstall = (providerId: string) => (state: EnvironmentState) =>
+  state.providers[providerId]?.health.install
+
 /** Drive one provider's sign-in through the open environment.
  *
  * The state is read on every (re)connect, not only on mount: reading is what
@@ -252,6 +276,9 @@ export function useProviderSignIn(providerId: string): ProviderSignInControls {
   const offered = useEnvironmentState(useMemo(() => selectSignIn(providerId), [providerId]))
   const state = useEnvironmentState(useMemo(() => selectAuth(providerId), [providerId]))
   const healthAuth = useEnvironmentState(useMemo(() => selectHealthAuth(providerId), [providerId]))
+  const healthInstall = useEnvironmentState(
+    useMemo(() => selectHealthInstall(providerId), [providerId]),
+  )
   const available = offered && connection.capabilities.includes(PROVIDER_SIGN_IN_CAPABILITY)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -323,6 +350,7 @@ export function useProviderSignIn(providerId: string): ProviderSignInControls {
     available,
     state,
     healthAuth,
+    healthInstall,
     pending,
     error,
     readError: state ? null : readError,
