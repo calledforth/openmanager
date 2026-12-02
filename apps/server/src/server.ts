@@ -481,6 +481,7 @@ export async function startServer(config: ServerConfig) {
     // thread deleted outside openmanager), to hand it over.
     ({ threadId }) => readSessionHistory(eventDatabase, threadId),
     config.dataDir,
+    serverVersion(),
   )
   let observeProviderCatalog: (providerId: string, result: RuntimeProviderBootstrap) => void = () =>
     undefined

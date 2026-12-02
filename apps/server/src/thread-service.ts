@@ -57,6 +57,7 @@ import {
   projectAgentEvent,
   providers,
   ToolCallTracker,
+  AuthRequiredError,
   SessionUnknownError,
   type AgentRuntime,
   type HostDeps,
@@ -1089,6 +1090,7 @@ export function createThreadService(
     record: ThreadRecord,
     turnId: string,
     reason: TurnFailureReason = 'provider_error',
+    recovery: { action?: 'sign_in'; detail?: string } = {},
   ) => {
     appendRuntimeEvent(
       ProofEventSchemas['turn.failed'].parse({
@@ -1101,6 +1103,7 @@ export function createThreadService(
           turnId,
           reason,
           message: TURN_FAILURE_MESSAGES[reason],
+          ...recovery,
         },
       }),
     )
@@ -4101,11 +4104,19 @@ export function createThreadService(
           touch(record, resting(record), movesInList(turn.origin))
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         promptImages = []
         active.promptFailed = true
         if (record.activeTurn === active && turn.state === 'running') {
           if (active.interruptRequested) emitInterrupted(record, turn.turnId)
+          // A sign-in the provider found missing while the session opened:
+          // what to run to sign in reaches the client as the failure's
+          // detail, the one place a client shows it.
+          else if (error instanceof AuthRequiredError)
+            emitFailed(record, turn.turnId, 'authentication_required', {
+              action: 'sign_in',
+              ...(error.loginHint ? { detail: error.loginHint } : {}),
+            })
           else emitFailed(record, turn.turnId)
           turn.state = active.interruptRequested ? 'interrupted' : 'failed'
           record.activeTurn = undefined
