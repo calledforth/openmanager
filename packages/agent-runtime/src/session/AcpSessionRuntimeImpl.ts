@@ -1775,6 +1775,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const watch = this.adapter.subtaskWatch
     const background =
       (watch?.background && this.hook('subtaskWatch.background', () => watch.background?.())) || []
+    if (background.length === 0) return { outcome: { outcome: 'cancelled' } }
     const asked = title ? `"${title.slice(0, 200)}"` : 'a permission'
     const message =
       background.length === 1

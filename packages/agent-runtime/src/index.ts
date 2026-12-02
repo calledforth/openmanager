@@ -114,6 +114,7 @@ export {
   antigravity,
   cursor,
   opencode,
+  providerSubtasksDetached,
   providers,
   requireAcpConfig,
 } from './providers/index.js'
@@ -179,6 +180,7 @@ export {
   antigravitySessionAdapter,
   isAntigravitySignInRequired,
   prepareAntigravityProfile,
+  sameToolText,
   type AntigravityProfilePaths,
 } from './providers/antigravity/index.js'
 export { findOnPath, resolveAcpLaunch, resolveStateDir } from './providers/acp-launch.js'

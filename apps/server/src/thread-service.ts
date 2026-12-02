@@ -60,6 +60,8 @@ import {
   AuthRequiredError,
   SessionUnknownError,
   isSpawnAgentCall,
+  providerSubtasksDetached,
+  sameToolText,
   type AgentRuntime,
   type HostDeps,
   type ProtocolEventContext,
@@ -716,6 +718,9 @@ export function createThreadService(
     onQueueProblem?: (message: string, data: Record<string, unknown>) => void
     /** The providers and models `spawn_agent` can start a child on. */
     spawnProviders?: () => readonly SpawnProvider[]
+    /** How long a child of ours waits on its provider's detached subagents
+     * after its turn ends; 30 minutes by default. */
+    nativeWaitMs?: number
     /** The providers whose sessions may move to another folder; `MOVABLE_PROVIDERS` by default. */
     movableProviders?: readonly string[]
     /** A move a session's agent asked for that could not be applied when its turn completed. */
@@ -1239,8 +1244,16 @@ export function createThreadService(
         subagentEntries.delete(key)
         subagentsById.delete(entry.record.subagentId)
         if (!seen.has(entry.owner.session.sessionId)) droppedSubagents.add(key)
-      } else if (entry.child && seen.has(entry.child.session.sessionId)) entry.child = undefined
+      } else if (entry.child && seen.has(entry.child.session.sessionId)) {
+        entry.child = undefined
+        // A child of ours whose session is gone has nothing left to run in,
+        // whatever it was waiting on: its card ends. The user deleted it,
+        // so nobody needs telling.
+        if (entry.record.origin === 'openmanager' && !isSettledSubagentStatus(entry.record.status))
+          droppedSpawned.push(entry)
+      }
     }
+    for (const entry of droppedSpawned.splice(0)) endSpawnedWithoutChild(entry, 'interrupted')
     for (const [key, child] of childRequests) {
       if (seen.has(child.session.sessionId)) childRequests.delete(key)
     }
@@ -3013,8 +3026,9 @@ export function createThreadService(
     }
     announceSubagent(entry, at)
     if (settled && child) settleDelegatedTurn(child, status, entry.report.statusReason)
-    // A child of ours whose own subagent moved: its card may be waiting on it.
-    if (owner.subagent?.origin === 'openmanager') syncSpawnedSoon(owner)
+    // A child of ours whose detached subagent moved: its card may be waiting on it.
+    if (owner.subagent?.origin === 'openmanager' && providerSubtasksDetached(owner.providerId))
+      syncSpawnedSoon(owner)
     return entry
   }
 
@@ -3111,12 +3125,21 @@ export function createThreadService(
     activity?: string
     /** Someone stopped it: its run ends `cancelled`, not `interrupted`. */
     stopped?: boolean
+    /** When its turn ended with its provider's detached subagents still at
+     * work, which its answer then waits on, up to `nativeWaitMs`. */
+    waitingSince?: number
+    waitTimer?: ReturnType<typeof setTimeout>
   }
+  /** How long a child of ours waits on its provider's detached subagents
+   * after its turn ended, before it settles with what it has. */
+  const NATIVE_WAIT_MS = options.nativeWaitMs ?? 30 * 60_000
   /** How much of its own subagents' answers a child's answer carries. */
   const NATIVE_RESULT_MAX = 4_000
   const NATIVE_RESULTS_MAX = 16_000
   const SPAWNED_TEXT_MAX = 200_000
   const spawnedRuns = new Map<string, SpawnedRun>()
+  /** Children of ours whose session was just dropped, to end once the drop is done. */
+  const droppedSpawned: SubagentEntry[] = []
   /** Turns the parent agent started in a child (`spawn_agent`, `send_agent`), by command id. */
   const parentAsked = new Set<string>()
   const settleWaiters = new Map<string, Set<() => void>>()
@@ -3198,14 +3221,25 @@ export function createThreadService(
     [...subagentEntries.values()].filter(
       (entry) => entry.owner === child && entry.record.origin === 'native',
     )
-  /** Its own subagents still at work: its answer is not in until they are. */
-  const nativeStillRunning = (child: ThreadRecord) =>
-    nativeUnder(child).filter((entry) => !isSettledSubagentStatus(entry.record.status))
+  /** The subagents its provider runs detached (Antigravity's) that it
+   * started in this run and that are still at work: its answer is not in
+   * until they are. None for a provider whose subagents end with the turn or
+   * wake the child themselves: it settles as its turn does. */
+  const nativeStillRunning = (child: ThreadRecord, run: SpawnedRun | undefined) =>
+    run && providerSubtasksDetached(child.providerId)
+      ? nativeUnder(child).filter(
+          (entry) =>
+            entry.record.turnId === run.turnId &&
+            entry.record.depth === 1 &&
+            !isSettledSubagentStatus(entry.record.status),
+        )
+      : []
 
   /** A child's answer: what it said in its run, and what the subagents it
    * started in that run answered, each cut, the whole bounded. */
   const spawnedAnswer = (child: ThreadRecord, run: SpawnedRun): string | undefined => {
     const own = run.text.trim()
+    if (!providerSubtasksDetached(child.providerId)) return own || undefined
     const theirs = nativeUnder(child)
       .filter((entry) => entry.record.turnId === run.turnId && entry.record.depth === 1)
       .flatMap((entry) => {
@@ -3223,9 +3257,12 @@ export function createThreadService(
   }
 
   const spawnedResult = (subagentId: string): string | undefined => {
-    const child = subagentsById.get(subagentId)?.child
+    const entry = subagentsById.get(subagentId)
+    const child = entry?.child
     const run = child ? spawnedRuns.get(child.session.sessionId) : undefined
-    return child && run ? spawnedAnswer(child, run) : undefined
+    // A settled run is let go of; its whole answer stays on the report.
+    if (!child || !run) return entry?.report.resultText?.trim() || undefined
+    return spawnedAnswer(child, run)
   }
 
   /** The children each queued notice names, by parent and queue item, until it runs. */
@@ -3314,17 +3351,29 @@ export function createThreadService(
       // A new run. One the parent asked for owes it the answer again; one a
       // person started in the child is theirs, and wakes nobody.
       const asked = active.turn.commandId !== undefined && parentAsked.delete(active.turn.commandId)
+      if (run.waitTimer) clearTimeout(run.waitTimer)
       run = { turnId: active.turn.turnId, text: '', toolCalls: 0 }
       if (asked) wake.reopen(entry.record.parentSessionId, entry.record.subagentId)
       else wake.markDelivered(entry.record.parentSessionId, entry.record.subagentId)
     }
-    spawnedRuns.set(childId, run)
     const last = child.turns.at(-1)
-    // Restored after a restart and not run since: its record already says how it ended.
-    if (!active && !last) return
-    // Its turn ended, but subagents of its provider's own it started run
-    // on (Antigravity's, detached): its answer is not in until they settle.
-    const waitingOn = !active && last?.state === 'completed' ? nativeStillRunning(child).length : 0
+    // Restored after a restart and not run since, or its run already settled
+    // and let go of: its record already says how it ended.
+    if (!active && (!last || !spawnedRuns.has(childId))) return
+    spawnedRuns.set(childId, run)
+    // Its turn ended, but subagents its provider runs detached (Antigravity's)
+    // that it started run on: its answer is not in until they settle, or
+    // until it has waited `NATIVE_WAIT_MS` for them.
+    const stillRunning =
+      !active && last?.state === 'completed' ? nativeStillRunning(child, run).length : 0
+    if (stillRunning > 0 && run.waitingSince === undefined) {
+      run.waitingSince = Date.now()
+      run.waitTimer = setTimeout(() => syncSpawnedSoon(child), NATIVE_WAIT_MS + 10)
+      run.waitTimer.unref?.()
+    }
+    const waitedOut =
+      run.waitingSince !== undefined && Date.now() - run.waitingSince >= NATIVE_WAIT_MS
+    const waitingOn = waitedOut ? 0 : stillRunning
     const status: SubtaskUpdate['status'] = active
       ? 'running'
       : !last || last.state === 'running' || last.state === 'waiting'
@@ -3355,6 +3404,11 @@ export function createThreadService(
       ...(activity ? { currentActivity: activity } : {}),
       ...(answer ? { resultText: answer } : {}),
       ...(settled && status === 'failed' && failedWhy ? { statusReason: failedWhy } : {}),
+      ...(status === 'completed' && waitedOut && stillRunning > 0
+        ? {
+            statusReason: `${stillRunning} of its own subagent${stillRunning === 1 ? '' : 's'} had not finished ${Math.round(NATIVE_WAIT_MS / 60_000)} minutes after its turn ended; ${stillRunning === 1 ? 'its' : 'their'} answer is not waited for.`,
+          }
+        : {}),
       ...(status === 'cancelled' && waitingOn > 0
         ? {
             statusReason: `Stopped while ${waitingOn} of its own subagent${waitingOn === 1 ? '' : 's'} still ran; ${waitingOn === 1 ? 'it runs' : 'they run'} on, and ${waitingOn === 1 ? 'its' : 'their'} answer is not waited for.`,
@@ -3364,10 +3418,32 @@ export function createThreadService(
     })
     announceSubagent(entry)
     if (settled) {
+      // The run is over: its answer is on the report; nothing else of it is kept.
+      if (run.waitTimer) clearTimeout(run.waitTimer)
+      spawnedRuns.delete(childId)
       const waiters = settleWaiters.get(entry.record.subagentId)
       settleWaiters.delete(entry.record.subagentId)
       for (const resolve of waiters ?? []) resolve()
     }
+    wake.observe(entry.record)
+  }
+
+  /** End a child of ours that has no session left to run in (deleted), or
+   * that is stopped while it has none. */
+  const endSpawnedWithoutChild = (entry: SubagentEntry, status: 'interrupted' | 'cancelled') => {
+    if (isSettledSubagentStatus(entry.record.status)) return
+    wake.markDelivered(entry.record.parentSessionId, entry.record.subagentId)
+    entry.report = mergeReport(entry.report, {
+      taskId: entry.taskId,
+      status,
+      statusReason:
+        status === 'interrupted' ? 'Its session was deleted.' : 'Stopped; its session is gone.',
+      durationMs: Math.max(0, Date.now() - Date.parse(entry.record.startedAt)),
+    })
+    announceSubagent(entry)
+    const waiters = settleWaiters.get(entry.record.subagentId)
+    settleWaiters.delete(entry.record.subagentId)
+    for (const resolve of waiters ?? []) resolve()
     wake.observe(entry.record)
   }
 
@@ -3412,8 +3488,12 @@ export function createThreadService(
    * run on, and they are told so. */
   const stopSpawned = (entry: SubagentEntry): string | undefined => {
     const child = entry.child
-    if (!child) return undefined
-    const unstoppable = nativeStillRunning(child).filter((native) => !native.record.stoppable)
+    if (!child) {
+      endSpawnedWithoutChild(entry, 'cancelled')
+      return undefined
+    }
+    const run = spawnedRuns.get(child.session.sessionId)
+    const unstoppable = nativeStillRunning(child, run).filter((native) => !native.record.stoppable)
     const note =
       unstoppable.length > 0
         ? `${unstoppable.length} subagent${unstoppable.length === 1 ? '' : 's'} of ${providerName(child.providerId)}'s own that it started (${unstoppable
@@ -3424,10 +3504,9 @@ export function createThreadService(
               300,
             )}) cannot be stopped from outside and ${unstoppable.length === 1 ? 'runs' : 'run'} on.`
         : undefined
-    const run = spawnedRuns.get(child.session.sessionId)
     if (!child.activeTurn) {
       // Done itself, waiting only on its own subagents: it stops waiting.
-      if (run && nativeStillRunning(child).length > 0) {
+      if (run && nativeStillRunning(child, run).length > 0) {
         run.stopped = true
         wake.markDelivered(entry.record.parentSessionId, entry.record.subagentId)
         syncSpawned(child)
@@ -3498,16 +3577,25 @@ export function createThreadService(
     const open = (active.spawnCalls ?? []).filter(
       (call) => !claimed.has(call.hostId) && !call.ended,
     )
-    // The call whose input asked for exactly this, when the input says;
-    // else the oldest open one.
+    // The call whose input asked for exactly this, when the input says (a
+    // long prompt the agent's tool payload cut to its tail still matches).
     const same =
-      asked && open.find((call) => call.title === asked.title && call.prompt === asked.prompt)
-    // Else one whose input is not known; never one that asked for another.
-    return (
-      same ??
-      open.find((call) => call.title === undefined && call.prompt === undefined) ??
-      (asked ? undefined : open[0])
-    )?.hostId
+      asked &&
+      open.find(
+        (call) =>
+          call.title !== undefined &&
+          sameToolText(call.title, asked.title) &&
+          (call.prompt === undefined || sameToolText(call.prompt, asked.prompt)),
+      )
+    // Else one whose input is not known; else the only call open, unless it
+    // plainly asked for another title. Never one that asked for another.
+    const unknown = open.find((call) => call.title === undefined && call.prompt === undefined)
+    const only =
+      open.length === 1 &&
+      (!asked || open[0]!.title === undefined || sameToolText(open[0]!.title, asked.title))
+        ? open[0]
+        : undefined
+    return (same ?? unknown ?? only ?? (asked ? undefined : open[0]))?.hostId
   }
 
   const callerOf = (record: ThreadRecord): SpawnCaller => {

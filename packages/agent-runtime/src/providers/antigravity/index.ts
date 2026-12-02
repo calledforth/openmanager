@@ -33,6 +33,7 @@ import {
 import { antigravitySubtaskFromTool } from './subagents.js'
 
 export { ANTIGRAVITY_DEFAULT_MODEL } from './models.js'
+export { sameToolText } from './protocol.js'
 export {
   ANTIGRAVITY_APP_DATA_DIR,
   antigravityAcpArgs,
@@ -213,7 +214,7 @@ export const antigravity: AcpProviderConfig = {
   // agy's own subagents (`invoke_subagent`, `swarm` workers): one record per
   // launching call; their work is read from agy's records by the session's
   // `subtaskWatch`. See docs/decisions/antigravity.md, Subagents.
-  subtasks: { fromToolCall: antigravitySubtaskFromTool },
+  subtasks: { fromToolCall: antigravitySubtaskFromTool, detached: true },
   capabilities: {
     canSetModel: true,
     canSetMode: true,

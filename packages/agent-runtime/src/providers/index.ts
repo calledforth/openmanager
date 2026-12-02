@@ -443,6 +443,13 @@ export function requireAcpConfig(
   return config
 }
 
+/** Whether a provider's own subagents run detached from the turn that
+ * started them (`SubtaskAdapter.detached`). False for an unknown provider. */
+export function providerSubtasksDetached(providerId: string): boolean {
+  const config = (providers as Readonly<Record<string, ProviderConfig | undefined>>)[providerId]
+  return !!config && config.kind !== 'codex' && config.subtasks?.detached === true
+}
+
 export const providers: Readonly<Record<ProviderId, ProviderConfig>> = {
   cursor,
   opencode,

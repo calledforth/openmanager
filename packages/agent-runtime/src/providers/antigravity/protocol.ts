@@ -41,6 +41,16 @@ export function boundText(value: string, limit = TOOL_TEXT_LIMIT): string {
   return detached(`${TOOL_TEXT_TRUNCATED}${tail}`)
 }
 
+/** Whether `kept` is `full` as a tool payload carries it: whole, or cut to
+ * its tail by `boundText` (marked). For matching what a call asked for
+ * against what its tool was given, when only the cut copy was seen. */
+export function sameToolText(kept: string, full: string): boolean {
+  if (kept === full) return true
+  if (!kept.startsWith(TOOL_TEXT_TRUNCATED)) return false
+  const tail = kept.slice(TOOL_TEXT_TRUNCATED.length)
+  return tail.length > 0 && full.length > tail.length && full.endsWith(tail)
+}
+
 /** The head of a long command line: its program and target come first. */
 export function boundCommandLine(value: string, limit = TOOL_TEXT_LIMIT): string {
   if (value.length <= limit) return value

@@ -253,18 +253,30 @@ async function readInbox(
   root: string,
   conversationId: string,
   skip?: ReadonlySet<string>,
-): Promise<{ messages: InboxMessage[]; complete: boolean }> {
+  budget?: { bytes: number },
+): Promise<{ messages: InboxMessage[]; complete: boolean; present: Set<string> }> {
   const directory = brain(conversationId, 'messages')
   const inbox = await managed(root, directory, 'directory')
-  if (!inbox) return { messages: [], complete: true }
+  if (!inbox) return { messages: [], complete: true, present: new Set() }
   const all = (await readdir(inbox.path).catch(() => undefined)) ?? undefined
-  if (!all) return { messages: [], complete: false }
+  if (!all) return { messages: [], complete: false, present: new Set() }
+  const present = new Set(all)
   const names = all
     .filter((name) => name.endsWith('.json') && name !== 'read.json' && !skip?.has(name))
     .sort()
   let complete = names.length <= MAX_MESSAGE_FILES
   const messages: InboxMessage[] = []
   for (const name of names.slice(0, MAX_MESSAGE_FILES)) {
+    // Within the poll's read budget; what is left waits for the next one.
+    if (budget) {
+      const info = await managed(root, [...directory, name], 'file')
+      if (!info) continue
+      if (budget.bytes < Math.min(info.size, MAX_RECORD_BYTES)) {
+        complete = false
+        break
+      }
+      budget.bytes -= Math.min(info.size, MAX_RECORD_BYTES)
+    }
     const read = await readJson(root, [...directory, name])
     if (read === null) continue
     if (read === 'unreadable') {
@@ -275,7 +287,7 @@ async function readInbox(
     if (message) messages.push(message)
   }
   messages.sort((left, right) => left.bornMs - right.bornMs)
-  return { messages, complete }
+  return { messages, complete, present }
 }
 
 /** "Swarm Worker (shard-1)" is how agy names worker `@shard-1`. */
@@ -308,6 +320,8 @@ type Child = {
   partial: Buffer
   file?: { ino: number; dev: number; size: number; mtimeMs: number }
   steps: Map<number, TranscriptStep>
+  /** Steps up to here belong to a run that settled: shown, and let go of. */
+  floor: number
   /** Entries already emitted, with what was said of each. */
   emitted: Map<string, { status?: string; output?: string; length?: number }>
   lastKind?: 'text' | 'thought' | 'tool'
@@ -364,6 +378,9 @@ export type AntigravityChildWatchOptions = {
   resolveTimeoutMs?: number
   /** This process's clock, for timeouts. */
   now?: () => number
+  /** How long a subagent may show no work at all before it is no longer
+   * followed (agy says nothing when one dies without a word). */
+  staleAfterMs?: number
   /** The files' clock, for comparing with when agy wrote them. */
   wallNow?: () => number
   /** When this process started, by the files' clock: a child older than it
@@ -385,6 +402,7 @@ export function createAntigravityChildWatch(
   const wallNow = options.wallNow ?? Date.now
   const processStartWall = options.processStartWall ?? wallNow()
   const resolveTimeoutMs = options.resolveTimeoutMs ?? 180_000
+  const staleAfterMs = options.staleAfterMs ?? 30 * 60_000
   const tasks = new Map<string, Task>()
   /** Every child conversation any launch was matched to, in this process. */
   const claimedEver = new Set<string>()
@@ -426,6 +444,7 @@ export function createAntigravityChildWatch(
     offset: 0,
     partial: Buffer.alloc(0),
     steps: new Map(),
+    floor: -1,
     emitted: new Map(),
     activeAt: now(),
     toolCalls: 0,
@@ -492,7 +511,7 @@ export function createAntigravityChildWatch(
 
   /** What a parent's child records say, new ones read (newest first, a
    * bounded number a poll), known ones kept. */
-  const readCandidates = async (root: string, parentId: string) => {
+  const readCandidates = async (root: string, parentId: string, budget: { bytes: number }) => {
     let known = candidates.get(parentId)
     if (!known) candidates.set(parentId, (known = new Map()))
     const directory = await managed(root, brain(parentId, 'subagents'), 'directory')
@@ -501,20 +520,23 @@ export function createAntigravityChildWatch(
       (name) =>
         name.endsWith('.json') && NATIVE_ID.test(name.slice(0, -5)) ? [name.slice(0, -5)] : [],
     )
-    const fresh: { id: string; mtimeMs: number }[] = []
+    const fresh: { id: string; mtimeMs: number; bornMs: number }[] = []
     for (const id of ids) {
       const entry = known.get(id)
       if (entry?.complete || claimedEver.has(id)) continue
       const info = await managed(root, brain(parentId, 'subagents', `${id}.json`), 'file')
-      if (info) fresh.push({ id, mtimeMs: info.mtimeMs })
+      if (info) fresh.push({ id, mtimeMs: info.mtimeMs, bornMs: info.bornMs })
     }
     fresh.sort((left, right) => right.mtimeMs - left.mtimeMs)
-    for (const { id } of fresh.slice(0, RECORDS_PER_POLL)) {
+    for (const { id, bornMs } of fresh.slice(0, RECORDS_PER_POLL)) {
+      if (budget.bytes <= 0) break
       const record = await readJson(root, brain(parentId, 'subagents', `${id}.json`))
       const previous = known.get(id)
+      // When its file was written, even if what it says cannot be read: an
+      // old torn record is old, and never a candidate (nor blocks one).
       const candidate: Candidate = {
         conversationId: id,
-        bornMs: Number.POSITIVE_INFINITY,
+        bornMs,
         complete: false,
         reads: (previous?.reads ?? 0) + 1,
       }
@@ -523,8 +545,8 @@ export function createAntigravityChildWatch(
         if (value.conversationId !== undefined && value.conversationId !== id) continue
         const descriptor = isRecord(value.subagentDescriptor) ? value.subagentDescriptor : {}
         if (trimmed(descriptor.role)) candidate.role = trimmed(descriptor.role)
-        candidate.bornMs = record.info.bornMs
-        const inbox = await readInbox(root, id)
+        candidate.bornMs = Math.min(bornMs, record.info.bornMs)
+        const inbox = await readInbox(root, id, undefined, budget)
         candidate.launch = inbox.messages.find(
           (message) =>
             message.sender === parentId &&
@@ -565,13 +587,13 @@ export function createAntigravityChildWatch(
 
   /** Find the conversations a launch started, from agy's records (see the
    * rule above). */
-  const resolve = async (root: string, task: Task) => {
+  const resolve = async (root: string, task: Task, budget: { bytes: number }) => {
     if (task.workerId) {
       if (!claimedEver.has(task.workerId)) adopt(task, childOf(task.workerId, task.launches[0]))
       task.workerId = undefined
       return
     }
-    const known = await readCandidates(root, task.parentId)
+    const known = await readCandidates(root, task.parentId, budget)
     // Not a child of an earlier process's, nor one already matched.
     const open = [...known.values()].filter(
       (candidate) =>
@@ -635,6 +657,8 @@ export function createAntigravityChildWatch(
     let inbox = inboxes.get(conversationId)
     if (!inbox) inboxes.set(conversationId, (inbox = { files: new Set(), bySender: new Map() }))
     const read = await readInbox(root, conversationId, inbox.files)
+    // Names of messages gone from the inbox need not be remembered.
+    for (const name of inbox.files) if (!read.present.has(name)) inbox.files.delete(name)
     for (const message of read.messages) {
       inbox.files.add(message.file)
       // A runtime notice about a child is filed under that child.
@@ -707,7 +731,7 @@ export function createAntigravityChildWatch(
     let changed = false
     for (const line of whole.toString('utf8').split('\n')) {
       const step = parseTranscriptLine(line)
-      if (!step) continue
+      if (!step || step.index <= child.floor) continue
       child.steps.set(step.index, step)
       changed = true
     }
@@ -910,9 +934,14 @@ export function createAntigravityChildWatch(
     task.settledAt = now()
     task.doneFor = 0
     task.stoppedAt = undefined
-    // Anything more a child wrote before it settled was this run's.
-    for (const child of task.children)
+    // Anything more a child wrote before it settled was this run's; what it
+    // did is shown, and only what comes after is read from here on.
+    for (const child of task.children) {
       inboxes.get(task.parentId)?.bySender.delete(child.conversationId)
+      child.floor = Math.max(child.floor, ...child.steps.keys())
+      child.steps.clear()
+      child.emitted.clear()
+    }
     const cancelled = task.children.length > 0 && task.children.every((child) => child.killed)
     const result = resultOf(task)
     const toolCalls = task.children.reduce((sum, child) => sum + child.toolCalls, 0)
@@ -1012,7 +1041,7 @@ export function createAntigravityChildWatch(
       const wanted = Math.max(1, task.launches.length)
       if (task.state === 'running' && task.children.length < wanted && root) {
         const before = task.children.length
-        await resolve(root, task)
+        await resolve(root, task, budget)
         if (task.refused) {
           giveUp(task, reports, task.refused)
           continue
@@ -1095,6 +1124,17 @@ export function createAntigravityChildWatch(
         continue
       }
       task.doneFor = 0
+      // Nothing from it at all for a long while: no longer followed.
+      const lastActive = Math.max(task.startedAt, ...task.children.map((child) => child.activeAt))
+      if (now() - lastActive > staleAfterMs) {
+        end(
+          task,
+          reports,
+          'interrupted',
+          `Antigravity's records showed no work from it for ${Math.round(staleAfterMs / 60_000)} minutes, so it is no longer followed.`,
+        )
+        continue
+      }
       // Its turn was stopped, and since then it has done nothing at all.
       if (
         task.stoppedAt !== undefined &&
