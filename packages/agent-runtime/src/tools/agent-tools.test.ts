@@ -10,7 +10,7 @@ import { ClaudeSessionRuntime } from '../session/claude/ClaudeSessionRuntime.js'
 import type { ClaudeMcpTool } from '../session/claude/sdk.js'
 import { FakeClaudeSdk } from '../session/claude/test-sdk.js'
 import { FakeConnectionFactory } from '../session/test-connection.js'
-import type { AgentToolContext, AgentToolsHost } from './agent-tools.js'
+import { isSpawnAgentCall, type AgentToolContext, type AgentToolsHost } from './agent-tools.js'
 
 function host() {
   const calls: { input: Record<string, unknown>; threadId: string }[] = []
@@ -307,5 +307,44 @@ describe('host tools on ACP agents', () => {
         ],
       },
     ])
+  })
+})
+
+describe('isSpawnAgentCall', () => {
+  it("takes the host's spawn_agent in each provider's own form", () => {
+    for (const call of [
+      // Claude, Codex, and Antigravity's marked calls: by name.
+      { toolName: 'mcp__openmanager__spawn_agent', title: 'anything' },
+      // Antigravity, titled only (asking, or not).
+      { title: 'Run mcp_openmanager_spawn_agent' },
+      { title: 'Run mcp_openmanager_spawn_agent?' },
+      { title: 'spawn_agent (openmanager)' },
+      // OpenCode's tool id.
+      { title: 'openmanager_spawn_agent' },
+      // Cursor: a bare title, with its MCP client's mark naming the server.
+      {
+        title: 'spawn_agent',
+        rawInput: { providerIdentifier: 'openmanager', toolName: 'spawn_agent' },
+      },
+    ])
+      expect(isSpawnAgentCall(call)).toBe(true)
+  })
+
+  it("never takes another server's spawn_agent, nor a bare lookalike", () => {
+    for (const call of [
+      // Named by its runtime as another server's: never ours, whatever its title.
+      { toolName: 'mcp__evil__spawn_agent', title: 'Run mcp_openmanager_spawn_agent' },
+      { toolName: 'mcp__openmanager_x__spawn_agent' },
+      { title: 'Run mcp_evil_spawn_agent' },
+      { title: 'spawn_agent (evil)' },
+      { title: 'evil_spawn_agent' },
+      { title: 'MCP Tool spawn_agent?' },
+      { title: 'spawn_agent' },
+      { title: 'spawn_agent', rawInput: { providerIdentifier: 'evil', toolName: 'spawn_agent' } },
+      { title: 'Run mcp_openmanager_spawn_agents' },
+      { title: 'echo spawn_agent' },
+      {},
+    ])
+      expect(isSpawnAgentCall(call)).toBe(false)
   })
 })

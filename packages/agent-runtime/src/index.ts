@@ -16,7 +16,12 @@ export type {
   InteractionResolution,
   InteractionSettlement,
 } from './core/InteractionBroker.js'
-export { AuthRequiredError, CapabilityMissingError, SessionUnknownError } from './core/errors.js'
+export {
+  AuthRequiredError,
+  CapabilityMissingError,
+  ProviderHeldError,
+  SessionUnknownError,
+} from './core/errors.js'
 export {
   PROVIDER_CATALOG_REFRESH_INTERVAL_MS,
   PROVIDER_CATALOG_TIMEOUT_MS,
@@ -114,6 +119,7 @@ export {
   antigravity,
   cursor,
   opencode,
+  providerSubtasksDetached,
   providers,
   requireAcpConfig,
 } from './providers/index.js'
@@ -179,12 +185,31 @@ export {
   antigravitySessionAdapter,
   isAntigravitySignInRequired,
   prepareAntigravityProfile,
+  sameToolText,
   type AntigravityProfilePaths,
+  ANTIGRAVITY_SIGN_IN_HINT,
+  antigravityIsolationVars,
+  antigravityTokenPath,
+  AntigravityAuthController,
+  AntigravityAuthError,
+  readAntigravitySignInStatus,
+  type AntigravityAuthErrorCode,
+  type AntigravityLogin,
+  type AntigravityLoginPhase,
+  type AntigravityLoginResult,
+  type AntigravityLoginSnapshot,
+  type AntigravitySignInStatus,
+  type AntigravitySignOutResult,
 } from './providers/antigravity/index.js'
 export { findOnPath, resolveAcpLaunch, resolveStateDir } from './providers/acp-launch.js'
 export { projectAgentEvent, ToolCallTracker } from './protocol/projectAgentEvent.js'
 export type { ProtocolEventContext } from './protocol/projectAgentEvent.js'
-export { callAgentTool, claudeToolName, serveAgentToolsHttp } from './tools/agent-tools.js'
+export {
+  callAgentTool,
+  claudeToolName,
+  isSpawnAgentCall,
+  serveAgentToolsHttp,
+} from './tools/agent-tools.js'
 export type {
   AgentTool,
   AgentToolContext,

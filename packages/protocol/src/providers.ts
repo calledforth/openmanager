@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CommandEnvelopeSchema, EventEnvelopeSchema, ResponseEnvelopeSchema } from './envelopes.js'
 import { EntityIdSchema, TimestampSchema } from './domains.js'
+import { ProviderSignInSchema } from './provider-auth.js'
 
 export const PROVIDER_DISCOVERY_CAPABILITY = 'provider.discovery' as const
 export const PROVIDER_HEALTH_CAPABILITY = 'provider.health' as const
@@ -130,6 +131,8 @@ export const ProviderBootstrapSchema = z.strictObject({
   capabilities: ProviderCapabilitiesSchema,
   health: ProviderHealthSchema,
   limits: ProviderLimitsSchema,
+  /** Present when a client can sign the provider in (`provider.auth.*`). */
+  signIn: ProviderSignInSchema.optional(),
 })
 
 export const ProviderBootstrapListSchema = z

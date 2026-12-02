@@ -9,6 +9,7 @@ import { SectionLabel } from '../ui/chrome'
 import { ProviderMark } from '../ui/ProviderMark'
 import { GroupNote, RoundAction } from './DevicesSection'
 import { providerHealthRows } from './providers'
+import { ProviderSignInRows } from './ProviderSignInRows'
 import { Dot, SettingsRow } from './SettingsRow'
 
 function toneColor(theme: PhoneTheme, tone: ProviderHealthTone): string {
@@ -62,6 +63,13 @@ export function ProvidersSection() {
               ) : null}
             </View>
           }
+        />
+      ))}
+      {rows.map((row) => (
+        <ProviderSignInRows
+          key={`sign-in:${row.providerId}`}
+          providerId={row.providerId}
+          displayName={platform.providerDisplayName(row.providerId as never)}
         />
       ))}
       {platform.error ? <GroupNote words={platform.error} tone="error" /> : null}

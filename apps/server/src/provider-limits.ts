@@ -259,6 +259,12 @@ export function createProviderLimits(deps: ProviderLimitsDeps) {
   return {
     get,
 
+    /** The provider was signed in again, perhaps to another account, while
+     * health reads "signed in" before and after (an in-app sign-in): forget
+     * the reading and read afresh, after any read still running for the
+     * account before. */
+    accountChanged,
+
     onChanged(listener: (event: ReturnType<typeof limitsEvent>) => void) {
       listeners.add(listener)
       return () => listeners.delete(listener)

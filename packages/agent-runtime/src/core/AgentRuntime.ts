@@ -58,7 +58,7 @@ import type { SessionRuntimeEntry } from '../session/SessionRuntimeRegistry.js'
 import { isRuntimeAlive } from '../session/lifecycle.js'
 import { InteractionBroker, type InteractionSettlement } from './InteractionBroker.js'
 import { PermissionBroker } from './PermissionBroker.js'
-import { CapabilityMissingError } from './errors.js'
+import { CapabilityMissingError, ProviderHeldError } from './errors.js'
 import {
   ProviderHealthMonitor,
   type ProviderHealthMonitorDeps,
@@ -856,11 +856,17 @@ export class AgentRuntime {
    * read takes up to a minute and must not sit on a runtime a turn is using.
    * `unsupported` for a provider whose probe has no route to its limits. */
   async readUsageLimits(args: RuntimeRoute): Promise<UsageLimitsResult> {
+    // A usage read starts the provider's CLI on the stored sign-in too.
+    this.assertNotHeld(args.providerId)
     const probe = this.probeRuntime(args, false)
+    const reads = this.usageReads.get(args.providerId) ?? new Set<ProbeRuntime>()
+    reads.add(probe)
+    this.usageReads.set(args.providerId, reads)
     try {
       if (!probe.readUsageLimits) return { outcome: 'unsupported' }
       return await probe.readUsageLimits()
     } finally {
+      reads.delete(probe)
       await probe.dispose()
     }
   }
@@ -1086,6 +1092,16 @@ export class AgentRuntime {
     this.rememberCwd(args)
     const rebound = await this.rebind(args)
     if (rebound) return rebound
+    // Only a spawn is refused on a held provider: a live process in the same
+    // folder is reused, and a rebind (above) starts nothing. A live process in
+    // another folder would be replaced by a new one, which is a spawn.
+    const live = this.registry.get(args.threadId)
+    const reused =
+      live !== undefined &&
+      live.providerId === args.providerId &&
+      live.cwd === args.cwd &&
+      isRuntimeAlive(live.runtime.phase)
+    if (!reused) this.assertNotHeld(args.providerId)
     const instructions = this.instructionsFor(args)
     try {
       const started = await this.registry.ensureStarted({
@@ -1428,6 +1444,66 @@ export class AgentRuntime {
     await entry.runtime.stopSubtask(args.taskId)
   }
 
+  /** Stop every live session process of a provider, for a change that
+   * pulls the ground from under them (a sign-in or sign-out replacing the
+   * credential they started with). A turn in flight is stopped with it.
+   * Threads stay: each respawns and resumes on its next use. Starts still
+   * opening are waited for and stopped too. Resolves with how many were
+   * stopped. Pair with `holdProvider`, or a client can start a session again
+   * before the change is done. */
+  async stopProviderRuntimes(providerId: ProviderId): Promise<number> {
+    // Only this provider's starts: another provider's slow start is none of
+    // a sign-in's business, and waiting on it would hold the sign-in up.
+    const openings = [...this.opening].flatMap(([threadId, opening]) =>
+      this.threadProviders.get(threadId) === providerId ? [opening] : [],
+    )
+    await Promise.all(openings.map((opening) => opening.catch(() => undefined)))
+    // A usage read already running (Antigravity's `/usage` print) runs the
+    // CLI on the stored sign-in too: end it, and wait until its process is
+    // gone, so a sign-out never runs beside it.
+    await Promise.all(
+      [...(this.usageReads.get(providerId) ?? [])].map((probe) =>
+        probe.dispose().catch(() => undefined),
+      ),
+    )
+    const entries = this.registry.forProvider(providerId)
+    await Promise.all(
+      entries.map((entry) =>
+        this.registry.remove(entry.threadId, { reason: 'credential_changed' }),
+      ),
+    )
+    return entries.length
+  }
+
+  /** Refuse every new session (and usage read) on a provider until the
+   * returned release is called: `ProviderHeldError` with `message`, which a
+   * retry after the change gets past. Holds nest; the provider opens again
+   * once every hold is released. Release is idempotent. Live processes are
+   * not touched; stop them with `stopProviderRuntimes` once held. */
+  holdProvider(providerId: ProviderId, message: string): () => void {
+    const holds = this.holds.get(providerId) ?? []
+    const hold = { message }
+    this.holds.set(providerId, [...holds, hold])
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const rest = (this.holds.get(providerId) ?? []).filter((item) => item !== hold)
+      if (rest.length > 0) this.holds.set(providerId, rest)
+      else this.holds.delete(providerId)
+    }
+  }
+
+  /** Whether `holdProvider` holds the provider now. */
+  isProviderHeld(providerId: ProviderId): boolean {
+    return this.holds.has(providerId)
+  }
+
+  private assertNotHeld(providerId: ProviderId): void {
+    const hold = this.holds.get(providerId)?.at(-1)
+    if (hold) throw new ProviderHeldError(providerId, hold.message)
+  }
+
   /** The thread is gone for good — the user deleted the session.
    *
    * Stops its process now rather than leaving a CLI holding a session nobody
@@ -1515,6 +1591,10 @@ export class AgentRuntime {
 
   /** Opens in flight per thread, from before they reach the registry. */
   private readonly opening = new Map<string, Promise<unknown>>()
+  /** Usage reads in progress, by provider: `stopProviderRuntimes` ends them. */
+  private readonly usageReads = new Map<ProviderId, Set<ProbeRuntime>>()
+  /** `holdProvider`'s holds, by provider, newest last. */
+  private readonly holds = new Map<ProviderId, Array<{ message: string }>>()
 
   // Permissions and raw extension requests live entirely in the app-wide
   // brokers, keyed by requestId; only questions and plans need the runtime that

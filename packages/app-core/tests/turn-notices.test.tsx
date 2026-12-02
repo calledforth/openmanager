@@ -161,6 +161,23 @@ describe('notice and failure wording', () => {
     expect(copy.action?.label).toBe(label)
   })
 
+  it("lets a sign-in failure's own instruction stand alone", () => {
+    const failure = {
+      message: 'Authentication required',
+      reason: 'authentication_required' as const,
+      action: 'sign_in' as const,
+      detail: 'Sign in from Settings → Providers → Antigravity → Sign in with Google.',
+    }
+    const copy = describeFailure(failure, 'Antigravity')
+    expect(copy.detail).toBe(failure.detail)
+    // The generic "on the machine running this environment" would contradict it.
+    expect(copy.guidance).toBeUndefined()
+    expect(copy.action?.label).toBe('Retry')
+    const unsendable = describeFailure(failure, 'Antigravity', new Date(), false)
+    expect(unsendable.guidance).toBe('Once signed in, send your message again.')
+    expect(unsendable.detail).toBe(failure.detail)
+  })
+
   it('says when a usage limit resets', () => {
     const now = new Date('2026-10-09T10:00:00')
     expect(

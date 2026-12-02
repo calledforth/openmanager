@@ -21,7 +21,11 @@ questions and permission prompts, and pick up where you left off, from any devic
 
 - The **environment server** runs on the machine where your code lives. It owns
   your projects, starts the agent CLIs, and stores sessions and history in a
-  local SQLite database. Your code and provider logins never leave that machine.
+  local SQLite database. Your code stays on that machine, and so do the
+  providers' stored sign-ins: OpenManager never reads them. Signing a provider
+  in from the app (Antigravity) relays Google's sign-in link to your device and
+  the one-time code you paste back to the CLI on that machine; the code passes
+  through the app, the sign-in it creates does not.
 - The **web app** is the client. It connects to one or more environments.
 - Other devices (a phone, another laptop) join by **pairing**: create a link or
   QR code in Settings → Devices and open it on the new device.

@@ -46,6 +46,11 @@ export type SubtaskAdapter = {
   /** Extension methods carrying subtask metadata (e.g. cursor/task). The parsed
    * update is emitted and, for requests, the wire is acked `{}` immediately. */
   fromExtension?: Record<string, (params: unknown) => SubtaskUpdate | undefined>
+  /** The provider's subagents run detached: the call that starts one ends at
+   * once and the turn can end before they do, their ends learned later
+   * (Antigravity). A host keeps a child session of its own on such a provider
+   * from settling until they have (docs/decisions/subagents.md). */
+  detached?: boolean
 }
 export const subtaskStatusFromTool = (status?: ToolCallStatus): SubtaskStatus | undefined => {
   if (!status) return undefined
