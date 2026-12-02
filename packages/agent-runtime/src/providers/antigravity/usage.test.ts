@@ -255,7 +255,7 @@ describe('readAntigravityUsage', () => {
     expect(run.cwd).toBe(join(root, 'usage-cwd'))
     expect(existsSync(run.cwd)).toBe(true)
     expect(run.env.HOME).toBe(root)
-    expect(run.env.XDG_CONFIG_HOME).toBe('/home/me/.config')
+    expect(run.env.XDG_CONFIG_HOME).toBe(join('/home/me', '.config'))
     expect(run.env.GEMINI_HOME).toBe(geminiDir)
     expect(run.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
     expect(run.env.GEMINI_API_KEY).toBeUndefined()
