@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import type { HostDeps } from '../../host.js'
+import { windowsCommandLine } from '../../session/ChildProcessConnection.js'
+import { findOnPath } from '../acp-launch.js'
 import {
   ChildProcessLifecycle,
   treeKiller,
@@ -430,36 +432,24 @@ export function sanitizeAntigravityDetail(text: string, secrets: readonly string
 // ---------------------------------------------------------------------------
 // Spawning
 
-/** `cmd.exe` metacharacters, as `codex/CodexAppServerClient.ts` escapes them
- * (the cross-spawn rules). Only a `.cmd`/`.bat` shim goes through a shell;
- * `agy.exe` is spawned directly. */
-const CMD_META = /([()\][%!^"`<>&|;, *?])/g
-
-function escapeCmdArgument(arg: string): string {
-  let quoted = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')
-  quoted = `"${quoted}"`
-  return quoted.replace(CMD_META, '^$1').replace(CMD_META, '^$1')
-}
-
-function escapeCmdCommand(command: string): string {
-  return command.replace(CMD_META, '^$1')
-}
-
-/** The command and arguments to spawn, shell-wrapped only where Windows needs
- * it. Exported for tests. */
+/** The command and arguments to spawn, resolved and quoted as the provider's
+ * own processes are: on Windows the binary is looked up on PATH with PATHEXT
+ * (`findOnPath`, so an `agy.cmd` wins over an extensionless npm shell shim,
+ * as for `agy --version` in `versionCommand`), and a `.cmd`/`.bat` goes
+ * through `cmd.exe` with the line `windowsCommandLine` builds for sessions.
+ * Anything else, `agy.exe` included, is spawned directly. Exported for tests. */
 export function antigravitySpawnCommand(
   binaryPath: string,
   args: readonly string[],
   platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv = process.env,
 ): { command: string; args: string[]; shell: boolean } {
-  if (platform === 'win32' && /\.(cmd|bat)$/i.test(binaryPath)) {
-    return {
-      command: [escapeCmdCommand(binaryPath), ...args.map(escapeCmdArgument)].join(' '),
-      args: [],
-      shell: true,
-    }
+  if (platform !== 'win32') return { command: binaryPath, args: [...args], shell: false }
+  const resolved = findOnPath(binaryPath, env, platform) ?? binaryPath
+  if (/\.(cmd|bat)$/i.test(resolved)) {
+    return { command: windowsCommandLine(resolved, args), args: [], shell: true }
   }
-  return { command: binaryPath, args: [...args], shell: false }
+  return { command: resolved, args: [...args], shell: false }
 }
 
 const defaultSpawn: AntigravitySpawn = (command, args, options) =>
@@ -722,14 +712,20 @@ export class AntigravityAuthController {
     baseEnv: NodeJS.ProcessEnv,
   ): Promise<void> {
     const cwd = await mkdtemp(join(this.tempDir, 'openmanager-antigravity-logout-'))
-    const spec = antigravitySpawnCommand(binaryPath, antigravityAcpArgs(geminiDir), this.platform)
+    const env = antigravityLoginEnv({ baseEnv, geminiDir })
+    const spec = antigravitySpawnCommand(
+      binaryPath,
+      antigravityAcpArgs(geminiDir),
+      this.platform,
+      env,
+    )
     let lifecycle: ChildProcessLifecycle | undefined
     let timer: NodeJS.Timeout | undefined
     try {
       const child = this.spawn(spec.command, spec.args, {
         cwd,
         // No display: logout opens nothing.
-        env: antigravityLoginEnv({ baseEnv, geminiDir }),
+        env,
         shell: spec.shell,
       })
       lifecycle = new ChildProcessLifecycle(child, {
@@ -873,6 +869,7 @@ class LoginFlow implements AntigravityLogin {
       options.binaryPath,
       [...antigravityAcpArgs(options.geminiDir), '--login'],
       options.platform,
+      options.env,
     )
     let child: AntigravityChildProcess
     try {

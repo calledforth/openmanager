@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostLogEntry } from '../../host.js'
 import { ANTIGRAVITY_ACP_AUTH_PREFIX } from './login-url.js'
+import { windowsCommandLine } from '../../session/ChildProcessConnection.js'
 import {
   INVALID_GRANT_OUTPUT,
   NO_CODE_OUTPUT,
@@ -203,17 +204,33 @@ describe('antigravitySpawnCommand', () => {
     expect(antigravitySpawnCommand('/usr/bin/agy', ['acp'], 'linux').shell).toBe(false)
   })
 
-  it('escapes a .cmd shim and every argument for cmd.exe', () => {
-    const spec = antigravitySpawnCommand(
-      'C:\\Program Files\\agy\\agy.cmd',
-      ['acp', '--gemini-dir', 'C:\\Users\\A & B\\profile'],
-      'win32',
-    )
+  it('runs a .cmd shim through cmd.exe with the line sessions use', () => {
+    const args = ['acp', '--gemini-dir', 'C:\\Users\\A & B\\profile']
+    const spec = antigravitySpawnCommand('C:\\Program Files\\agy\\agy.cmd', args, 'win32', {})
+    expect(spec).toEqual({
+      command: windowsCommandLine('C:\\Program Files\\agy\\agy.cmd', args),
+      args: [],
+      shell: true,
+    })
+    // The profile path stays one argument, and `&` runs nothing.
+    expect(spec.command).toContain('"C:\\Users\\A & B\\profile"')
+  })
+
+  it('finds agy on PATH the way the provider does, preferring agy.cmd to an npm shell shim', async () => {
+    const bin = join(root, 'bin')
+    await mkdir(bin, { recursive: true })
+    await writeFile(join(bin, 'agy'), '#!/bin/sh\n')
+    await writeFile(join(bin, 'agy.cmd'), '@echo off\r\n')
+    const spec = antigravitySpawnCommand('agy', ['acp'], 'win32', {
+      Path: bin,
+      PATHEXT: '.EXE;.CMD',
+    })
     expect(spec.shell).toBe(true)
-    expect(spec.args).toEqual([])
-    expect(spec.command).toBe(
-      'C:\\Program^ Files\\agy\\agy.cmd ^^^"acp^^^" ^^^"--gemini-dir^^^" ^^^"C:\\Users\\A^^^ ^^^&^^^ B\\profile^^^"',
-    )
+    expect(spec.command).toBe(windowsCommandLine(join(bin, 'agy.cmd'), ['acp']))
+    await writeFile(join(bin, 'agy.exe'), '')
+    expect(
+      antigravitySpawnCommand('agy', ['acp'], 'win32', { Path: bin, PATHEXT: '.EXE;.CMD' }),
+    ).toEqual({ command: join(bin, 'agy.exe'), args: ['acp'], shell: false })
   })
 })
 
