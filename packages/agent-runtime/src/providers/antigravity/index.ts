@@ -1,4 +1,6 @@
+import { resolveStateDir } from '../acp-launch.js'
 import type { AcpProviderConfig, AcpSessionAdapter } from '../index.js'
+import { createAntigravityChildWatch, type AntigravityChildWatchOptions } from './children.js'
 import { createClientReadRepair, readClientTextFile } from './files.js'
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
@@ -27,6 +29,7 @@ import {
   isAntigravityQuestionRequest,
   normalizeAntigravityToolUpdate,
 } from './protocol.js'
+import { antigravitySubtaskFromTool } from './subagents.js'
 import {
   antigravityHandshake,
   createAntigravityTurnTracker,
@@ -34,6 +37,7 @@ import {
 } from './usage.js'
 
 export { ANTIGRAVITY_DEFAULT_MODEL } from './models.js'
+export { sameToolText } from './protocol.js'
 export { ANTIGRAVITY_USAGE_READ_ENV } from './usage.js'
 export {
   ANTIGRAVITY_APP_DATA_DIR,
@@ -87,18 +91,17 @@ export function isAntigravitySignInRequired(
   )
 }
 
-/** Per-process quirks: tool payloads bounded and lifted into OpenManager's
- * fields, the checklist as a plan, served reads reported complete, questions
- * asked through the permission method put as questions. */
 /** The name the app knows the host's MCP server by. */
 const HOST_DISPLAY_NAME = 'openmanager'
 
-export function antigravitySessionAdapter(context: {
-  cwd: string
-  hostServerName?: string
-  hostDisplayName?: string
-  stateDir?: string
-}): AcpSessionAdapter {
+/** Per-process quirks: tool payloads bounded and lifted into OpenManager's
+ * fields, the checklist as a plan, served reads reported complete, questions
+ * asked through the permission method put as questions, and agy's own
+ * subagents followed through its records in the profile (`children.ts`). */
+export function antigravitySessionAdapter(
+  context: { cwd: string; hostServerName?: string; hostDisplayName?: string; stateDir?: string },
+  options: { childWatch?: Omit<AntigravityChildWatchOptions, 'geminiDir'> } = {},
+): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
   const turns = createAntigravityTurnTracker()
@@ -145,6 +148,10 @@ export function antigravitySessionAdapter(context: {
     handshake: antigravityHandshake,
     turnStarting: turns.turnStarting,
     turnOutcome: turns.turnOutcome,
+    subtaskWatch: createAntigravityChildWatch({
+      geminiDir: antigravityProfilePaths(resolveStateDir(context.stateDir)).geminiDir,
+      ...options.childWatch,
+    }),
   }
 }
 
@@ -221,11 +228,15 @@ export const antigravity: AcpProviderConfig = {
   // process of its own unless the CLI's `/usage` can be trusted to read the
   // same sign-in (./usage.ts).
   usageLimits: { read: (deps) => readAntigravityUsage(deps) },
-  session: antigravitySessionAdapter,
+  session: (context) => antigravitySessionAdapter(context),
   // agy tells MCP servers apart by name only, and reads servers from many
   // places a project or plugin can add one to; a name drawn per process is
   // one none of them can take or imitate.
   hostToolServerName: 'random',
+  // agy's own subagents (`invoke_subagent`, `swarm` workers): one record per
+  // launching call; their work is read from agy's records by the session's
+  // `subtaskWatch`. See docs/decisions/antigravity.md, Subagents.
+  subtasks: { fromToolCall: antigravitySubtaskFromTool, detached: true },
   capabilities: {
     canSetModel: true,
     canSetMode: true,
@@ -246,8 +257,7 @@ export const antigravity: AcpProviderConfig = {
     supportsPermissionRequests: true,
     supportsAuthentication: true,
     supportsThoughtStreaming: true,
-    // Native subagents are mapped by a later change (`subtasks`).
-    supportsSubtasks: false,
+    supportsSubtasks: true,
     supportsExtensions: false,
     supportsQuestions: true,
     // A command agy keeps running past a turn, and its own reply when it

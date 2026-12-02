@@ -119,6 +119,7 @@ export {
   antigravity,
   cursor,
   opencode,
+  providerSubtasksDetached,
   providers,
   requireAcpConfig,
 } from './providers/index.js'
@@ -184,6 +185,7 @@ export {
   antigravitySessionAdapter,
   isAntigravitySignInRequired,
   prepareAntigravityProfile,
+  sameToolText,
   type AntigravityProfilePaths,
   ANTIGRAVITY_SIGN_IN_HINT,
   antigravityIsolationVars,
@@ -202,7 +204,12 @@ export {
 export { findOnPath, resolveAcpLaunch, resolveStateDir } from './providers/acp-launch.js'
 export { projectAgentEvent, ToolCallTracker } from './protocol/projectAgentEvent.js'
 export type { ProtocolEventContext } from './protocol/projectAgentEvent.js'
-export { callAgentTool, claudeToolName, serveAgentToolsHttp } from './tools/agent-tools.js'
+export {
+  callAgentTool,
+  claudeToolName,
+  isSpawnAgentCall,
+  serveAgentToolsHttp,
+} from './tools/agent-tools.js'
 export type {
   AgentTool,
   AgentToolContext,

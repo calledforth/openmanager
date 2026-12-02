@@ -363,6 +363,189 @@ until the next check. (Reporting "unknown" instead left the provider unavailable
 after each restart.) An explicit `provider.probe` still runs the full handshake. Handshake budgets
 are generous (`timeouts`): a cold first start of the bundle can take a minute.
 
+## Subagents
+
+### What agy says about a child
+
+Nothing over ACP beyond the call that starts it. This is T3 Code's reading
+of agy (its `AntigravityChildWork` and fixtures, 1.4.5 to 1.5.19), and the
+1.5.21 binary carries the same record names (`invoke_subagent`,
+`manage_subagents`, `SUBAGENT_STATE_ALIVE`/`KILLED`, the "has gone idle"
+notice, `.system_generated/subagents`, `swarm/members.json`). There are no
+child session ids in `_meta` and no `session/update` stream for a child
+session. The parent's stream carries `invoke_subagent` (`Run invoke_subagent`,
+auto-approved, input `{TypeName, Role, Prompt}`; `Run invoke_subagent?` when it
+asks first; the batch `{Subagents: [...]}` and `Running start_subagent` of
+earlier releases) or `swarm` with `action: "add"` (output
+`{conversation_id, name}` for one worker). The call completes as soon as the
+child starts; the child runs on, detached, as a conversation of its own that
+agy writes under the profile:
+
+    <geminiDir>/<app data dir>/brain/<conversation>/.system_generated/
+      logs/transcript.jsonl   one step a line: planner steps (thinking, text,
+                              tool calls with JSON-text arguments), then each
+                              call's result step
+      messages/<id>.json      the conversation's inbox
+      subagents/<child>.json  {conversationId, state, subagentDescriptor}
+      swarm/members.json      the swarm roster (worker, wake_mode, killed)
+
+`<app data dir>` is `ANTIGRAVITY_APP_DATA_DIR` (`antigravity-cli`). T3 ran agy with
+`--app-data-dir antigravity-acp` and found `brain/` beneath it; that it follows the directory
+here too is assumed, not yet seen.
+
+The child's inbox holds the message that launched it, naming the launching
+call's id (`sourceMetadata.tool.toolCall.id`). A child ends by writing to its
+parent's inbox, or the runtime writes "Subagent <id> has gone idle. This was
+the subagent's most recent response: ..." for it; `manage_subagents(kill)`
+only sets its record's `state` to `SUBAGENT_STATE_KILLED`; a swarm worker's
+roster entry says whether it works, is parked (`wake_mode` mentions/anything),
+stopped or killed.
+
+### How OpenManager follows them
+
+- **Record.** `subtasks.fromToolCall` (`antigravitySubtaskFromTool`) claims a
+  launch call as one record, keyed by the call's id for its whole life
+  (docs/decisions/subagents.md, Identity): title the role (`@name` for a
+  worker, the roles joined for a batch), prompt, `agentType` the `TypeName`
+  (or "swarm worker"), the worker's model. It is `running` from the first
+  frame; a later frame of the call never restates the status, except a launch
+  that failed (refused, say). An MCP server's tool of the same name is never a
+  launch (`mcp__` names).
+- **Work.** A generic ACP hook, `AcpSessionAdapter.subtaskWatch`: the runtime
+  tells the watch of each subagent it reports and, while the watch follows
+  any, polls it (1.5 s) and emits what it finds tagged with `subtaskId`.
+  Antigravity's watch (`createAntigravityChildWatch`, `children.ts`) finds the
+  child (see Matching), reads its transcript on from where it last read
+  (its last 256 KB when it is first read, or when the file shrank or was
+  replaced; 512 KB a poll for all children together), and turns each step
+  into thinking, text and tool calls with their results
+  (`transcriptEntries`). Edit bodies are left out, as everywhere. A batch's
+  children share the card; each one's text is headed with its role.
+- **Matching.** One subagent's work shown on another's card is far worse than
+  none shown, so a child is matched only when that is certain:
+  - by agy's own id for the launching call, named in the child's launch
+    message. Two children naming one call that started a single child are
+    refused, with a reason. A batch or `swarm add` with more workers keeps
+    taking the ones that appear later;
+  - by its text only for a launch whose ACP id cannot be agy's (one first
+    seen asking, `Run invoke_subagent?`; a child's own launch), never on the
+    first two polls, only when role and prompt both match (from the call's
+    recorded arguments when agy recorded them), exactly one child fits, no
+    child of that conversation is unreadable, no other launch says the same,
+    and the child was written no earlier than 15 s before the launch went
+    ahead;
+  - never a child written before this process started, nor one matched
+    before.
+
+  A launch waiting on approval is not matched until it is approved, and its
+  three minutes start then. A launch never matched is ended with a reason
+  saying its work cannot be shown. More than 64 followed at once are ended
+  likewise.
+- **End.** A report in the parent's inbox (or the idle notice) settles the
+  record `completed` with the report as its answer; a killed child is
+  `cancelled`. It waits one more poll after the report so the transcript's
+  last steps land first; a tool call still open then did not finish and is
+  marked failed.
+- **Background.** When the session's turn ends with a child still at work,
+  the runtime says it is `background` before the turn's end, so the host lets
+  it run on. Whether agy's cancel stops the subagents a turn started is not
+  known: when the user stops a turn, the ones that turn started are followed
+  on in the background and their records say how they end (a report, the
+  idle notice, `KILLED`); one that has done nothing for two minutes since is
+  ended `interrupted`. Subagents of earlier turns are not touched. One still
+  waiting on its approval never started and is ended. A process that exits
+  takes them with it, and the host ends their records on its exit. While any
+  runs in the background the session's runtime reports itself `busy`, so the
+  registry neither reaps it for idleness nor evicts it for room (which would
+  end them); an explicit stop, a sign-in change and shutdown still stop it,
+  and the watch's own cut-off (no work for 30 minutes) bounds it. A host
+  listener that throws on one of their reports is logged; the follower goes
+  on. What a child's transcript keeps in memory is bounded: each step's text
+  and arguments as a chat shows them, 4 MB of steps a child, and a line longer
+  than 2 MB is skipped whole rather than held while it grows.
+- **More work.** A message the parent sends a settled child
+  (`send_message`) shows in its transcript: the record runs again with that
+  message as the run's prompt, and the next report settles it again; a
+  report left over from before that is dropped. Only a message whose
+  `sender=` is the parent counts: one from the child's own subagent or
+  another agent is shown on its page as a notice, saying whose, and revives
+  nothing. A message to a running child is shown as a notice too. Settled
+  ones are looked at only while the parent's turn runs, and for 30 s after.
+- **Nested.** A child's own `invoke_subagent` call is a nested record under
+  it (`parentTaskId`, depth + 1), in place of that call in the child's page,
+  found by its text among the child's own children; followed to depth 3.
+- **Swarm tools.** `post_message`, `read_board`, `swarm_wait` and the other
+  `swarm` actions stay ordinary tool calls of whoever made them (the session,
+  or a child on its page), titled for what they do ("Post to #review",
+  "Add 3 swarm workers (@shard-1..3)"); the title rewrite leaves
+  `_meta.antigravity.swarm` naming the tool and action. Workers are followed
+  by the roster, not by their board notices.
+- **Stop.** agy offers no way to stop one child from outside (only the
+  agent's own `manage_subagents`), so records are `stoppable: false`, and no
+  child is a session a person can prompt (`promptable: false`).
+- **Safety.** Read-only, bounded (1 MB a record, 256 inbox files, 64 child
+  records parsed a poll, newest first, each once; 64 followed subagents),
+  every path checked to be exactly where it says with no link on the way (a
+  link could name another child's records), and opened without following a
+  link, its handle checked to be the file that was checked. A record that
+  does not parse is read as absent. Conversation ids must be plain
+  (`[A-Za-z0-9-]`).
+
+### What stays on the parent
+
+agy asks for a child's permissions, and serves a child's `client_view_file`
+reads, on the parent's own ACP session with nothing saying which child asked;
+they show in the parent chat. So no such request is filed as a subagent's.
+One raised after the parent's turn ended (a background child's, say) is
+declined at once (`quirks.cancelPermissionsOutsideTurn`), whatever would
+answer it in a turn (the host's tools, Full access: no one is there to see
+what is allowed), and a warning notice says so on the page of each subagent
+then running in the background (saying it may have been that one, or one of
+several). A subagent's answer reaches the parent agent
+inside agy, which wakes the parent with no prompt open; that reply is not
+shown (see Not done here), though the answer is on the card.
+
+A child that calls the host's MCP tools does so through the parent's own
+bridge, so the host takes it for the parent: it can start, wait on, message
+and stop the parent's `spawn_agent` children, and what it starts is filed as
+the parent's. Nothing tells the two apart; it is no wider than what the
+parent itself can do.
+
+### OpenManager's spawn tools
+
+The host MCP server reaches agy as the stdio bridge, and its calls arrive in
+three forms: through `call_mcp_tool` (`MCP Tool <tool>` with
+`ServerName`/`ToolName`), marked `_meta.is_mcp_tool_call`, or titled
+`Run mcp_openmanager_<tool>`; while agy asks, the title ends in `?`. The
+first two are named `mcp__openmanager__<tool>` and run without asking; the
+titled one keeps agy's title (a title names no server for sure, see Host
+tools) and asks like any other tool. The card of a `spawn_agent` call stands
+in its place in all three, asking or not (`isSpawnAgentCall`, on a call's
+first frame or a later one). Only the host's own call is taken: by the name
+its runtime gave it, `mcp__openmanager__spawn_agent`, when it has one (a
+name for any other server never is); else by one of the host's own title
+forms (`spawn_agent (openmanager)`, `Run mcp_openmanager_spawn_agent`,
+OpenCode's `openmanager_spawn_agent`, Cursor's bare `spawn_agent` with its
+client's mark naming the host's server), never a title that merely ends in
+`spawn_agent`. Among those, the host takes the pending call whose input
+asked for that title and prompt (a prompt agy's payload cut to its tail
+still matches, `sameToolText`), else one whose input it has not seen, else
+the only open call unless it plainly named another title; never one that
+already ended (refused, failed).
+A spawned Antigravity child starts with no mode of its own, in agy's
+`default`, where it asks; it is never given its parent's mode. A child of
+ours that ends its turn while subagents of agy's own it started run on is
+not done (the provider's `subtasks.detached`, read by the host): its card
+stays running ("Waiting on N of its own subagents", counting only those it
+started in this run), and it settles, waking its parent, when the last of
+them does, its answer followed by theirs (each cut to 4 000 characters,
+16 000 in all), or after 30 minutes with what it has and why. Stopping it
+then stops waiting for them; they cannot be stopped from outside and run on,
+which `stop_agent` says. Deleting its session ends it. The runtime likewise
+stops following a subagent that has shown no work for 30 minutes. With
+Antigravity as the parent, the "subagents finished" message is queued, never
+steered, and runs after the parent's turn.
+
 ## Usage limits
 
 Only what the CLI says, and nothing that calls Google: no token is read and no endpoint is
@@ -503,10 +686,12 @@ since the server routes by the session's own provider. Updating the client fixes
 
 ## Not done here
 
-- Antigravity's own subagents and swarm (a separate change; hook: `AcpProviderConfig.subtasks`,
-  and `antigravitySessionAdapter` for any wire rewriting they need).
 - Title generation: every title would start the CLI; Antigravity is not offered there.
-- Commands agy keeps running after a turn, and its own reply when they end: the ACP runtime has
-  no background-turn support yet, so that reply is not shown, and a permission agy asks for then
-  is declined.
+- Work agy does with no prompt open: a command it kept running past a turn, and its reply when
+  that ends or when a subagent reports back. The ACP runtime has no background-turn support yet,
+  so that reply is not shown (a subagent's answer is still on its card), and a permission agy
+  asks for then (a background subagent's included) is declined. agy ends each reply with
+  `usage_update`, which a background turn could close on.
+- Subagents of agy before 1.5, which kept their launch in a SQLite step database rather than in
+  the child's inbox (T3 Code reads it); such a launch is ended after three minutes with a reason.
 - Gemini API key, Gemini Enterprise and Agent Platform sign-in methods.

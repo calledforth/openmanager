@@ -54,6 +54,48 @@ export interface AgentToolsHost {
 export const claudeToolName = (serverName: string, toolName: string) =>
   `mcp__${serverName}__${toolName}`
 
+/** The server name the host's MCP tools go by past every runtime: Claude
+ * and Codex name a call `mcp__openmanager__<tool>`, and Antigravity's
+ * adapter maps its per-process name back to it. */
+export const HOST_TOOL_SERVER = 'openmanager'
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Whether a tool call is a call of the host's own `spawn_agent`, for the card
+ * that stands in its place. By the name its runtime gave it when it gave one
+ * (`mcp__openmanager__spawn_agent`), and only then: a name from any other
+ * server is never ours. With no name, only by a title in one of the host's
+ * own forms, each with the `?` Antigravity ends a title with while it asks:
+ * `spawn_agent (openmanager)`, `Run mcp_openmanager_spawn_agent`
+ * (Antigravity), `openmanager_spawn_agent` (OpenCode's tool id), or Cursor's
+ * bare `spawn_agent` with its MCP client's mark naming the host's server.
+ * Never a bare title that merely ends in `spawn_agent`. Placement only:
+ * nothing is allowed or run by it.
+ */
+export function isSpawnAgentCall(
+  call: { toolName?: string; title?: string; rawInput?: unknown },
+  serverName: string = HOST_TOOL_SERVER,
+): boolean {
+  if (call.toolName !== undefined)
+    return call.toolName === claudeToolName(serverName, 'spawn_agent')
+  const title = call.title?.trim() ?? ''
+  const server = escape(serverName)
+  const forms = new RegExp(
+    `^(?:spawn_agent \\(${server}\\)|Run mcp_${server}_spawn_agent|${server}_spawn_agent)\\??$`,
+  )
+  if (forms.test(title)) return true
+  const input =
+    call.rawInput && typeof call.rawInput === 'object'
+      ? (call.rawInput as Record<string, unknown>)
+      : {}
+  return (
+    /^spawn_agent\??$/.test(title) &&
+    input.providerIdentifier === serverName &&
+    input.toolName === 'spawn_agent'
+  )
+}
+
 const textResult = (result: AgentToolResult) => ({
   content: [{ type: 'text' as const, text: result.text }],
   ...(result.isError ? { isError: true } : {}),

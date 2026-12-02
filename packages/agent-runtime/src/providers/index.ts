@@ -4,9 +4,13 @@ import type {
   PermissionOption,
   ProviderCapabilities,
   ProviderId,
+  ProviderNotice,
   ProviderProblem,
   Question,
+  SubtaskUpdate,
   TokenUsage,
+  ToolCall,
+  ToolCallUpdate,
   UsageLimitObservation,
   UsageLimitsResult,
 } from '@agentpack/contract'
@@ -209,6 +213,8 @@ export type AcpSessionAdapter = {
    * changes nothing about the turn, and it must leave no side effect once
    * `signal` is aborted. */
   turnOutcome?: (turn: AcpTurn) => Promise<AcpTurnOutcome | undefined>
+  /** Native subagents whose work the agent keeps off the wire. */
+  subtaskWatch?: AcpSubtaskWatch
 }
 
 export type AcpHandshakeMethod = 'authenticate' | 'session/new' | 'session/load' | 'session/resume'
@@ -241,6 +247,41 @@ export type AcpTurnOutcome = {
  * starts the ACP server for it. */
 export type AcpUsageLimits = {
   read: (deps: ProviderCliDeps) => Promise<UsageLimitsResult>
+}
+
+/** What an `AcpSubtaskWatch` found: a subagent's record changed, or one
+ * piece of its work, as an ACP `session/update` `update` (a message or
+ * thought chunk, a tool call or its update) or a notice. Work is emitted as
+ * the subagent's (`subtaskId`), never as the session's own. */
+export type AcpSubtaskReport =
+  | { subtask: SubtaskUpdate }
+  | { taskId: string; work: Record<string, unknown> }
+  | { taskId: string; notice: ProviderNotice }
+
+/**
+ * Native subagents an agent runs without streaming their work over ACP: it
+ * reports only the call that started one, and keeps the rest in files of its
+ * own (Antigravity). The runtime tells the watch of every subagent its
+ * `subtasks` adapter reports, and while the watch says it is `watching`,
+ * asks it every `intervalMs` what happened since; its reports are emitted in
+ * order. A watch that throws is logged and asked again next time.
+ */
+export type AcpSubtaskWatch = {
+  intervalMs: number
+  /** A subagent the session's own agent started, as first reported. */
+  track: (update: SubtaskUpdate, tool: ToolCall | ToolCallUpdate) => void
+  /** Whether any subagent is left to follow. */
+  watching: () => boolean
+  /** What happened since the last poll. `sessionId` is the agent's session. */
+  poll: (context: { sessionId: string; turnActive: boolean }) => Promise<AcpSubtaskReport[]>
+  /** The subagents still running in the background, by `taskId`. */
+  background?: () => string[]
+  /** The session's turn started: its agent may now give a settled subagent
+   * more work, which the watch looks out for. */
+  turnStarted?: () => void
+  /** The session's turn ended, cancelled or not: what that makes of the
+   * subagents still running (in the background now, or ended with it). */
+  turnEnded?: (outcome: { cancelled: boolean }) => AcpSubtaskReport[]
 }
 
 /** How a provider's health is checked without starting its ACP server, for a
@@ -355,8 +396,9 @@ export type AcpProviderConfig = ProviderConfigBase & {
   health?: AcpHealthCheck
   /** The plan's usage limits, for a provider that can report them. */
   usageLimits?: AcpUsageLimits
-  /** Per-process wire quirks. Told the session's folder and the name of the
-   * MCP server the host serves its own tools as, when it does. */
+  /** Per-process wire quirks. Told the session's folder, where the host keeps
+   * provider-private state (`resolveStateDir`; the runtime always says), and
+   * the name of the MCP server the host serves its own tools as, when it does. */
   session?: (context: {
     cwd: string
     /** The name the host's MCP server is served to this agent under, and
@@ -473,6 +515,13 @@ export function requireAcpConfig(
   if (config.kind !== 'acp')
     throw new Error(`Provider ${providerId} is not reached over ACP (kind: ${config.kind})`)
   return config
+}
+
+/** Whether a provider's own subagents run detached from the turn that
+ * started them (`SubtaskAdapter.detached`). False for an unknown provider. */
+export function providerSubtasksDetached(providerId: string): boolean {
+  const config = (providers as Readonly<Record<string, ProviderConfig | undefined>>)[providerId]
+  return !!config && config.kind !== 'codex' && config.subtasks?.detached === true
 }
 
 export const providers: Readonly<Record<ProviderId, ProviderConfig>> = {
