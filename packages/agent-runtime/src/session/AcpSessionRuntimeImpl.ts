@@ -51,9 +51,13 @@ import type { RemoteAgentTools } from '../tools/agent-tools.js'
 import { OpenCodeQuestions, type OpenCodeQuestionRequest } from '../providers/opencode-questions.js'
 import {
   requireAcpConfig,
+  type AcpHandshakeMethod,
   type AcpPermissionQuestion,
   type AcpProviderConfig,
   type AcpSessionAdapter,
+  type AcpSubtaskReport,
+  type AcpTurn,
+  type AcpTurnOutcome,
   type ProviderConfig,
 } from '../providers/index.js'
 import {
@@ -110,6 +114,13 @@ import {
   toolContent,
 } from './wire.js'
 
+/** How long a turn waits, after its prompt answered, for the adapter's
+ * `turnOutcome` (a read of the agent's own files). Past this the turn is
+ * reported as the agent answered it. */
+export const TURN_OUTCOME_TIMEOUT_MS = 2_000
+/** How long a prompt waits for the adapter's `turnStarting` before it is sent. */
+export const TURN_START_TIMEOUT_MS = 1_000
+
 /** What an ACP session runtime needs from the outside world.
  *
  * The two brokers are deliberately app-wide, not per-runtime: they are already
@@ -150,6 +161,39 @@ type QuestionContext =
   | { native: string }
   | { plan: PlanAdapter; params: unknown }
   | { permission: AcpPermissionQuestion }
+
+/** A `tool_call` update as the contract's tool call. `toolName` only from
+ * a provider's adapter (see `sessionUpdate`). */
+function toolCallOf(update: Record<string, unknown>, toolName?: string): ToolCall {
+  return {
+    toolCallId: string(update.toolCallId) ?? '',
+    title: string(update.title) ?? '',
+    kind: update.kind as ToolCall['kind'],
+    status: update.status as ToolCall['status'],
+    rawInput: update.rawInput,
+    rawOutput: update.rawOutput,
+    content: Array.isArray(update.content) ? update.content.map(toolContent) : undefined,
+    locations: update.locations as ToolCall['locations'],
+    metadata: update._meta as ToolCall['metadata'],
+    ...(toolName ? { toolName } : {}),
+  }
+}
+
+/** A `tool_call_update` update as the contract's tool call update. */
+function toolCallUpdateOf(update: Record<string, unknown>, toolName?: string): ToolCallUpdate {
+  return {
+    toolCallId: string(update.toolCallId) ?? '',
+    title: string(update.title),
+    kind: update.kind as ToolCallUpdate['kind'],
+    status: update.status as ToolCallUpdate['status'],
+    rawInput: update.rawInput,
+    rawOutput: update.rawOutput,
+    content: Array.isArray(update.content) ? update.content.map(toolContent) : [],
+    locations: update.locations as ToolCallUpdate['locations'],
+    metadata: update._meta as ToolCallUpdate['metadata'],
+    ...(toolName ? { toolName } : {}),
+  }
+}
 
 /** One child process, one ACP session, one thread.
  *
@@ -212,6 +256,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   private cancelBeforeDispatch = false
   /** The turn the cancel watchdog ended itself before replacing the process. */
   private abandonedTurn: Promise<unknown> | undefined
+  /** Where provider-private state lives (`resolveStateDir`). */
+  private readonly stateDir: string
+  /** The read of a finished turn's outcome in progress (`turnOutcome`). */
+  private outcomeRead: AbortController | undefined
   /** The catalog last handed to `models.remember`, to skip rewriting it. */
   private rememberedCatalog: string | undefined
   /** This process's view of the provider's wire quirks. */
@@ -263,10 +311,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       displayName !== undefined && deps.config.hostToolServerName === 'random'
         ? randomServerName(displayName)
         : displayName
+    // The one place provider-private state lives for this runtime: the
+    // adapter's context, every hook and the launch all use it.
+    this.stateDir = resolveStateDir(deps.host.stateDir)
     this.adapter =
       deps.config.session?.({
         cwd: spec.cwd,
-        stateDir: resolveStateDir(deps.host.stateDir),
+        stateDir: this.stateDir,
         ...(this.hostServerName !== undefined && displayName !== undefined
           ? { hostServerName: this.hostServerName, hostDisplayName: displayName }
           : {}),
@@ -300,6 +351,16 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   }
   get exit(): SessionRuntimeExit | undefined {
     return this.exitValue
+  }
+  /** Working with no prompt in flight: subagents its agent runs detached
+   * (Antigravity's) still at work in the background, which live in this
+   * process and end with it. Keeps the reaper and LRU eviction off it (an
+   * explicit stop still stops it); bounded by the watch giving up on one that
+   * shows no work. */
+  get busy(): boolean {
+    const watch = this.adapter.subtaskWatch
+    if (!watch?.background || this.exitValue) return false
+    return (this.hook('subtaskWatch.background', () => watch.background?.().length ?? 0) ?? 0) > 0
   }
 
   rebindThread(threadId: ThreadId, workspaceId: string | undefined): void {
@@ -676,12 +737,18 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const methodId = this.pickAuthMethod(methods)
     if (!methodId) return
     try {
-      await this.rpc(
+      const response = await this.rpc(
         'authenticate',
         this.timeouts.authenticateMs,
         this.connection().authenticate({ methodId }),
       )
-      this.emit(routeEvent(this.route(), undefined, 'lifecycle', 'authenticated', { methodId }))
+      const accountLabel = this.handshakeSaid('authenticate', response)?.accountLabel
+      this.emit(
+        routeEvent(this.route(), undefined, 'lifecycle', 'authenticated', {
+          methodId,
+          ...(accountLabel ? { accountLabel } : {}),
+        }),
+      )
     } catch (error) {
       const authError = this.authRequired(methods, errorMessage(error))
       if (!this.config.auth.tolerateAuthenticateFailure) throw authError
@@ -715,6 +782,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
               : this.connection().loadSession(request),
           ),
         )
+        this.handshakeSaid(method, response)
         const state = this.presentState(initialState(response))
         this.appliedCache.refresh(state.configOptions, method)
         this.emit(
@@ -771,6 +839,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       )
       const sessionId = string(response.sessionId)
       if (!sessionId) throw new Error('ACP session/new returned no sessionId')
+      this.handshakeSaid('session/new', response)
       const state = this.presentState(initialState(response))
       this.sessionIdValue = sessionId
       this.resumeCursorValue = this.spec.resumeCursor
@@ -816,7 +885,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
    * `models.remember`, when it has changed. */
   private rememberModels(): void {
     const remember = this.config.models?.remember
-    const stateDir = this.launch?.stateDir
+    const stateDir = this.stateDir
     if (!remember || !stateDir) return
     const listing = modelListingFromConfig(this.configOptions())
     if (!listing?.availableModels?.length) return
@@ -953,6 +1022,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     this.interactions.settleThread(this.providerId, this.threadIdValue)
     this.nativeQuestions?.dispose()
     this.nativeQuestions = null
+    // Whatever subagents it ran went with it; the host ends their records.
+    this.wakeSubtaskPoll?.()
     // The process that held the grant is gone; nothing may use it again.
     this.remoteTools?.close()
     this.remoteTools = undefined
@@ -1036,6 +1107,11 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
           attachments: args.prompt.attachments,
         }),
       )
+      // The baseline is read while the prompt still counts as on its way, so
+      // a cancel meanwhile is held for it (`cancelBeforeDispatch`) and never
+      // sent to an agent that has nothing running.
+      const model = this.currentModel()
+      await this.turnStarting(sessionId, model)
       dispatched()
       // Cancelled before it reached the agent: it never does. The turn opens
       // and ends here, so whoever is waiting on it sees it cancelled.
@@ -1064,10 +1140,15 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         () => undefined,
       )
       this.inFlightPrompt = settled
+      const watch = this.adapter.subtaskWatch
+      if (watch?.turnStarted) {
+        this.hook('subtaskWatch.turnStarted', () => watch.turnStarted?.())
+        this.watchSubtasks()
+      }
       void settled.then(() => {
         if (this.inFlightPrompt === settled) this.inFlightPrompt = undefined
       })
-      return { inFlight, settled }
+      return { inFlight, settled, model }
     })
     if ('cancelled' in turn) {
       this.emit(
@@ -1081,20 +1162,45 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
       return
     }
+    let failure: AcpTurnOutcome['failure']
     try {
-      const result = object(await turn.inFlight)
+      let result: Record<string, unknown>
+      try {
+        result = object(await turn.inFlight)
+      } catch (error) {
+        // Failed, not stopped: subagents still running carry on (a process
+        // that died takes them with it, and its exit says so).
+        if (!this.exitValue && this.abandonedTurn !== turn.settled)
+          this.subtasksAfterTurn(sessionId, false)
+        throw error
+      }
       // Already ended as cancelled by the cancel watchdog, which is replacing
-      // the process: an answer that still arrives must not end it twice.
+      // the process: an answer that still arrives must not end it twice, nor
+      // is its outcome read.
       if (this.abandonedTurn === turn.settled) return
-      const usage = this.adapter.usage
-        ? this.hook('usage', () => this.adapter.usage?.(result.usage))
-        : result.usage
-      this.emit(
-        routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
-          stopReason: string(result.stopReason),
-          ...(usage !== undefined ? { usage } : {}),
-        }),
-      )
+      const outcome = await this.turnOutcome(sessionId, string(result.stopReason), turn.model)
+      // The watchdog may also have ended it while the outcome was read.
+      if (this.abandonedTurn === turn.settled) return
+      // What the turn's end makes of the subagents still running, before the
+      // host hears it ended: stopped with it, or on in the background (a
+      // failure the agent's record found included: its subagents run on).
+      this.subtasksAfterTurn(sessionId, string(result.stopReason) === 'cancelled')
+      for (const observation of outcome?.usageLimits ?? [])
+        this.emit(
+          routeEvent(this.route(), sessionId, 'session', 'usage_limits_update', observation),
+        )
+      failure = outcome?.failure
+      if (!failure) {
+        const usage = this.adapter.usage
+          ? this.hook('usage', () => this.adapter.usage?.(result.usage))
+          : result.usage
+        this.emit(
+          routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
+            stopReason: string(result.stopReason),
+            ...(usage !== undefined ? { usage } : {}),
+          }),
+        )
+      }
     } catch (error) {
       // The cancel watchdog already ended this turn as cancelled and is
       // replacing the process; the connection closing under it is that.
@@ -1106,6 +1212,101 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       this.hostToolCallIds.clear()
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
     }
+    if (failure) {
+      // The agent answered the prompt, but its own record says the turn
+      // failed (a used-up quota it reported as a reply): the turn ends as
+      // that failure, after whatever it streamed.
+      this.emit(
+        routeEvent(this.route(), sessionId, 'error', 'rpc_error', {
+          source: 'session/prompt',
+          message: failure.message,
+          problem: failure.problem,
+        }),
+      )
+      throw new Error(failure.message)
+    }
+  }
+
+  /** The model the session is set to, as `turnStarting`/`turnOutcome` name it. */
+  private currentModel(): AcpTurn['model'] {
+    const listing = modelListingFromConfig(this.configOptions())
+    const current = listing?.availableModels?.find((model) => model.id === listing.currentModelId)
+    if (!current) return undefined
+    return { id: current.id, ...(current.displayName ? { name: current.displayName } : {}) }
+  }
+
+  /** The adapter's `turnStarting`, bounded: it reads the agent's own files
+   * before the prompt is sent, and must not hold the turn up. */
+  private async turnStarting(sessionId: string, model: AcpTurn['model']): Promise<void> {
+    const start = this.adapter.turnStarting
+    const stateDir = this.stateDir
+    if (!start || !stateDir) return
+    await this.bounded('turnStarting', TURN_START_TIMEOUT_MS, undefined, (signal) =>
+      start({ sessionId, ...(model ? { model } : {}), stateDir, signal }),
+    )
+  }
+
+  /** The adapter's `turnOutcome`, bounded: it reads the agent's own files
+   * after the turn, and a slow disk or a failing read must cost the turn
+   * nothing but the wait. A cancel while it runs ends the wait instead of
+   * reaching an agent that has already answered (`cancel`). */
+  private async turnOutcome(
+    sessionId: string,
+    stopReason: string | undefined,
+    model: AcpTurn['model'],
+  ): Promise<AcpTurnOutcome | undefined> {
+    const read = this.adapter.turnOutcome
+    const stateDir = this.stateDir
+    if (!read || !stateDir) return undefined
+    const controller = new AbortController()
+    this.outcomeRead = controller
+    try {
+      return await this.bounded('turnOutcome', TURN_OUTCOME_TIMEOUT_MS, controller, (signal) =>
+        read({ sessionId, stopReason, ...(model ? { model } : {}), stateDir, signal }),
+      )
+    } finally {
+      if (this.outcomeRead === controller) this.outcomeRead = undefined
+    }
+  }
+
+  /** Run a hook against a deadline. Its signal aborts at the deadline (or
+   * when `controller` is aborted elsewhere), and an aborted hook's answer is
+   * not taken: the hook is told to leave no side effect after that. */
+  private async bounded<T>(
+    name: string,
+    ms: number,
+    controller: AbortController | undefined,
+    run: (signal: AbortSignal) => Promise<T> | T,
+  ): Promise<T | undefined> {
+    const abort = controller ?? new AbortController()
+    const timer = setTimeout(() => abort.abort(), ms)
+    timer.unref?.()
+    const aborted = new Promise<undefined>((resolve) => {
+      if (abort.signal.aborted) resolve(undefined)
+      abort.signal.addEventListener('abort', () => resolve(undefined), { once: true })
+    })
+    try {
+      const answer = await Promise.race([Promise.resolve().then(() => run(abort.signal)), aborted])
+      return abort.signal.aborted ? undefined : answer
+    } catch (error) {
+      if (!abort.signal.aborted) this.logHookFailure(name, error)
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      abort.abort()
+    }
+  }
+
+  /** A handshake response handed to the adapter's `handshake`. */
+  private handshakeSaid(
+    method: AcpHandshakeMethod,
+    response: unknown,
+  ): { accountLabel?: string } | undefined {
+    const stateDir = this.stateDir
+    if (!this.adapter.handshake || !stateDir) return undefined
+    return this.hook('handshake', () =>
+      this.adapter.handshake?.(method, object(response), { stateDir }),
+    )
   }
 
   async cancel(): Promise<void> {
@@ -1113,6 +1314,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     this.permissions.cancelThread(this.providerId, this.threadIdValue)
     this.interactions.cancelThread(this.providerId, this.threadIdValue)
     const inFlight = this.inFlightPrompt
+    // The agent already answered and the turn is only being read back
+    // (`turnOutcome`): there is nothing to cancel on the wire. The read is
+    // stopped and the turn reports what the agent said.
+    if (this.outcomeRead && !inFlight) {
+      this.outcomeRead.abort()
+      return
+    }
     // A prompt still on its way to the wire (applying config, waiting on the
     // gate) would otherwise reach the agent after this cancel and run to the
     // end. For an agent that waits for its prompt (`config.cancel`), it is
@@ -1134,7 +1342,9 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     if (awaitMs === undefined || !inFlight) return
     // Watched, not awaited: whoever cancelled is answered now, as on any
     // other agent, and the watch only acts if the turn never ends.
-    void this.replaceIfTurnOutlives(inFlight, awaitMs)
+    void this.replaceIfTurnOutlives(inFlight, awaitMs).catch((error: unknown) =>
+      this.logHookFailure('cancel.watchdog', error),
+    )
   }
 
   /** `session/cancel` is a notification: nothing says the turn stopped but
@@ -1164,12 +1374,19 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     // message queued behind it reopens the session on a new process.
     this.abandonedTurn = inFlight
     const sessionId = this.sessionIdValue
-    if (sessionId)
-      this.emit(
-        routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
-          stopReason: 'cancelled',
-        }),
-      )
+    // Nobody awaits this: a listener that throws must not keep the process
+    // from being replaced.
+    try {
+      if (sessionId) this.subtasksAfterTurn(sessionId, true)
+      if (sessionId)
+        this.emit(
+          routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
+            stopReason: 'cancelled',
+          }),
+        )
+    } catch (error) {
+      this.logHookFailure('cancel.watchdog', error)
+    }
     await this.stop({ reason: 'restart' }).catch(() => undefined)
   }
 
@@ -1645,15 +1862,11 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const p = object(params)
     const requestId = crypto.randomUUID()
     const tool = object(p.toolCall)
-    if (this.config.quirks.cancelPermissionsOutsideTurn && !this.inFlightPrompt) {
-      this.host.log({
-        scope: 'acp',
-        level: 'warn',
-        message: 'Declining a permission request raised outside any turn',
-        data: { providerId: this.providerId, title: string(tool.title) },
-      })
-      return { outcome: { outcome: 'cancelled' } }
-    }
+    // Raised while no turn runs (agy working on after its turn): declined
+    // at once, whatever would answer it in a turn (the host's tools, Full
+    // access), and said where the user can see it.
+    if (this.config.quirks.cancelPermissionsOutsideTurn && !this.inFlightPrompt)
+      return this.declineOutsideTurn(sessionId, tool)
     // A question the agent asks through the permission method is put to the
     // user as a question, never answered by any approval rule below. One
     // that cannot be read as a question is still never answered for the
@@ -1736,6 +1949,46 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         resolve,
       }),
     )
+  }
+
+  /**
+   * A request raised while no turn runs (an agent working on after its
+   * turn: a command it kept running, a subagent in the background), with no
+   * turn to show it in: declined at once rather than left five minutes for
+   * an answer nobody can give, and said where the user can see it. The
+   * request names no subagent, so it is not filed as one's; the notice goes
+   * to the page of the subagents then running in the background, saying
+   * which of them asked is not known when more than one is.
+   */
+  private declineOutsideTurn(
+    sessionId: string,
+    tool: Record<string, unknown>,
+  ): acp.RequestPermissionResponse {
+    const title = string(tool.title)?.trim()
+    this.host.log({
+      scope: 'acp',
+      level: 'warn',
+      message: 'Declining a permission request raised outside any turn',
+      data: { providerId: this.providerId, title },
+    })
+    const watch = this.adapter.subtaskWatch
+    const background =
+      (watch?.background && this.hook('subtaskWatch.background', () => watch.background?.())) || []
+    if (background.length === 0) return { outcome: { outcome: 'cancelled' } }
+    const asked = title ? `"${title.slice(0, 200)}"` : 'a permission'
+    const message =
+      background.length === 1
+        ? `Antigravity asked for ${asked} after the turn that started this subagent ended, so it was declined; it may have been this subagent asking.`
+        : `Antigravity asked for ${asked} after the turn ended, so it was declined; it may have been one of the ${background.length} subagents running in the background.`
+    for (const taskId of background)
+      this.emit({
+        ...routeEvent(this.route(), sessionId, 'session', 'provider_notice', {
+          kind: 'warning',
+          message,
+        }),
+        subtaskId: taskId,
+      })
+    return { outcome: { outcome: 'cancelled' } }
   }
 
   /** A permission request put to the user as the question it really is. */
@@ -1926,18 +2179,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       return
     }
     if (kind === 'tool_call') {
-      const tool: ToolCall = {
-        toolCallId: string(update.toolCallId) ?? '',
-        title: string(update.title) ?? '',
-        kind: update.kind as ToolCall['kind'],
-        status: update.status as ToolCall['status'],
-        rawInput: update.rawInput,
-        rawOutput: update.rawOutput,
-        content: Array.isArray(update.content) ? update.content.map(toolContent) : undefined,
-        locations: update.locations as ToolCall['locations'],
-        metadata: update._meta as ToolCall['metadata'],
-        ...(toolName ? { toolName } : {}),
-      }
+      const tool = toolCallOf(update, toolName)
       const subtask = this.subtaskFromTool(tool, 'call')
       this.emit(
         subtask
@@ -1947,18 +2189,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       return
     }
     if (kind === 'tool_call_update') {
-      const tool: ToolCallUpdate = {
-        toolCallId: string(update.toolCallId) ?? '',
-        title: string(update.title),
-        kind: update.kind as ToolCallUpdate['kind'],
-        status: update.status as ToolCallUpdate['status'],
-        rawInput: update.rawInput,
-        rawOutput: update.rawOutput,
-        content: Array.isArray(update.content) ? update.content.map(toolContent) : [],
-        locations: update.locations as ToolCallUpdate['locations'],
-        metadata: update._meta as ToolCallUpdate['metadata'],
-        ...(toolName ? { toolName } : {}),
-      }
+      const tool = toolCallUpdateOf(update, toolName)
       const subtask = this.subtaskFromTool(tool, 'update')
       this.emit(
         subtask
@@ -2085,6 +2316,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const update = fromToolCall(tool, { phase, tracked })
     if (update) {
       this.subtaskToolIds.add(tool.toolCallId)
+      // A subagent the agent keeps the work of off the wire is followed from
+      // its first report; later frames of its call add what they carry.
+      const watch = this.adapter.subtaskWatch
+      if (watch) {
+        this.hook('subtaskWatch.track', () => watch.track(update, tool))
+        this.watchSubtasks()
+      }
       return update.status
         ? { ...update, statusSource: update.statusSource ?? 'task_event' }
         : update
@@ -2095,6 +2333,119 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       taskId: tool.toolCallId,
       ...(status ? { status, statusSource: 'task_event' as const } : {}),
     }
+  }
+
+  // ------------------------------------------------- subagents off the wire
+
+  /** The poll loop of the provider's `subtaskWatch`, while one runs. */
+  private subtaskPoll: Promise<void> | undefined
+  /** Ends the poll loop's wait early: the process exited. */
+  private wakeSubtaskPoll: (() => void) | undefined
+
+  /** Follow the subagents the provider's watch holds, if it holds any and no
+   * loop already does. One loop per process; it ends when the watch has
+   * nothing left or the process exits, and starts again on the next one. */
+  private watchSubtasks(): void {
+    const watch = this.adapter.subtaskWatch
+    if (!watch || this.subtaskPoll || this.exitValue) return
+    if (this.hook('subtaskWatch.watching', () => watch.watching()) !== true) return
+    this.subtaskPoll = this.pollSubtasks(watch)
+      .catch((error: unknown) => this.logHookFailure('subtaskWatch.loop', error))
+      .finally(() => {
+        this.subtaskPoll = undefined
+        // A subagent tracked while the loop was finishing still needs one.
+        this.watchSubtasks()
+      })
+  }
+
+  private async pollSubtasks(watch: NonNullable<AcpSessionAdapter['subtaskWatch']>) {
+    while (!this.exitValue && this.hook('subtaskWatch.watching', () => watch.watching())) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, Math.max(1, watch.intervalMs))
+        timer.unref?.()
+        this.wakeSubtaskPoll = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      this.wakeSubtaskPoll = undefined
+      const sessionId = this.sessionIdValue
+      if (this.exitValue || !sessionId) return
+      let reports: AcpSubtaskReport[] = []
+      try {
+        reports = await watch.poll({ sessionId, turnActive: this.inFlightPrompt !== undefined })
+      } catch (error) {
+        this.logHookFailure('subtaskWatch.poll', error)
+      }
+      // The process may have gone while the watch read: its exit already
+      // ended every subagent, and nothing may say otherwise after it.
+      if (this.exitValue) return
+      // A listener that throws on one report must cost the loop nothing:
+      // it runs outside any caller that could catch it.
+      try {
+        this.emitSubtaskReports(sessionId, reports)
+      } catch (error) {
+        this.logHookFailure('subtaskWatch.emit', error)
+      }
+    }
+  }
+
+  /** What the watch makes of the session's turn ending, said before the
+   * turn's own end so the host never ends a subagent that runs on. */
+  private subtasksAfterTurn(sessionId: string, cancelled: boolean): void {
+    const watch = this.adapter.subtaskWatch
+    if (!watch?.turnEnded) return
+    const reports = this.hook('subtaskWatch.turnEnded', () => watch.turnEnded?.({ cancelled }))
+    if (reports) this.emitSubtaskReports(sessionId, reports)
+  }
+
+  private emitSubtaskReports(sessionId: string, reports: readonly AcpSubtaskReport[]): void {
+    for (const report of reports) {
+      if ('subtask' in report) {
+        const update = report.subtask
+        this.emit(
+          routeEvent(
+            this.route(),
+            sessionId,
+            'session',
+            'subtask_update',
+            update.status
+              ? { ...update, statusSource: update.statusSource ?? 'task_event' }
+              : update,
+          ),
+        )
+        continue
+      }
+      const event = this.subtaskWorkEvent(sessionId, report)
+      if (event) this.emit({ ...event, subtaskId: report.taskId })
+    }
+  }
+
+  /** One piece of a subagent's work as the event the session's own would
+   * be. Never classified as a subagent of the session's, never counted as a
+   * call to the host's tools: it is the subagent's. */
+  private subtaskWorkEvent(
+    sessionId: string,
+    report: Extract<AcpSubtaskReport, { taskId: string }>,
+  ): BackendEvent | undefined {
+    if ('notice' in report)
+      return routeEvent(this.route(), sessionId, 'session', 'provider_notice', report.notice)
+    const update = report.work
+    const kind = string(update.sessionUpdate)
+    if (kind === 'agent_thought_chunk')
+      return routeEvent(this.route(), sessionId, 'stream', kind, {
+        phase: 'delta',
+        content: contentBlock(update.content),
+      })
+    if (kind === 'agent_message_chunk')
+      return routeEvent(this.route(), sessionId, 'stream', kind, {
+        content: contentBlock(update.content),
+      })
+    if (kind === 'tool_call')
+      return routeEvent(this.route(), sessionId, 'tool', kind, toolCallOf(update))
+    if (kind === 'tool_call_update')
+      return routeEvent(this.route(), sessionId, 'tool', kind, toolCallUpdateOf(update))
+    return undefined
   }
 
   /** Cursor extension params often omit sessionId entirely. A process owning

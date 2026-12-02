@@ -28,6 +28,19 @@ export class SessionUnknownError extends Error {
   }
 }
 
+/** The provider is held (`AgentRuntime.holdProvider`) while its sign-in
+ * changes: no session may start on it until the hold is released. A retry a
+ * moment later is expected to work. */
+export class ProviderHeldError extends Error {
+  readonly name = 'ProviderHeldError'
+  constructor(
+    readonly providerId: ProviderId,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
 export class AuthRequiredError extends Error {
   readonly name = 'AuthRequiredError'
   constructor(

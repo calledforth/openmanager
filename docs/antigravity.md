@@ -38,11 +38,29 @@ The profile lives in the environment server's data directory, under
 `--data-dir`, else `OPENMANAGER_DATA_DIR`, else `~/.openmanager`. Deleting the
 `providers/antigravity` folder signs OpenManager out.
 
-Until OpenManager can run the sign-in itself, do it from a terminal on the
-machine running the environment server. When you start a chat with Antigravity
-before signing in, the chat's error shows the exact command for your profile.
-With the default data directory on macOS and Linux it is (on one line in the
-error; split here to read):
+Sign in from OpenManager: **Settings → Providers → Antigravity → Sign in with
+Google** (web, desktop or phone). OpenManager runs `agy`'s own sign-in on the
+machine with the environment server and shows you its Google link. Open it in
+any browser, sign in, and paste the code the Antigravity page shows (or that
+page's address) back into OpenManager. When the code goes, and when you sign
+out, Antigravity's running chats stop and pick up again on their next message;
+a chat sent while the sign-in is changing asks you to send again in a moment.
+
+Signing in or out needs the **Manage access** permission on the device you
+use. Neither preset (**View only**, **Full access**) includes it; a device
+paired without it is told so when it tries. Sign in from the computer the
+environment runs on, or pair the device again with **Manage access** ticked.
+
+**Sign out** in the same place removes OpenManager's sign-in (it runs `agy`'s
+own logout against OpenManager's profile). Your terminal's `agy` sign-in is
+not touched.
+
+Where the app cannot sign in for you (a device paired without Manage access, or the
+desktop app on its legacy Convex backend), the same sign-in works from a
+terminal on the machine running the environment server. When you start a chat
+with Antigravity before signing in, the chat's error shows the exact command
+for your profile. With the default data directory on macOS and Linux it is (on
+one line in the error; split here to read):
 
 ```bash
 (unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS \
@@ -91,11 +109,60 @@ start a chat.
   Antigravity sees them under a name with a random suffix (`openmanager_…`),
   drawn each time it starts; OpenManager shows them as `openmanager`, and any
   other MCP server whose name looks like it is shown with "(not OpenManager)"
-  after the tool.
+  after the tool. A subagent of any provider (Antigravity included) can be
+  started from here.
+- Antigravity's own subagents (`invoke_subagent`) and swarm workers: each call
+  that starts them is a card in the chat with a page of its own showing what
+  they do, and their answer when they are done. A call that starts several
+  (a batch, or `swarm add` with more workers) is one card, each worker's text
+  headed with its `@name`. Ones that keep running after Antigravity's turn
+  ends carry on in the background, also when you stop the turn that started
+  them (their records then say how they end). They cannot be stopped from the
+  card (Antigravity offers no way to). Antigravity asks for their permissions
+  in the parent chat, with nothing saying which subagent asks. A subagent of
+  Antigravity's that calls OpenManager's tools acts as the chat that started
+  it.
 - Your skills and `GEMINI.md`/`AGENTS.md` from `~/.gemini` are linked into the
   profile, so Antigravity sees them here too.
 
+## Usage limits
+
+The usage page and the sidebar show what Antigravity itself says:
+
+- **Your plan** ("Google AI Pro"), as Antigravity names it when it signs in
+  and opens a session. The legacy desktop app also shows it as the signed-in
+  account; the web app and the phone do not.
+- **A used-up quota.** When a turn stops because the model's quota is used
+  up (Antigravity's own error says so), the turn ends with a usage-limit error
+  that says when the quota resets, and that model shows as limited (100%) on
+  the usage page until then. The next turn that runs on that model clears it.
+  A turn where the model only declines to answer is not a used-up quota.
+- **How much of each quota is left**, with its reset time, from Antigravity's
+  own `/usage`. OpenManager asks the CLI for it (`agy -p "/usage"`, which runs
+  no turn and leaves no conversation behind) when the usage page or the
+  sidebar asks, and when the signed-in account changes (signing in counts),
+  at most once a minute, and only while the profile is signed in. It runs in
+  an empty folder of OpenManager's, never in one of your projects. A CLI that
+  ever answers it with a turn instead is not asked again until it is updated.
+
+`/usage` needs Antigravity's CLI 1.5.8 or newer. With an older CLI, or on
+Windows when `agy` is installed as a `.cmd`/`.bat` script rather than an
+`.exe`, the usage page shows only what sessions observed: the plan and any
+used-up quota.
+
+To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ` to `0`, `false`,
+`off` or `no` in the environment server's environment; Antigravity then shows
+no usage limits, and a turn that runs out of quota still ends with that error.
+
+What is remembered (the plan, used-up quotas) belongs to the account that is
+signed in: signing in with another account starts afresh.
+
 ## Good to know
+
+- Antigravity reports a failed turn (a server error, a used-up quota, a request
+  to verify your Google account) as an ordinary reply. OpenManager reads
+  Antigravity's own record of the turn afterwards and ends such a turn with
+  that error, instead of letting it look finished.
 
 - So that only the profile's sign-in is used, Antigravity runs without your
   shell's Google credentials and Antigravity settings: `GEMINI_API_KEY`,
@@ -105,10 +172,12 @@ start a chat.
   they see `SSH_CONNECTION` set (it keeps the sign-in in the profile). Your
   home directory, git identity and other credentials are untouched.
 - If Antigravity asks for a permission after its turn has ended (a command it
-  kept running), OpenManager declines it at once; there is no turn to show it
-  in yet. That includes what OpenManager would allow without asking during a
-  turn (its own tools, and everything in Full access): after the turn they are
-  declined too. A turn you stopped counts as running until Antigravity answers
+  kept running, or a subagent still at work in the background), OpenManager
+  declines it at once; there is no turn to show it in yet. That includes what
+  OpenManager would allow without asking during a turn (its own tools, and
+  everything in Full access): after the turn they are declined too. A warning
+  on the page of the subagent running in the background says so (with several
+  running, on each, since Antigravity does not say which one asked). A turn you stopped counts as running until Antigravity answers
   the stop (at most 10 seconds, after which its process is replaced), so in
   that window OpenManager's own tools and Full access are still allowed
   without asking. Questions are never answered for you.
@@ -122,6 +191,6 @@ start a chat.
   the profile (under `providers/antigravity/.gemini`) until you delete the
   profile.
 
-Not yet: signing in from the app, Antigravity's own subagents, usage limits,
-and commands Antigravity keeps running after its turn ends (its later reply is
-not shown).
+Not yet: work Antigravity does on its own after its turn ends (a command it
+kept running, or its reply when a subagent reports back): that later reply is
+not shown, though a subagent's answer is on its card.

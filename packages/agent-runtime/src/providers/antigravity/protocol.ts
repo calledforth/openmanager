@@ -6,6 +6,7 @@ import {
   parseAcpFormElicitation,
   type AcpFormQuestionAdapter,
 } from '../../backends/acp/elicitation.js'
+import { presentAntigravitySwarmTool } from './subagents.js'
 import type { AcpPermissionQuestion } from '../index.js'
 
 type RecordValue = Record<string, unknown>
@@ -37,6 +38,16 @@ export function boundText(value: string, limit = TOOL_TEXT_LIMIT): string {
     return value
   const tail = value.slice(-limit).replace(/^[\uDC00-\uDFFF]/u, '')
   return detached(`${TOOL_TEXT_TRUNCATED}${tail}`)
+}
+
+/** Whether `kept` is `full` as a tool payload carries it: whole, or cut to
+ * its tail by `boundText` (marked). For matching what a call asked for
+ * against what its tool was given, when only the cut copy was seen. */
+export function sameToolText(kept: string, full: string): boolean {
+  if (kept === full) return true
+  if (!kept.startsWith(TOOL_TEXT_TRUNCATED)) return false
+  const tail = kept.slice(TOOL_TEXT_TRUNCATED.length)
+  return tail.length > 0 && full.length > tail.length && full.endsWith(tail)
 }
 
 /** The head of a long command line: its program and target come first. */
@@ -422,7 +433,9 @@ export function normalizeAntigravityToolUpdate(
       next.locations = [{ path, ...(line !== undefined ? { line } : {}) }]
     }
   }
-  return next
+  // agy's swarm and board tools, titled for what they do (an MCP server's
+  // tool of the same name keeps its own).
+  return identity ? next : presentAntigravitySwarmTool(next)
 }
 
 /** agy reports its checklist (`update_steps`) only as tool calls, never as

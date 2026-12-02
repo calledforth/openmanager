@@ -594,7 +594,9 @@ export type AgentEvent = AgentEventBase &
     | {
         category: 'lifecycle'
         event: 'authenticated'
-        data: { methodId?: string }
+        /** `accountLabel`: who is signed in, as health shows it, when the
+         * agent's answer said (Antigravity's plan name). */
+        data: { methodId?: string; accountLabel?: string }
       }
     | {
         category: 'lifecycle'

@@ -248,7 +248,12 @@ export function describeFailure(
   resendable = true,
 ): FailureCopy {
   const described = describeFailureCopy(failure, providerName, now)
-  const copy = failure.detail ? { ...described, detail: failure.detail } : described
+  // A sign-in failure's detail is the provider's own instruction (Antigravity:
+  // sign in from Settings, or this exact terminal command). The generic "on
+  // the machine running this environment" would contradict it, so it goes.
+  const signInDetail = failure.reason === 'authentication_required' && Boolean(failure.detail)
+  const copy: FailureCopy = failure.detail ? { ...described, detail: failure.detail } : described
+  if (signInDetail) delete copy.guidance
   if (copy.action?.kind !== 'retry' || resendable) return copy
   // Never a dead button: say how instead.
   const hint = 'Send your message again to retry.'
@@ -257,7 +262,9 @@ export function describeFailure(
     ...(copy.detail ? { detail: copy.detail } : {}),
     guidance:
       failure.reason === 'authentication_required'
-        ? `Sign in to ${providerName ?? 'the provider'} on the machine running this environment, then send your message again.`
+        ? signInDetail
+          ? 'Once signed in, send your message again.'
+          : `Sign in to ${providerName ?? 'the provider'} on the machine running this environment, then send your message again.`
         : copy.guidance
           ? `${copy.guidance} ${hint}`
           : hint,

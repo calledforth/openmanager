@@ -94,6 +94,7 @@ test that the map's key set equals the schema's key set.
 | `provider.discovery`          | `read`     |                                                            |
 | `provider.health`             | `read`     |                                                            |
 | `provider.probe`              | `read`     | Read-only status of an installed CLI.                      |
+| `provider.auth.get`           | `read`     | A provider's sign-in state; the link only to its starter.  |
 | `composer.preferences.get`    | `read`     |                                                            |
 | `draft.list`                  | `read`     |                                                            |
 | `session.create`              | `operate`  |                                                            |
@@ -111,6 +112,7 @@ test that the map's key set equals the schema's key set.
 | `client.list`, `client.rename` | `admin`   | The device list; listing also follows `client.list.changed`. |
 | `client.revoke`, `client.revoke_others` | `admin` | Self and owner refused, per Revocation below.        |
 | `client.owner.rotate`         | `admin`    | The service also requires the caller to be the owner.      |
+| `provider.auth.start`, `provider.auth.submit`, `provider.auth.cancel`, `provider.auth.sign_out` | `admin` | Signing a provider in or out binds the environment to an account the owner pays for, as account link and unlink do. Only the client that started a sign-in, while it still holds `admin`, gets its link and may answer it. |
 
 ### Planned commands and routes
 

@@ -215,7 +215,7 @@ function SetupStep({
             raised
             icon={<ShieldCheckIcon size={17} color={theme.muted} />}
             title="Manage access"
-            sub="Pair and revoke devices, like this one"
+            sub="Pair and revoke devices like this one, and sign providers in or out"
             trailing={
               <Toggle
                 label="Manage access"

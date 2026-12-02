@@ -4,7 +4,7 @@
  * secret shapes; a value that is only a hash or a UUID is left alone.
  */
 const SECRET_KEY =
-  /^(authorization|token|credential|password|secret|apikey|api[_-]?key|bearer|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?token)$/i
+  /^(authorization|token|credential|password|secret|apikey|api[_-]?key|bearer|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?token|authorization[_-]?code)$/i
 const EMBEDDED_SECRET =
   /omc1\.[A-Za-z0-9_-]{20,}|Bearer\s+\S+|sk-(?:ant-)?[A-Za-z0-9_-]{8,}/g
 

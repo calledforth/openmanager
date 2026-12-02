@@ -17,6 +17,7 @@ import {
   FilesystemCommandSchemas,
   HEARTBEAT_CAPABILITY,
   PairingCommandSchemas,
+  ProviderAuthCommandSchemas,
   PROVIDER_LIMITS_REFRESH_CAPABILITY,
   PROVIDER_PROBE_CAPABILITY,
   ProofCommandSchemas,
@@ -47,6 +48,7 @@ describe('command access mapping', () => {
       ...Object.keys(PairingCommandSchemas),
       ...Object.keys(ClientCommandSchemas),
       ...Object.keys(EnvironmentNameCommandSchemas),
+      ...Object.keys(ProviderAuthCommandSchemas),
     ].sort()
     expect(Object.keys(COMMAND_ACCESS).sort()).toEqual(commandNames)
   })

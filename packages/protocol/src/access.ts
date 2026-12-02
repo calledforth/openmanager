@@ -15,6 +15,14 @@ import { ENVIRONMENT_RENAME_CAPABILITY, EnvironmentNameCommandSchemas } from './
 import { ProtocolErrorSchema } from './errors.js'
 import { HEARTBEAT_CAPABILITY } from './heartbeat.js'
 import { PROVIDER_LIMITS_REFRESH_CAPABILITY, PROVIDER_PROBE_CAPABILITY } from './providers.js'
+import {
+  PROVIDER_AUTH_CANCEL_CAPABILITY,
+  PROVIDER_AUTH_GET_CAPABILITY,
+  PROVIDER_AUTH_SIGN_OUT_CAPABILITY,
+  PROVIDER_AUTH_START_CAPABILITY,
+  PROVIDER_AUTH_SUBMIT_CAPABILITY,
+  ProviderAuthCommandSchemas,
+} from './provider-auth.js'
 import type { ReplayCommand } from './replay.js'
 import { UPLOAD_TICKET_CAPABILITY, UploadCommandSchemas } from './uploads.js'
 import {
@@ -72,6 +80,7 @@ export type CommandName =
   | keyof typeof PairingCommandSchemas
   | keyof typeof ClientCommandSchemas
   | keyof typeof EnvironmentNameCommandSchemas
+  | keyof typeof ProviderAuthCommandSchemas
   | ReplayCommand['name']
 
 /**
@@ -165,6 +174,15 @@ export const COMMAND_ACCESS = Object.freeze({
   // The machine's name is what every paired device reads it by, so naming it
   // is the owner's kind of change, as naming a device is.
   [ENVIRONMENT_RENAME_CAPABILITY]: 'admin',
+  // Signing a provider in or out binds the environment to an account whose
+  // usage the owner pays for, as linking the environment's own account does.
+  // Reading the state is not: the link only ever goes to the admin client
+  // that started the sign-in.
+  [PROVIDER_AUTH_START_CAPABILITY]: 'admin',
+  [PROVIDER_AUTH_SUBMIT_CAPABILITY]: 'admin',
+  [PROVIDER_AUTH_CANCEL_CAPABILITY]: 'admin',
+  [PROVIDER_AUTH_SIGN_OUT_CAPABILITY]: 'admin',
+  [PROVIDER_AUTH_GET_CAPABILITY]: 'read',
 } as const satisfies Record<CommandName, AccessCapability | null>)
 
 /**
