@@ -30,6 +30,10 @@ export interface ProbeRuntime {
   readonly providerId: ProviderId
   /** Spawn, `initialize`, and `authenticate` if the agent offers a method. */
   probe(): Promise<ProbeResult>
+  /** The periodic health check, when it is cheaper than `probe()`: a CLI
+   * whose server costs too much to start every few minutes answers from its
+   * version alone (`ProbeResult.authUnchecked`). Absent: `probe()`. */
+  check?(): Promise<ProbeResult>
   /** Paginated `session/list`. Requires `probe()` to have reported
    * `sessionListAdvertised`. Cheap: ~55ms per page. */
   listSessions(cwd: string): Promise<ProviderSessionInfo[]>
@@ -63,6 +67,10 @@ export type ProbeResult = {
   authenticated: boolean
   /** Populated when authentication was attempted and refused. */
   authError?: string
+  /** The probe never asked whether the user is signed in (a CLI too costly
+   * to start for a health check, `AcpProviderConfig.health`): `authenticated`
+   * says nothing, and health keeps what a session last found out. */
+  authUnchecked?: true
   /** Who is signed in, as health shows it (an email, "API key"). Absent
    * when the provider does not say. */
   accountLabel?: string

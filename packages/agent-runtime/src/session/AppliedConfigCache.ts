@@ -6,6 +6,7 @@ import type { DesiredSessionConfig } from './lifecycle.js'
 export type AppliedStateSource =
   | 'session/new'
   | 'session/load'
+  | 'session/resume'
   | 'session/set_config_option'
   | 'config_option_update'
   /** No read-back exists: the value is what this runtime last successfully

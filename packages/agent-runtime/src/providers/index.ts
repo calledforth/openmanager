@@ -1,6 +1,18 @@
-import type { ModelListing, ProviderCapabilities, ProviderId } from '@agentpack/contract'
+import type * as acp from '@agentclientprotocol/sdk'
+import type {
+  ModelListing,
+  PermissionOption,
+  ProviderCapabilities,
+  ProviderId,
+  Question,
+  TokenUsage,
+} from '@agentpack/contract'
+import type { AcpFormQuestionAdapter } from '../backends/acp/elicitation.js'
 import type { ExtensionHandlers, SubtaskAdapter } from '../backends/acp/extensions.js'
 import type { HostDeps } from '../host.js'
+import type { ProbeResult } from '../session/ProbeRuntime.js'
+import type { RuntimeTimeouts } from '../session/constants.js'
+import { findOnPath } from './acp-launch.js'
 import { antigravity } from './antigravity/index.js'
 import { claude } from './claude.js'
 import { codex } from './codex.js'
@@ -51,6 +63,9 @@ export type ProviderCliDeps = {
   /** The binary, already resolved through the env override. */
   command: string
   log: HostDeps['log']
+  /** Where the host keeps provider-private state, resolved
+   * (`resolveStateDir`). */
+  stateDir?: string
   /** How the CLI is run. Absent outside tests, where it is `node:child_process`. */
   execFile?: ExecFile
   /** Where to run it. A provider can be configured per folder, so a question
@@ -66,14 +81,110 @@ export type ProviderCliDeps = {
  * CLI call, so a developer pointing `ACP_OPENCODE_BIN` at a build gets that
  * build everywhere and never a mix. */
 export function acpCommandBin(
-  command: Pick<AcpProviderConfig['command'], 'bin' | 'envOverride' | 'fallbackEnvOverride'>,
+  command: Pick<
+    AcpProviderConfig['command'],
+    'bin' | 'envOverride' | 'fallbackEnvOverride' | 'fallbackBins'
+  >,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): string {
-  return (
+  const override =
     env[command.envOverride] ??
-    (command.fallbackEnvOverride ? env[command.fallbackEnvOverride] : undefined) ??
-    command.bin
-  )
+    (command.fallbackEnvOverride ? env[command.fallbackEnvOverride] : undefined)
+  if (override) return override
+  if (!command.fallbackBins?.length) return command.bin
+  // The first name installed wins; with none found the primary name is kept,
+  // so the spawn's own "not found" names what the user is expected to install.
+  for (const name of [command.bin, ...command.fallbackBins]) {
+    if (findOnPath(name, env, platform)) return name
+  }
+  return command.bin
+}
+
+/** What `command.launch` is told about the process about to start. */
+export type AcpLaunchContext = {
+  /** The environment the CLI would otherwise get: the host's own with
+   * `command.env` over it. */
+  env: Readonly<Record<string, string>>
+  /** The binary, resolved (`acpCommandBin`). */
+  command: string
+  /** Where the host keeps provider-private state (`resolveStateDir`). */
+  stateDir: string
+  platform: NodeJS.Platform
+  /** A session's process, or a throwaway probe. */
+  purpose: 'session' | 'probe'
+  log: HostDeps['log']
+}
+
+/** What a provider's launch hook answers. Each field replaces the static one. */
+export type AcpLaunch = {
+  args?: readonly string[]
+  /** The whole environment the CLI gets. It replaces rather than extends, so
+   * a provider can take variables away (credentials the CLI must not see). */
+  env?: Record<string, string>
+  /** `auth.loginInstruction` for this process, when what the user must run
+   * depends on where the provider keeps its state. */
+  loginInstruction?: string
+}
+
+/** A permission request the agent raises to ask the user something rather
+ * than to be allowed something, and how its answer goes back. */
+export type AcpPermissionQuestion = {
+  title?: string
+  question: Question
+  /** The wire answer for the option ids the user chose. */
+  respond: (selectedOptionIds: readonly string[]) => acp.RequestPermissionResponse
+}
+
+/** One session process's view of a provider's wire quirks. Made fresh per
+ * process (`AcpProviderConfig.session`) so whatever it remembers (a tool
+ * call it is rewriting, a read it served) dies with the process. Every hook
+ * is optional, and a hook that throws is logged and treated as absent: a
+ * quirk must never cost the user a turn. */
+export type AcpSessionAdapter = {
+  /** One `session/update`'s `update`, rewritten before the runtime reads it.
+   * `undefined` drops it. */
+  update?: (update: Record<string, unknown>) => Record<string, unknown> | undefined
+  /** A turn's `PromptResponse.usage`, in the contract's terms (input
+   * including cache reads and writes, thought tokens within output). */
+  usage?: (usage: unknown) => TokenUsage | undefined
+  /** A permission request that is really a question; `undefined` lets it
+   * through as a permission. */
+  permissionQuestion?: (request: Record<string, unknown>) => AcpPermissionQuestion | undefined
+  /** The options a permission request offers, as the user should see them
+   * (a provider's "allow always" may only last the session). */
+  permissionOptions?: (
+    options: PermissionOption[],
+    request: Record<string, unknown>,
+  ) => PermissionOption[]
+  /** The title a permission request is shown with. */
+  permissionTitle?: (title: string, request: Record<string, unknown>) => string
+  /** Whether a permission request is for one of the host's own MCP tools,
+   * by a mark the agent puts there and no tool input can forge. Answered
+   * without asking. Consulted only while the session holds a grant to them. */
+  isHostToolRequest?: (
+    request: Record<string, unknown>,
+    host: { serverName: string; toolNames: readonly string[] },
+  ) => boolean
+  /** An ACP form elicitation in the provider's own shape; `undefined` falls
+   * back to the generic reading. */
+  elicitation?: (params: acp.CreateElicitationRequest) => AcpFormQuestionAdapter | undefined
+  /** `fs/read_text_file`, for a provider whose `client.readTextFile` is set. */
+  readTextFile?: (
+    params: acp.ReadTextFileRequest,
+    context: { cwd: string },
+  ) => Promise<acp.ReadTextFileResponse>
+  /** A turn ended (its prompt answered or failed). */
+  turnEnded?: () => void
+}
+
+/** How a provider's health is checked without starting its ACP server, for a
+ * CLI whose server costs too much to start every few minutes. It answers the
+ * install axis only: whether the user is signed in is left to the sessions
+ * that find out (`ProbeResult.authUnchecked`). */
+export type AcpHealthCheck = {
+  via: 'cli'
+  check: (deps: ProviderCliDeps) => Promise<ProbeResult>
 }
 
 /** What every provider carries, whatever it is reached over.
@@ -97,15 +208,69 @@ export type AcpProviderConfig = ProviderConfigBase & {
     args: string[]
     envOverride: string
     fallbackEnvOverride?: string
+    /** Other names the CLI is installed as, tried on PATH in order after
+     * `bin` when no override is set. */
+    fallbackBins?: string[]
     env?: Record<string, string>
+    /** Arguments and environment worked out as each process starts, for a
+     * provider whose CLI needs a directory of its own prepared first. */
+    launch?: (context: AcpLaunchContext) => Promise<AcpLaunch>
   }
-  auth: { methodHints: string[]; tolerateAuthenticateFailure: boolean; loginInstruction: string }
+  auth: {
+    methodHints: string[]
+    tolerateAuthenticateFailure: boolean
+    loginInstruction: string
+    /** Whether an error means "not signed in", for an agent that does not
+     * use ACP's own code for it (-32002, which is always honoured). */
+    isAuthRequired?: (error: { code?: number; message: string }) => boolean
+  }
   quirks: {
     suppressPlanUpdates?: boolean
     nativeQuestions?: 'opencode'
   }
   extensions: ExtensionHandlers
+  /** Native child-agent work, mapped to subtasks. The hook a provider's own
+   * subagents plug into. */
   subtasks?: SubtaskAdapter
+  /** Budgets this provider needs over `DEFAULT_RUNTIME_TIMEOUTS` (a CLI that
+   * is slow to start). A host's own `timeouts` still win. */
+  timeouts?: Partial<RuntimeTimeouts>
+  /** How the client introduces itself on `initialize`, and what it serves.
+   * Absent: the defaults every provider got before (no file service). */
+  client?: {
+    info?: { name: string; title?: string; version: string }
+    /** Advertise `fs.readTextFile` and serve it through the session adapter's
+     * `readTextFile`. Writes are never advertised. */
+    readTextFile?: boolean
+  }
+  /** How a stored session is reopened on a new process. `'load'` (the
+   * default) replays its transcript; `'resume'` reopens it silently, which
+   * is all the host needs, since it keeps the transcript itself. `'resume'`
+   * is used only when the agent advertises `sessionCapabilities.resume`. */
+  reopen?: 'load' | 'resume'
+  /** `_meta` for `session/new` and the reopen that carries the session's
+   * instructions in the agent's own system prompt, when its `initialize`
+   * says it takes them. `undefined` leaves them to the first message. */
+  instructionsMeta?: (
+    initialize: Record<string, unknown>,
+    instructions: string,
+  ) => Record<string, unknown> | undefined
+  /** Modes the host offers that the agent itself refuses: each runs the
+   * agent in `agentMode`, and the runtime answers the agent's permission
+   * requests as `approve` says. Listed beside the agent's own modes. */
+  emulatedModes?: Record<
+    string,
+    { displayName: string; description?: string; agentMode: string; approve: 'all' | 'edits' }
+  >
+  /** How cancelling a turn behaves. `awaitPromptMs`: after `session/cancel`,
+   * wait this long for the prompt to answer, then replace the process, for
+   * an agent known to sometimes keep a cancelled turn running. */
+  cancel?: { awaitPromptMs: number }
+  /** A cheap health check in place of the ACP handshake. */
+  health?: AcpHealthCheck
+  /** Per-process wire quirks. Told the session's folder and the name of the
+   * MCP server the host serves its own tools as, when it does. */
+  session?: (context: { cwd: string; hostServerName?: string }) => AcpSessionAdapter
   /**
    * Environment that lets the host's own MCP tools run without the agent
    * asking, for a provider that asks by configuration rather than for every
@@ -148,6 +313,13 @@ export type AcpProviderConfig = ProviderConfigBase & {
     /** The catalog itself. Without one the provider's models are only known
      * once a session has run, and until then no composer can offer it. */
     catalog?: ModelCatalogSource
+    /** Told the catalog a session listed, for a provider whose catalog
+     * outside a session is what its last session saw. Never throws. */
+    remember?: (listing: ModelListing, deps: { stateDir: string }) => void
+    /** A model id that stands for "the agent's own default" before any
+     * session has listed the real ones. Asked for, it is not sent: the
+     * session keeps the model it opened on, and reports it. */
+    placeholderId?: string
   }
 }
 

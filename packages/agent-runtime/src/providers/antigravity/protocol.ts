@@ -1,0 +1,508 @@
+// Ported from T3 Code (MIT): apps/server/src/provider/acp/AntigravityProtocol.ts,
+// AntigravityAcpSupport.ts and the Antigravity parts of provider-acp's runtimeModel.ts.
+import type * as acp from '@agentclientprotocol/sdk'
+import type { PermissionOption, Question, TokenUsage } from '@agentpack/contract'
+import {
+  parseAcpFormElicitation,
+  type AcpFormQuestionAdapter,
+} from '../../backends/acp/elicitation.js'
+import type { AcpPermissionQuestion } from '../index.js'
+
+type RecordValue = Record<string, unknown>
+const object = (value: unknown): RecordValue =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as RecordValue) : {}
+const isRecord = (value: unknown): value is RecordValue =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+const trimmed = (value: unknown): string | undefined => {
+  const value_ = text(value)?.trim()
+  return value_ ? value_ : undefined
+}
+
+// ------------------------------------------------------------------ bounding
+
+/** Longest text kept in any one field of a tool call. */
+export const TOOL_TEXT_LIMIT = 8_000
+export const TOOL_TEXT_TRUNCATED = '[Earlier output truncated]\n\n'
+const COMMAND_LINE_TRUNCATED = '\n\n[Command truncated]'
+
+/** Copy a cut string, so V8 does not keep the original alive behind it. */
+const detached = (value: string): string => Buffer.from(value, 'utf8').toString('utf8')
+
+/** The tail of long text: output says what happened last. Never splits a
+ * surrogate pair. */
+export function boundText(value: string, limit = TOOL_TEXT_LIMIT): string {
+  if (value.length <= limit) return value
+  if (value.length <= limit + TOOL_TEXT_TRUNCATED.length && value.startsWith(TOOL_TEXT_TRUNCATED))
+    return value
+  const tail = value.slice(-limit).replace(/^[\uDC00-\uDFFF]/u, '')
+  return detached(`${TOOL_TEXT_TRUNCATED}${tail}`)
+}
+
+/** The head of a long command line: its program and target come first. */
+export function boundCommandLine(value: string, limit = TOOL_TEXT_LIMIT): string {
+  if (value.length <= limit) return value
+  if (
+    value.length <= limit + COMMAND_LINE_TRUNCATED.length &&
+    value.endsWith(COMMAND_LINE_TRUNCATED)
+  )
+    return value
+  const head = value.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '')
+  return detached(`${head}${COMMAND_LINE_TRUNCATED}`)
+}
+
+const COMMAND_LINE_FIELDS = new Set(['CommandLine', 'command_line', 'commandLine', 'command'])
+
+type Budget = { nodes: number; text: number }
+
+function sanitize(value: unknown, budget: Budget, depth: number, field?: string): unknown {
+  if (depth > 12 || budget.nodes-- <= 0) return undefined
+  if (typeof value === 'string') {
+    // Image bytes inlined as data URLs are never tool text.
+    if (/^data:image\//i.test(value) || budget.text <= 0) return undefined
+    const limit = Math.min(TOOL_TEXT_LIMIT, budget.text)
+    const bounded =
+      field !== undefined && COMMAND_LINE_FIELDS.has(field)
+        ? boundCommandLine(value, limit)
+        : boundText(value, limit)
+    budget.text -= bounded.length
+    return bounded
+  }
+  if (Array.isArray(value)) {
+    const result: unknown[] = []
+    for (const entry of value) {
+      if (budget.nodes <= 0) break
+      const kept = sanitize(entry, budget, depth + 1)
+      if (kept !== undefined) result.push(kept)
+    }
+    return result
+  }
+  if (!isRecord(value)) return value
+  const result: RecordValue = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (budget.nodes <= 0) break
+    // Image payloads and the CLI's preformatted copy of output it also sends
+    // raw are left out: the one is bytes, the other a duplicate.
+    if ((value.type === 'image' && (key === 'data' || key === 'blob')) || key === 'blob') continue
+    if (
+      (key === 'formatted_output' || key === 'formattedOutput') &&
+      (entry === value.combinedOutput || entry === value.combined_output)
+    )
+      continue
+    const kept = sanitize(entry, budget, depth + 1, key)
+    if (kept !== undefined) result[key] = kept
+  }
+  return result
+}
+
+/** A tool payload cut down to what a chat can carry: bounded text, a node
+ * budget, no inline image bytes. */
+export function sanitizeAntigravityPayload(payload: unknown): unknown {
+  return sanitize(payload, { nodes: 512, text: 64_000 }, 0)
+}
+
+// ------------------------------------------------------------------ MCP calls
+
+/** `Run <tool>` / `Running <tool>`, and `Run mcp_<server>_<tool>` from agy
+ * 1.5.8; a permission prompt's title ends in "?". */
+const RUN_TITLE = /^Run(?:ning)? (?<name>[^\s?]+)\??$/
+/** `call_mcp_tool`, which reaches a tool the context budget left out: titled
+ * "MCP Tool <tool>", and the one call whose input names server and tool. */
+const PROXIED_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_.-]+)\??$/
+
+export type McpIdentity = { server: string; tool: string; input?: unknown }
+
+/**
+ * Which MCP server and tool a call is, when agy says. Only from what agy
+ * itself writes (the proxy's `ServerName`/`ToolName`, `_meta.is_mcp_tool_call`,
+ * its own titles), never from a tool's arguments. A `mcp_<server>_<tool>`
+ * title is split only at a server the caller names, since server names can
+ * hold underscores themselves.
+ */
+export function antigravityMcpIdentity(
+  update: RecordValue,
+  knownServers: readonly string[] = [],
+): McpIdentity | undefined {
+  const input = object(update.rawInput)
+  const proxiedServer = trimmed(input.ServerName)
+  const proxiedTool = trimmed(input.ToolName)
+  if (proxiedServer && proxiedTool)
+    return { server: proxiedServer, tool: proxiedTool, input: input.Arguments }
+  const meta = object(update._meta)
+  const server = trimmed(input.server)
+  const tool = trimmed(input.tool)
+  if (meta.is_mcp_tool_call === true && server && tool)
+    return { server, tool, ...(input.arguments !== undefined ? { input: input.arguments } : {}) }
+  const name = RUN_TITLE.exec(text(update.title)?.trim() ?? '')?.groups?.name
+  if (!name?.startsWith('mcp_')) return undefined
+  for (const known of knownServers) {
+    const prefix = `mcp_${known}_`
+    if (name.startsWith(prefix) && name.length > prefix.length)
+      return { server: known, tool: name.slice(prefix.length) }
+  }
+  return undefined
+}
+
+/** agy adds a `toolSummary` of its own to MCP call arguments; the tool
+ * never sent it and it is not the user's input. */
+function withoutToolSummary(value: unknown): unknown {
+  if (!isRecord(value)) return value
+  const { toolSummary: _summary, ...rest } = value
+  for (const key of ['arguments', 'Arguments'] as const) {
+    if (isRecord(rest[key])) rest[key] = withoutToolSummary(rest[key])
+  }
+  return rest
+}
+
+// ------------------------------------------------------------- tool updates
+
+const NATIVE_COMMAND_INPUT = ['CommandLine', 'command_line', 'commandLine', 'command'] as const
+const NATIVE_COMMAND_OUTPUT = ['commandLine', 'command_line'] as const
+const NATIVE_CWD_INPUT = ['Cwd', 'WorkingDirectory', 'working_dir', 'workingDir', 'cwd'] as const
+const NATIVE_CWD_OUTPUT = ['workingDir', 'working_dir'] as const
+const NATIVE_EDIT_PATH = ['TargetFile', 'AbsolutePath', 'target_file', 'file_path', 'path'] as const
+
+const first = (record: RecordValue, keys: readonly string[]): string | undefined => {
+  for (const key of keys) {
+    const value = trimmed(record[key])
+    if (value) return value
+  }
+  return undefined
+}
+const integer = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
+
+/** The first line an edit names, when agy said (0 or absent means it did not). */
+function editLine(input: RecordValue): number | undefined {
+  const chunks = Array.isArray(input.ReplacementChunks)
+    ? input.ReplacementChunks
+    : Array.isArray(input.replacement_chunks)
+      ? input.replacement_chunks
+      : [input]
+  for (const chunk of chunks) {
+    const line = integer(object(chunk).StartLine) ?? integer(object(chunk).start_line)
+    if (line !== undefined && line > 0) return line
+  }
+  return undefined
+}
+
+/**
+ * One tool call or tool call update as OpenManager reads tool calls:
+ *
+ * - every payload bounded (`sanitizeAntigravityPayload`), the title too;
+ * - a shell command's line, folder, output and exit code lifted from agy's
+ *   native fields into `rawInput.command`/`cwd` and `rawOutput.output`/
+ *   `exitCode`, which is where the chat reads them;
+ * - an MCP call named `mcp__<server>__<tool>` with its own arguments as its
+ *   input (unwrapping `call_mcp_tool`), less agy's `toolSummary`;
+ * - an edit located at its file (and first line) when it names no location.
+ */
+export function normalizeAntigravityToolUpdate(
+  update: RecordValue,
+  knownServers: readonly string[] = [],
+): RecordValue {
+  const input = object(update.rawInput)
+  const output = object(update.rawOutput)
+  const identity = antigravityMcpIdentity(update, knownServers)
+  const next: RecordValue = { ...update }
+  if (typeof update.title === 'string') next.title = boundText(update.title)
+
+  if (identity) {
+    next.toolName = `mcp__${identity.server}__${identity.tool}`
+    next.title = boundText(`${identity.tool} (${identity.server})`)
+    const own = identity.input !== undefined ? identity.input : update.rawInput
+    if (own !== undefined) next.rawInput = sanitizeAntigravityPayload(withoutToolSummary(own))
+  } else if (update.rawInput !== undefined) {
+    next.rawInput = sanitizeAntigravityPayload(update.rawInput)
+  }
+  if (update.rawOutput !== undefined) next.rawOutput = sanitizeAntigravityPayload(update.rawOutput)
+  if (update._meta !== undefined) {
+    const meta = sanitizeAntigravityPayload(update._meta)
+    next._meta = isRecord(meta) ? meta : undefined
+  }
+  if (Array.isArray(update.content)) {
+    const budget = { nodes: 512, text: 32_000 }
+    next.content = update.content.flatMap((entry) => {
+      const kept = sanitize(entry, budget, 0)
+      return kept === undefined ? [] : [kept]
+    })
+  }
+
+  // A shell command, from wherever agy put it.
+  const command = identity
+    ? undefined
+    : (first(input, NATIVE_COMMAND_INPUT) ?? first(output, NATIVE_COMMAND_OUTPUT))
+  if (command !== undefined) {
+    const cwd = first(input, NATIVE_CWD_INPUT) ?? first(output, NATIVE_CWD_OUTPUT)
+    if (next.kind === undefined || next.kind === null) next.kind = 'execute'
+    next.rawInput = {
+      ...object(next.rawInput),
+      command: boundCommandLine(command),
+      ...(cwd ? { cwd: boundText(cwd) } : {}),
+    }
+    const combined = text(output.combinedOutput) ?? text(output.combined_output)
+    const exitCode = integer(output.exitCode) ?? integer(output.exit_code)
+    if (combined !== undefined || exitCode !== undefined) {
+      next.rawOutput = {
+        ...object(next.rawOutput),
+        ...(combined !== undefined ? { output: boundText(combined) } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }
+    }
+  }
+
+  if (next.kind === 'edit' && !(Array.isArray(update.locations) && update.locations.length > 0)) {
+    const path = first(input, NATIVE_EDIT_PATH)
+    if (path && path.length <= TOOL_TEXT_LIMIT) {
+      const line = editLine(input)
+      next.locations = [{ path, ...(line !== undefined ? { line } : {}) }]
+    }
+  }
+  return next
+}
+
+/** agy reports its checklist (`update_steps`) only as tool calls, never as
+ * ACP `plan` updates. Each call carrying steps becomes a plan; its other
+ * updates name it by id alone and are dropped. One per session process. */
+export function createUpdateStepsPlans(): (update: RecordValue) => RecordValue | undefined | null {
+  const calls = new Set<string>()
+  /** `null`: not an update_steps call, carry on. */
+  return (update) => {
+    const id = text(update.toolCallId)
+    if (!id) return null
+    if (
+      update.title === 'Run update_steps' &&
+      (update.kind === undefined || update.kind === null || update.kind === 'other')
+    )
+      calls.add(id)
+    if (!calls.has(id)) return null
+    if (update.status === 'completed' || update.status === 'failed') calls.delete(id)
+    const steps = object(update.rawInput).steps
+    if (!Array.isArray(steps)) return undefined
+    const entries = steps.flatMap((step) => {
+      const entry = object(step)
+      const content = text(entry.title)
+      if (content === undefined) return []
+      const status =
+        entry.status === 'done' || entry.status === 'completed'
+          ? 'completed'
+          : entry.status === 'in_progress'
+            ? 'in_progress'
+            : 'pending'
+      return [{ content: boundText(content, 512), priority: 'medium', status }]
+    })
+    return { sessionUpdate: 'plan', entries }
+  }
+}
+
+// --------------------------------------------------------------------- usage
+
+const count = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+
+/**
+ * agy's `PromptResponse.usage` in the contract's terms. Since 1.5 its
+ * `inputTokens` leaves cache reads out, and its `outputTokens` already
+ * counts thought tokens; the contract counts cache reads in input and thought
+ * within output, so input gains the cache reads and thought is clamped to
+ * output.
+ */
+export function antigravityUsage(raw: unknown): TokenUsage | undefined {
+  const usage = object(raw)
+  const input = count(usage.inputTokens)
+  const output = count(usage.outputTokens)
+  if (input === undefined && output === undefined) return undefined
+  const cachedRead = count(usage.cachedReadTokens)
+  const cachedWrite = count(usage.cachedWriteTokens)
+  const thought = count(usage.thoughtTokens)
+  const inputTokens = (input ?? 0) + (cachedRead ?? 0)
+  const outputTokens = output ?? 0
+  return {
+    totalTokens: inputTokens + outputTokens,
+    inputTokens,
+    outputTokens,
+    ...(thought !== undefined ? { thoughtTokens: Math.min(thought, outputTokens) } : {}),
+    ...(cachedRead !== undefined ? { cachedReadTokens: cachedRead } : {}),
+    ...(cachedWrite !== undefined
+      ? { cachedWriteTokens: Math.min(cachedWrite, inputTokens - (cachedRead ?? 0)) }
+      : {}),
+  }
+}
+
+// --------------------------------------------------------------- permissions
+
+const QUESTION_LABEL_LIMIT = 512
+
+function boundLabel(value: string, limit: number): string {
+  if (value.length <= limit) return value
+  return detached(`${value.slice(0, limit - 3).replace(/[\uD800-\uDBFF]$/u, '')}...`)
+}
+
+/**
+ * agy asks the user to choose through the permission method, with a tool
+ * call id of `interaction_<id>`: its options are answers, not approvals, and
+ * are put to the user as a question.
+ */
+export function antigravityPermissionQuestion(
+  request: RecordValue,
+): AcpPermissionQuestion | undefined {
+  const toolCall = object(request.toolCall)
+  const toolCallId = text(toolCall.toolCallId)
+  if (!toolCallId?.startsWith('interaction_')) return undefined
+  const options = Array.isArray(request.options) ? request.options.map(object) : []
+  const ids = new Set<string>()
+  for (const option of options) {
+    const id = text(option.optionId)
+    if (!id?.trim() || ids.has(id)) return undefined
+    ids.add(id)
+  }
+  if (options.length === 0) return undefined
+  const question: Question = {
+    questionId: toolCallId,
+    prompt: boundLabel(trimmed(toolCall.title) ?? 'Choose an option.', TOOL_TEXT_LIMIT),
+    options: options.map((option) => ({
+      optionId: text(option.optionId)!,
+      label: boundLabel(trimmed(option.name) ?? text(option.optionId)!, QUESTION_LABEL_LIMIT),
+    })),
+  }
+  return {
+    title: 'Antigravity has a question',
+    question,
+    respond: (selected) => {
+      const chosen = selected.find((id) => ids.has(id))
+      return chosen === undefined
+        ? { outcome: { outcome: 'cancelled' } }
+        : { outcome: { outcome: 'selected', optionId: chosen } }
+    },
+  }
+}
+
+const SECURITY_WARNING_META_KEY = 'agy.security.warning'
+const WARNING_TEXT_LIMIT = 512
+
+/** The warning agy attaches to a risky "allow always" (a shell command, a
+ * web fetch), as one line of text. */
+export function antigravitySecurityWarning(option: unknown): string | undefined {
+  const warning = object(object(object(option)._meta)[SECURITY_WARNING_META_KEY])
+  const value = trimmed(warning.message) ?? trimmed(warning.title)
+  return value ? boundLabel(value, WARNING_TEXT_LIMIT) : undefined
+}
+
+/** agy's "allow always" lasts as long as its session: named that way. */
+export function antigravityPermissionOptions(
+  options: PermissionOption[],
+  _request: RecordValue,
+): PermissionOption[] {
+  return options.map((option) =>
+    option.kind === 'allow_always' ? { ...option, name: 'Allow for this session' } : option,
+  )
+}
+
+/** The request's title, with agy's warning about allowing it for the
+ * session when it gave one. */
+export function antigravityPermissionTitle(title: string, request: RecordValue): string {
+  const options = Array.isArray(request.options) ? request.options : []
+  const always = options.find((option) => object(option).kind === 'allow_always')
+  const warning = always === undefined ? undefined : antigravitySecurityWarning(always)
+  return warning ? `${title}\n\nAllowing for this session: ${warning}` : title
+}
+
+/**
+ * Whether a permission request is for one of the host's own MCP tools, by
+ * the titles agy writes for MCP calls. Only calls that name the host's
+ * server pass: before agy 1.5.8 "Running <tool>" named no server, and
+ * another server's tool of the same name would. A request carrying a shell
+ * `CommandLine` never passes.
+ */
+export function isAntigravityHostToolRequest(
+  request: RecordValue,
+  host: { serverName: string; toolNames: readonly string[] },
+): boolean {
+  const toolCall = object(request.toolCall)
+  const title = text(toolCall.title)?.trim() ?? ''
+  const input = object(toolCall.rawInput)
+  const proxied = PROXIED_TITLE.exec(title)?.groups?.tool
+  if (proxied !== undefined) {
+    return (
+      input.ServerName === host.serverName &&
+      input.ToolName === proxied &&
+      host.toolNames.includes(proxied)
+    )
+  }
+  if (typeof input.CommandLine === 'string' || typeof input.command_line === 'string') return false
+  const name = RUN_TITLE.exec(title)?.groups?.name
+  const prefix = `mcp_${host.serverName}_`
+  if (!name?.startsWith(prefix)) return false
+  return host.toolNames.includes(name.slice(prefix.length))
+}
+
+// -------------------------------------------------------------- elicitation
+
+const ASK_QUESTION_ID = /^q(\d+)$/
+
+/**
+ * agy's `ask_question` form: each question is a choice `qN` with a free-text
+ * "Other" field `qN_other`, the question in the choice field's title, keys in
+ * lexical order (q1, q10, q2). Read as one question per `qN` that also takes
+ * typed text, in numeric order; typed text goes back in `qN_other`. Any other
+ * form is left to the generic reading.
+ */
+export function antigravityElicitation(
+  params: acp.CreateElicitationRequest,
+): AcpFormQuestionAdapter | undefined {
+  const request = object(params)
+  if (request.mode !== 'form') return undefined
+  const schema = object(request.requestedSchema)
+  const properties = object(schema.properties)
+  const keys = Object.keys(properties)
+  if (keys.length === 0 || !keys.every((key) => /^q\d+(_other)?$/.test(key))) return undefined
+  const others = new Set(
+    keys.filter((key) => key.endsWith('_other') && key.slice(0, -'_other'.length) in properties),
+  )
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter((key): key is string => typeof key === 'string')
+    : []
+  const withOther = new Set([...others].map((key) => key.slice(0, -'_other'.length)))
+  // The choices alone, with a choice that has an "Other" not required here:
+  // typed text answers it instead.
+  const base = parseAcpFormElicitation({
+    ...params,
+    requestedSchema: {
+      ...schema,
+      properties: Object.fromEntries(
+        Object.entries(properties).filter(([key]) => !others.has(key)),
+      ),
+      required: required.filter((key) => !others.has(key) && !withOther.has(key)),
+    },
+  } as acp.CreateElicitationRequest)
+  if (!base) return undefined
+  const order = (id: string) => Number(ASK_QUESTION_ID.exec(id)?.[1] ?? Number.MAX_SAFE_INTEGER)
+  const questions = base.questions
+    .map((question) =>
+      withOther.has(question.questionId) ? { ...question, allowFreeText: true } : question,
+    )
+    .sort((left, right) => order(left.questionId) - order(right.questionId))
+  return {
+    title: base.title,
+    questions,
+    respond: (outcome) => {
+      if (outcome.outcome !== 'answered') return base.respond(outcome)
+      const typed = new Map<string, string>()
+      const answers = outcome.answers.flatMap((answer) => {
+        const typedText = answer.text?.trim()
+        if (typedText && withOther.has(answer.questionId)) typed.set(answer.questionId, typedText)
+        if (!answer.selectedOptionIds?.length) return []
+        return [{ questionId: answer.questionId, selectedOptionIds: answer.selectedOptionIds }]
+      })
+      for (const id of withOther) {
+        if (required.includes(id) && !typed.has(id) && !answers.some((a) => a.questionId === id))
+          throw new Error(`Missing answer for required question: ${id}`)
+      }
+      const response = base.respond({ outcome: 'answered', answers })
+      if (response.action !== 'accept') return response
+      const content: Record<string, acp.ElicitationContentValue> = { ...(response.content ?? {}) }
+      for (const [id, value] of typed) content[`${id}_other`] = value
+      return { action: 'accept', content }
+    },
+  }
+}

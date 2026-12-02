@@ -42,7 +42,7 @@ type AcpTransport = () => AcpConnectionFactory
 
 export type ProviderSessionRuntimeFactoryDeps = {
   configs: Readonly<Record<ProviderId, ProviderConfig>>
-  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'sessionHistory'>
+  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'sessionHistory' | 'stateDir'>
   permissions: PermissionBroker
   interactions: InteractionBroker
   connections: AcpTransport
@@ -63,7 +63,7 @@ export type ProviderSessionRuntimeFactoryDeps = {
 
 export type ProviderProbeRuntimeFactoryDeps = {
   configs: Readonly<Record<ProviderId, ProviderConfig>>
-  host: Pick<HostDeps, 'log'>
+  host: Pick<HostDeps, 'log' | 'stateDir'>
   connections: AcpTransport
   timeouts?: Partial<RuntimeTimeouts>
   execFile?: ExecFile

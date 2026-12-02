@@ -142,7 +142,12 @@ export {
 } from './session/codex/CodexService.js'
 export type { CodexAccountState, CodexProviderState } from './session/codex/codex-account.js'
 export type {
+  AcpHealthCheck,
+  AcpLaunch,
+  AcpLaunchContext,
+  AcpPermissionQuestion,
   AcpProviderConfig,
+  AcpSessionAdapter,
   ClaudeProviderConfig,
   ModelCatalogSource,
   ModelImageInputLookup,
@@ -161,6 +166,22 @@ export type {
   OpencodeModelLookupOptions,
 } from './providers/opencode-models.js'
 export type { HostDeps, HostLogEntry, SessionHistoryMessage } from './host.js'
+// Antigravity's isolated profile and how its CLI is run against it, for the
+// host's sign-in flow and anything else that must use the same profile.
+export {
+  ANTIGRAVITY_APP_DATA_DIR,
+  ANTIGRAVITY_DEFAULT_MODEL,
+  antigravityAcpArgs,
+  antigravityEnvironment,
+  antigravityLoginCommand,
+  antigravityLoginInstruction,
+  antigravityProfilePaths,
+  antigravitySessionAdapter,
+  isAntigravitySignInRequired,
+  prepareAntigravityProfile,
+  type AntigravityProfilePaths,
+} from './providers/antigravity/index.js'
+export { findOnPath, resolveAcpLaunch, resolveStateDir } from './providers/acp-launch.js'
 export { projectAgentEvent, ToolCallTracker } from './protocol/projectAgentEvent.js'
 export type { ProtocolEventContext } from './protocol/projectAgentEvent.js'
 export { callAgentTool, claudeToolName, serveAgentToolsHttp } from './tools/agent-tools.js'

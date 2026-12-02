@@ -1,4 +1,5 @@
 import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk'
 import type { HostDeps } from '../host.js'
@@ -92,7 +93,7 @@ export class ChildProcessConnectionFactory implements AcpConnectionFactory {
         // the same line already joined runs the same command without the
         // warning, which would otherwise greet every host that probes its
         // providers at boot.
-        spawn([spec.command, ...spec.args].join(' '), { ...options, shell: true })
+        spawn(windowsCommandLine(spec.command, spec.args), { ...options, shell: true })
       : spawn(spec.command, [...spec.args], options)
     await spawned(child, { label: spec.providerId, spawnTimeoutMs: spec.spawnTimeoutMs })
     return new ChildProcessConnection(
@@ -102,4 +103,23 @@ export class ChildProcessConnectionFactory implements AcpConnectionFactory {
       process.platform === 'win32' ? treeKiller(spec.terminateGraceMs) : undefined,
     )
   }
+}
+
+/** The one line `cmd.exe` runs for a spawn through the shell.
+ *
+ * Joined unescaped, an argument with a space in it (a profile under
+ * `C:\Users\Jane Doe`) splits in two, and one with `&` or `|` runs whatever
+ * follows. Such arguments are double-quoted, which `cmd /s /c` keeps. The
+ * command is quoted only when it is a path to a file that exists: an override
+ * may deliberately be a command with arguments of its own (`node cli.js`). */
+export function windowsCommandLine(
+  command: string,
+  args: readonly string[],
+  exists: (path: string) => boolean = existsSync,
+): string {
+  const quote = (value: string) => `"${value.replace(/"/g, '\\"')}"`
+  const needsQuotes = (value: string) => value === '' || /[\s&|<>^()%!"]/.test(value)
+  const head =
+    /\s/.test(command) && !command.startsWith('"') && exists(command) ? quote(command) : command
+  return [head, ...args.map((arg) => (needsQuotes(arg) ? quote(arg) : arg))].join(' ')
 }

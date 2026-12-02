@@ -25,6 +25,9 @@ export function mountAgentRuntime(
   agentTools?: HostDeps['agentTools'],
   sessionInstructions?: HostDeps['sessionInstructions'],
   sessionHistory?: HostDeps['sessionHistory'],
+  /** Where providers keep private state (Antigravity's signed-in profile):
+   * the environment's data directory. */
+  stateDir?: HostDeps['stateDir'],
 ): AgentRuntime {
   const runtime = new AgentRuntime(
     {
@@ -37,6 +40,7 @@ export function mountAgentRuntime(
       ...(agentTools ? { agentTools } : {}),
       ...(sessionInstructions ? { sessionInstructions } : {}),
       ...(sessionHistory ? { sessionHistory } : {}),
+      ...(stateDir ? { stateDir } : {}),
     },
     providers,
     runtimeOptions,

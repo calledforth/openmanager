@@ -35,6 +35,11 @@ const EDIT_BODY_KEYS = new Set([
   'new_source',
   'content',
   'contents',
+  // Antigravity's edit tools (write_to_file, replace_file_content and the
+  // multi-chunk form, whose chunks hold these too).
+  'CodeContent',
+  'TargetContent',
+  'ReplacementContent',
 ])
 /**
  * Keys whose string value is a patch or diff body, whatever the tool says it

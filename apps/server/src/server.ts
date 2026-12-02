@@ -430,9 +430,7 @@ export async function startServer(config: ServerConfig) {
     markDelivered: (parentSessionId, subagentId) =>
       spawnInto?.markDelivered(parentSessionId, subagentId),
     send: (parentSessionId, subagentId, message) =>
-      spawnInto
-        ? spawnInto.send(parentSessionId, subagentId, message)
-        : Promise.reject(notYet()),
+      spawnInto ? spawnInto.send(parentSessionId, subagentId, message) : Promise.reject(notYet()),
     stop: (parentSessionId, subagentId) =>
       spawnInto ? spawnInto.stop(parentSessionId, subagentId) : Promise.reject(notYet()),
   })
@@ -482,6 +480,7 @@ export async function startServer(config: ServerConfig) {
     // Read only when a provider lost its own copy of a conversation (a Codex
     // thread deleted outside openmanager), to hand it over.
     ({ threadId }) => readSessionHistory(eventDatabase, threadId),
+    config.dataDir,
   )
   let observeProviderCatalog: (providerId: string, result: RuntimeProviderBootstrap) => void = () =>
     undefined
