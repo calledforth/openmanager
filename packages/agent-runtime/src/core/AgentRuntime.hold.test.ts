@@ -32,7 +32,7 @@ function setup(wire: (spec: AcpConnectionSpec) => FakeWire) {
     configs,
     { connections, reaper: { idleMs: 60_000, schedule: () => ({ cancel: vi.fn() }) } },
   )
-  return { runtime, connections }
+  return { runtime, connections, events }
 }
 
 describe('holding a provider', () => {
@@ -152,6 +152,43 @@ describe('holding a provider', () => {
     expect(order).toEqual(['read ended', 'stopped'])
     await expect(reading).rejects.toThrow()
     release()
+  })
+
+  it('a Stop on a prompt still opening ends it unsent, with no refusal, while held', async () => {
+    // The base's cancel-while-opening (#364) composed with a sign-in: the
+    // prompt is accepted, its session is still opening, the sign-in holds the
+    // provider and stops it, and the user presses Stop. The prompt ends as
+    // cancelled, is never sent, and does not try to respawn into the hold.
+    const gate = deferred()
+    let n = 0
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' }))
+    const { runtime, connections, events } = setup(() => ({
+      newSession: async () => {
+        await gate.promise
+        return { sessionId: `s-${++n}` }
+      },
+      prompt,
+      cancel: async () => undefined,
+    }))
+    const turn = runtime.prompt({ ...A, threadId: 't1', prompt: PROMPT })
+    await vi.waitFor(() => expect(connections.connections).toHaveLength(1))
+    const release = runtime.holdProvider('cursor', 'held')
+    const stopping = runtime.stopProviderRuntimes('cursor')
+    await runtime.cancel({ ...A, threadId: 't1', sessionId: 's-1' })
+    gate.resolve()
+    await expect(stopping).resolves.toBe(1)
+    await expect(turn).resolves.toBeDefined()
+    expect(prompt).not.toHaveBeenCalled()
+    expect(connections.connections).toHaveLength(1)
+    expect(connections.connections[0]?.terminated?.reason).toBe('credential_changed')
+    expect(
+      events.filter((e) => e.event === 'prompt_completed').map((e) => e.data),
+    ).toEqual([{ stopReason: 'cancelled' }])
+    // Once released, the thread runs its next prompt on a fresh process.
+    release()
+    await runtime.prompt({ ...A, threadId: 't1', prompt: PROMPT })
+    expect(prompt).toHaveBeenCalledOnce()
+    expect(connections.connections).toHaveLength(2)
   })
 
   it('does not hold other providers', async () => {
