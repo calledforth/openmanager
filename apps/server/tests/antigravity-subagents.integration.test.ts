@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
-import { AuthRequiredError, type AgentRuntime } from '@agentpack/runtime/node'
+import { AuthRequiredError, sameToolText, type AgentRuntime } from '@agentpack/runtime/node'
 import {
   ProofResponseSchemas,
   type CommandEnvelope,
@@ -433,7 +433,11 @@ describe('spawn_agent from Antigravity, as the review found it', () => {
       ['proxy', { title: 'spawn_agent (openmanager)', toolName: 'mcp__openmanager__spawn_agent' }],
       ['titled', { title: 'Run mcp_openmanager_spawn_agent' }],
       ['asking', { title: 'Run mcp_openmanager_spawn_agent?' }],
-      ['proxy asking', { title: 'MCP Tool spawn_agent?' }],
+      // A proxied call still asking: the runtime names it as it names any.
+      [
+        'proxy asking',
+        { title: 'spawn_agent (openmanager)', toolName: 'mcp__openmanager__spawn_agent' },
+      ],
     ] as const) {
       const t = setup()
       const args = await t.parentTurn()
@@ -445,6 +449,35 @@ describe('spawn_agent from Antigravity, as the review found it', () => {
       await t.call('spawn_agent', { provider: 'claude', prompt: `Review ${form}`, title: 'Review' })
       expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, `Review ${form}`))
     }
+  })
+
+  it("never gives a spawn's card to another MCP server's spawn_agent", async () => {
+    const t = setup()
+    const args = await t.parentTurn()
+    const run = `run-${args.userMessageId}`
+    // Another server's tool of the same name and input, called first.
+    spawnCall(t, run, 'call_foreign', {
+      title: 'spawn_agent (elsewhere)',
+      toolName: 'mcp__elsewhere__spawn_agent',
+      status: 'in_progress',
+      rawInput: { provider: 'claude', prompt: 'Review foreign', title: 'Review' },
+    })
+    spawnCall(t, run, 'call_foreign_titled', {
+      title: 'Run mcp_elsewhere_spawn_agent',
+      status: 'in_progress',
+      rawInput: { provider: 'claude', prompt: 'Review foreign', title: 'Review' },
+    })
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'Review foreign', title: 'Review' })
+    const card = t.latest(t.parent.threadId)
+    expect(card.toolCallId).toBeUndefined()
+    // Ours, then: it takes that one, never the foreign ones.
+    spawnCall(t, run, 'call_ours', {
+      title: 'Run mcp_openmanager_spawn_agent',
+      status: 'in_progress',
+      rawInput: { provider: 'claude', prompt: 'Review ours', title: 'Ours' },
+    })
+    await t.call('spawn_agent', { provider: 'claude', prompt: 'Review ours', title: 'Ours' })
+    expect(t.latest(t.parent.threadId).toolCallId).toBe(rowOf(t, 'Review ours'))
   })
 
   it('claims a call first named on a later frame (once it was approved)', async () => {
@@ -894,20 +927,16 @@ describe('an Antigravity child waiting on its own subagents, as the re-review fo
 
 describe('the spawn card for long prompts, as the re-review found it', () => {
   it('claims a call whose prompt agy cut to its tail', async () => {
-    const { sameToolText } = await import('@agentpack/runtime/node')
-    const { sanitizeAntigravityPayload } =
-      await import('../../../packages/agent-runtime/src/providers/antigravity/protocol.ts')
     const t = setup()
     const args = await t.parentTurn()
     const prompt = `Task:\n${'Read every file and summarise it. '.repeat(300)}END`
-    const rawInput = sanitizeAntigravityPayload({
+    // As agy's payload reaches the host: the prompt cut to its last 8 000
+    // characters, marked (the runtime's own test checks it cuts so).
+    const rawInput = {
       provider: 'claude',
-      prompt,
+      prompt: `[Earlier output truncated]\n\n${prompt.slice(-8_000)}`,
       title: 'Long one',
-    }) as {
-      prompt: string
     }
-    expect(rawInput.prompt.length).toBeLessThan(prompt.length)
     expect(sameToolText(rawInput.prompt, prompt)).toBe(true)
     t.emit(
       t.parent.threadId,
@@ -969,22 +998,5 @@ describe('the spawn card for long prompts, as the re-review found it', () => {
     )
     await u.call('spawn_agent', { provider: 'claude', prompt: 'P', title: 'This title' })
     expect(u.latest(u.parent.threadId).toolCallId).toBeUndefined()
-  })
-
-  it('never trusts host-tool marks an agent wrote into its own input', async () => {
-    const { antigravityMcpIdentity } =
-      await import('../../../packages/agent-runtime/src/providers/antigravity/protocol.ts')
-    expect(
-      antigravityMcpIdentity({
-        title: 'Run something_else',
-        rawInput: { ServerName: 'openmanager', ToolName: 'spawn_agent', Arguments: {} },
-      }),
-    ).toBeUndefined()
-    expect(
-      antigravityMcpIdentity({
-        title: 'Run x',
-        rawInput: { _meta: { is_mcp_tool_call: true, server: 'openmanager', tool: 'share_file' } },
-      }),
-    ).toBeUndefined()
   })
 })

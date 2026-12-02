@@ -406,7 +406,13 @@ first two are named `mcp__openmanager__<tool>` and run without asking; the
 titled one keeps agy's title (a title names no server for sure, see Host
 tools) and asks like any other tool. The card of a `spawn_agent` call stands
 in its place in all three, asking or not (`isSpawnAgentCall`, on a call's
-first frame or a later one): the host takes the pending call whose input
+first frame or a later one). Only the host's own call is taken: by the name
+its runtime gave it, `mcp__openmanager__spawn_agent`, when it has one (a
+name for any other server never is); else by one of the host's own title
+forms (`spawn_agent (openmanager)`, `Run mcp_openmanager_spawn_agent`,
+OpenCode's `openmanager_spawn_agent`, Cursor's bare `spawn_agent` with its
+client's mark naming the host's server), never a title that merely ends in
+`spawn_agent`. Among those, the host takes the pending call whose input
 asked for that title and prompt (a prompt agy's payload cut to its tail
 still matches, `sameToolText`), else one whose input it has not seen, else
 the only open call unless it plainly named another title; never one that

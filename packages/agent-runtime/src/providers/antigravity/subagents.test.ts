@@ -1,6 +1,11 @@
 import type { ToolCall } from '@agentpack/contract'
 import { describe, expect, it } from 'vitest'
-import { normalizeAntigravityToolUpdate } from './protocol.js'
+import {
+  antigravityMcpIdentity,
+  normalizeAntigravityToolUpdate,
+  sameToolText,
+  sanitizeAntigravityPayload,
+} from './protocol.js'
 import {
   antigravityLaunchKind,
   antigravitySubagentLaunches,
@@ -266,5 +271,33 @@ describe('swarm and board tools', () => {
     expect(
       normalizeAntigravityToolUpdate({ title: 'Run mcp_board_post_message', rawInput: {} }).title,
     ).toBe('Run mcp_board_post_message')
+  })
+})
+
+describe('what the host matches a spawn call by', () => {
+  it('reads a prompt the payload cut to its tail as the same prompt', () => {
+    const prompt = `Task:\n${'Read every file and summarise it. '.repeat(300)}END`
+    const kept = (sanitizeAntigravityPayload({ prompt }) as { prompt: string }).prompt
+    expect(kept.length).toBeLessThan(prompt.length)
+    expect(kept).toBe(`[Earlier output truncated]\n\n${prompt.slice(-8_000)}`)
+    expect(sameToolText(kept, prompt)).toBe(true)
+    expect(sameToolText(kept, `${prompt} and more`)).toBe(false)
+    expect(sameToolText('short', 'short')).toBe(true)
+    expect(sameToolText('[Earlier output truncated]\n\n', 'anything')).toBe(false)
+  })
+
+  it('never trusts host-tool marks an agent wrote into its own input', () => {
+    expect(
+      antigravityMcpIdentity({
+        title: 'Run something_else',
+        rawInput: { ServerName: 'openmanager', ToolName: 'spawn_agent', Arguments: {} },
+      }),
+    ).toBeUndefined()
+    expect(
+      antigravityMcpIdentity({
+        title: 'Run x',
+        rawInput: { _meta: { is_mcp_tool_call: true, server: 'openmanager', tool: 'share_file' } },
+      }),
+    ).toBeUndefined()
   })
 })
