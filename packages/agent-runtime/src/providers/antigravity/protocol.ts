@@ -6,6 +6,7 @@ import {
   parseAcpFormElicitation,
   type AcpFormQuestionAdapter,
 } from '../../backends/acp/elicitation.js'
+import { presentAntigravitySwarmTool } from './subagents.js'
 import type { AcpPermissionQuestion } from '../index.js'
 
 type RecordValue = Record<string, unknown>
@@ -258,7 +259,9 @@ export function normalizeAntigravityToolUpdate(
       next.locations = [{ path, ...(line !== undefined ? { line } : {}) }]
     }
   }
-  return next
+  // agy's swarm and board tools, titled for what they do (an MCP server's
+  // tool of the same name keeps its own).
+  return identity ? next : presentAntigravitySwarmTool(next)
 }
 
 /** agy reports its checklist (`update_steps`) only as tool calls, never as

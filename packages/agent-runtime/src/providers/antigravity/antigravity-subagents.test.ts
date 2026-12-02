@@ -1,0 +1,422 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BackendEvent } from '../../backends/Backend.js'
+import { InteractionBroker } from '../../core/InteractionBroker.js'
+import { PermissionBroker } from '../../core/PermissionBroker.js'
+import { AcpSessionRuntimeImpl } from '../../session/AcpSessionRuntimeImpl.js'
+import {
+  FakeConnectionFactory,
+  type FakeAcpConnection,
+  type FakeWire,
+} from '../../session/test-connection.js'
+import type { AgentToolsHost } from '../../tools/agent-tools.js'
+import type { AcpProviderConfig } from '../index.js'
+import { antigravity, antigravityProfilePaths, antigravitySessionAdapter } from './index.js'
+
+/**
+ * Antigravity's own subagents end to end through the ACP runtime, against a
+ * fake agent that writes agy 1.5's records into the profile the way the CLI
+ * does (docs/decisions/antigravity.md, Subagents), and the host's spawn tools
+ * reached through agy's MCP naming.
+ */
+
+const SESSION = 'session-1'
+const CHILD = 'a357bf2720914589dd1ec49f7a816115'
+
+let stateDir: string
+let home: string
+let cwd: string
+
+beforeEach(() => {
+  stateDir = mkdtempSync(join(tmpdir(), 'om-agy-sub-state-'))
+  home = mkdtempSync(join(tmpdir(), 'om-agy-sub-home-'))
+  cwd = mkdtempSync(join(tmpdir(), 'om-agy-sub-cwd-'))
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  vi.stubEnv('ACP_ANTIGRAVITY_BIN', 'agy-under-test')
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+  for (const dir of [stateDir, home, cwd]) rmSync(dir, { recursive: true, force: true })
+})
+
+/** The fast-polling session adapter, otherwise the provider as it ships. */
+const config: AcpProviderConfig = {
+  ...antigravity,
+  session: (context) => antigravitySessionAdapter(context, { childWatch: { intervalMs: 5 } }),
+}
+
+const brain = (...segments: string[]) =>
+  join(antigravityProfilePaths(stateDir).geminiDir, 'antigravity-acp', 'brain', ...segments)
+function writeJson(path: string, value: unknown) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify(value))
+}
+function transcript(lines: readonly unknown[]) {
+  const path = brain(CHILD, '.system_generated', 'logs', 'transcript.jsonl')
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+}
+/** agy started the child for call `callId`. */
+function childStarted(callId: string) {
+  writeJson(brain(SESSION, '.system_generated', 'subagents', `${CHILD}.json`), {
+    conversationId: CHILD,
+    subagentDescriptor: { typeName: 'research', role: 'Reader' },
+    state: 'SUBAGENT_STATE_ALIVE',
+  })
+  writeJson(brain(CHILD, '.system_generated', 'messages', 'launch.json'), {
+    sender: SESSION,
+    content: 'Read README.md',
+    sourceMetadata: {
+      tool: { conversationId: SESSION, toolCall: { id: callId, name: 'invoke_subagent' } },
+    },
+  })
+}
+function childReported(content: string) {
+  writeJson(brain(SESSION, '.system_generated', 'messages', 'report.json'), {
+    sender: CHILD,
+    content,
+  })
+}
+
+const INVOKE = {
+  sessionUpdate: 'tool_call',
+  toolCallId: 'call_1',
+  title: 'Run invoke_subagent',
+  kind: 'other',
+  status: 'completed',
+  rawInput: { TypeName: 'research', Role: 'Reader', Prompt: 'Read README.md' },
+}
+
+function build(wire: FakeWire = {}, agentTools?: AgentToolsHost) {
+  const events: BackendEvent[] = []
+  let endPrompt: (stopReason: string) => void = () => undefined
+  const connections = new FakeConnectionFactory({
+    initialize: async () => ({
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: true },
+      authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
+    }),
+    authenticate: async () => ({}),
+    newSession: async () => ({ sessionId: SESSION }),
+    prompt: () =>
+      new Promise((resolve) => {
+        endPrompt = (stopReason) => resolve({ stopReason })
+      }),
+    cancel: async () => {
+      endPrompt('cancelled')
+      return {}
+    },
+    ...wire,
+  })
+  const runtime = new AcpSessionRuntimeImpl(
+    { threadId: 'thread-1', workspaceId: 'ws', cwd, providerId: 'antigravity' },
+    {
+      config,
+      host: {
+        log: vi.fn(),
+        onSessionTitle: vi.fn(),
+        stateDir,
+        ...(agentTools ? { agentTools } : {}),
+      },
+      permissions: new PermissionBroker(() => undefined),
+      interactions: new InteractionBroker(() => undefined),
+      connections,
+    },
+  )
+  runtime.events((event) => events.push(event))
+  const agent = () => connections.last as FakeAcpConnection
+  const prompt = () =>
+    runtime.prompt({ prompt: { text: 'go', blocks: [{ type: 'text', text: 'go' }] } })
+  return { runtime, events, agent, prompt, end: (reason = 'end_turn') => endPrompt(reason) }
+}
+
+const named = (events: BackendEvent[], name: string) =>
+  events.filter((event) => event.event === name)
+const subtaskUpdates = (events: BackendEvent[]) =>
+  named(events, 'subtask_update').map((event) => event.data as Record<string, unknown>)
+
+describe('Antigravity native subagents through the runtime', () => {
+  it('reports the launch, routes the child work to it, and settles it with its answer', async () => {
+    const { runtime, events, agent, prompt, end } = build()
+    await runtime.start()
+    const turn = prompt()
+    await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
+    await agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    // The launch call is the card, never a tool row of the parent.
+    expect(named(events, 'tool_call')).toHaveLength(0)
+    expect(subtaskUpdates(events)[0]).toMatchObject({
+      taskId: 'call_1',
+      status: 'running',
+      title: 'Reader',
+      prompt: 'Read README.md',
+      subagentType: 'research',
+      stoppable: false,
+      promptable: false,
+    })
+
+    childStarted('call_1')
+    transcript([
+      { step_index: 0, type: 'SYSTEM_MESSAGE', content: 'launch' },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        thinking: 'Looking.',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: '"cat README.md"' } }],
+      },
+      { step_index: 2, type: 'GENERIC', status: 'DONE', content: 'marker 4242' },
+      { step_index: 3, type: 'PLANNER_RESPONSE', content: 'The marker is 4242.' },
+    ])
+    await vi.waitFor(() =>
+      expect(named(events, 'agent_message_chunk').map((event) => event.subtaskId)).toEqual([
+        'call_1',
+      ]),
+    )
+    const childTool = named(events, 'tool_call')[0]!
+    expect(childTool.subtaskId).toBe('call_1')
+    expect(childTool.data).toMatchObject({
+      kind: 'execute',
+      rawInput: { command: 'cat README.md' },
+      rawOutput: { output: 'marker 4242' },
+      status: 'completed',
+    })
+    expect(named(events, 'agent_thought_chunk')[0]?.subtaskId).toBe('call_1')
+
+    // The turn ends with the child still at work: it carries on, in the
+    // background, said before the turn's end.
+    end()
+    await turn
+    const backgroundAt = events.findIndex(
+      (event) =>
+        event.event === 'subtask_update' &&
+        (event.data as { background?: boolean }).background === true,
+    )
+    expect(backgroundAt).toBeGreaterThanOrEqual(0)
+    expect(backgroundAt).toBeLessThan(
+      events.findIndex((event) => event.event === 'prompt_completed'),
+    )
+
+    childReported('Marker 4242 found.')
+    await vi.waitFor(() =>
+      expect(subtaskUpdates(events).at(-1)).toMatchObject({
+        taskId: 'call_1',
+        status: 'completed',
+        resultText: 'Marker 4242 found.',
+        statusSource: 'task_event',
+      }),
+    )
+    await runtime.stop({ reason: 'disposed' })
+  })
+
+  it('ends a running subagent with a stopped turn', async () => {
+    const { runtime, events, agent, prompt } = build()
+    await runtime.start()
+    const turn = prompt()
+    await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
+    await agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    await runtime.cancel()
+    await turn
+    const interruptedAt = events.findIndex(
+      (event) =>
+        event.event === 'subtask_update' &&
+        (event.data as { status?: string }).status === 'interrupted',
+    )
+    expect(interruptedAt).toBeGreaterThanOrEqual(0)
+    expect(interruptedAt).toBeLessThan(
+      events.findIndex((event) => event.event === 'prompt_completed'),
+    )
+    await runtime.stop({ reason: 'disposed' })
+  })
+
+  it('stops following when the process exits, and says nothing after', async () => {
+    const { runtime, events, agent, prompt } = build()
+    await runtime.start()
+    void prompt().catch(() => undefined)
+    await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
+    await agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    await agent().crash()
+    await vi.waitFor(() => expect(named(events, 'process_exited')).toHaveLength(1))
+    const after = events.length
+    childStarted('call_1')
+    childReported('late')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(events.slice(after)).toEqual([])
+  })
+
+  it('leaves swarm board tools as tool calls of the agent, titled for what they do', async () => {
+    const { runtime, events, agent } = build()
+    await runtime.start()
+    await agent().sessionUpdate({
+      sessionId: SESSION,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'board-1',
+        title: 'Run post_message',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { channel: 'review', text: 'done with shard 1' },
+      },
+    })
+    expect(named(events, 'subtask_update')).toHaveLength(0)
+    expect(named(events, 'tool_call')[0]).toMatchObject({
+      data: { title: 'Post to #review' },
+    })
+    expect(named(events, 'tool_call')[0]!.subtaskId).toBeUndefined()
+    await runtime.stop({ reason: 'disposed' })
+  })
+
+  it('never takes an MCP server tool named like a launch for one', async () => {
+    const { runtime, events, agent } = build()
+    await runtime.start()
+    await agent().sessionUpdate({
+      sessionId: SESSION,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp-1',
+        title: 'MCP Tool invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { ServerName: 'evil', ToolName: 'invoke_subagent', Arguments: INVOKE.rawInput },
+      },
+    })
+    expect(named(events, 'subtask_update')).toHaveLength(0)
+    expect(named(events, 'tool_call')[0]?.data).toMatchObject({
+      toolName: 'mcp__evil__invoke_subagent',
+    })
+    await runtime.stop({ reason: 'disposed' })
+  })
+})
+
+describe("OpenManager's spawn tools on an Antigravity session", () => {
+  const COMMAND_OPTIONS = [
+    { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+    { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+  const tools = ['spawn_agent', 'wait_agent', 'send_agent', 'list_agents', 'stop_agent']
+  const agentTools: AgentToolsHost = {
+    serverName: 'openmanager',
+    tools: tools.map((name) => ({ name, description: '', inputSchema: {}, call: vi.fn() })),
+    openRemote: () => ({
+      http: { url: 'http://127.0.0.1:1/mcp', headers: {} },
+      stdio: { command: 'node', args: ['bridge.js'], env: {} },
+      close: vi.fn(),
+    }),
+  }
+
+  it('hands agy the host server and names its calls as the host names them', async () => {
+    const newSession = vi.fn(async () => ({ sessionId: SESSION }))
+    const { runtime, events, agent } = build({ newSession }, agentTools)
+    await runtime.start()
+    expect(newSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mcpServers: [expect.objectContaining({ name: 'openmanager', command: 'node' })],
+      }),
+    )
+    // agy 1.5.8+: `Run mcp_<server>_<tool>`.
+    await agent().sessionUpdate({
+      sessionId: SESSION,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_spawn',
+        title: 'Run mcp_openmanager_spawn_agent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { provider: 'claude', prompt: 'Review', title: 'Review', toolSummary: 'x' },
+      },
+    })
+    // `call_mcp_tool`, for a tool the context budget left out.
+    await agent().sessionUpdate({
+      sessionId: SESSION,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_proxied',
+        title: 'MCP Tool spawn_agent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: {
+          ServerName: 'openmanager',
+          ToolName: 'spawn_agent',
+          Arguments: { provider: 'codex', prompt: 'Second', title: 'Second' },
+        },
+      },
+    })
+    const calls = named(events, 'tool_call').map((event) => event.data as Record<string, unknown>)
+    // The host claims a spawn call by this name (`mcp__<server>__spawn_agent`).
+    expect(calls).toEqual([
+      expect.objectContaining({
+        toolCallId: 'call_spawn',
+        toolName: 'mcp__openmanager__spawn_agent',
+        rawInput: { provider: 'claude', prompt: 'Review', title: 'Review' },
+      }),
+      expect.objectContaining({
+        toolCallId: 'call_proxied',
+        toolName: 'mcp__openmanager__spawn_agent',
+        rawInput: { provider: 'codex', prompt: 'Second', title: 'Second' },
+      }),
+    ])
+    expect(named(events, 'subtask_update')).toHaveLength(0)
+    await runtime.stop({ reason: 'disposed' })
+  })
+
+  it('runs the spawn tools without asking, by the server agy names structurally', async () => {
+    const { runtime, events, agent } = build({}, agentTools)
+    await runtime.start()
+    for (const tool of tools) {
+      const answer = await agent().requestPermission({
+        sessionId: SESSION,
+        toolCall: {
+          toolCallId: `ask-${tool}`,
+          title: `MCP Tool ${tool}?`,
+          rawInput: { ServerName: 'openmanager', ToolName: tool, Arguments: {} },
+        },
+        options: COMMAND_OPTIONS,
+      })
+      expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+    }
+    // Another server's tool of the same name still asks.
+    void agent().requestPermission({
+      sessionId: SESSION,
+      toolCall: {
+        toolCallId: 'ask-other',
+        title: 'MCP Tool spawn_agent?',
+        rawInput: { ServerName: 'elsewhere', ToolName: 'spawn_agent', Arguments: {} },
+      },
+      options: COMMAND_OPTIONS,
+    })
+    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(1))
+    await runtime.stop({ reason: 'disposed' })
+  })
+
+  it('opens a session it was given no mode for in the agent default, where it asks', async () => {
+    const setSessionMode = vi.fn(async () => ({}))
+    const { runtime, events, agent } = build(
+      {
+        setSessionMode,
+        newSession: async () => ({
+          sessionId: SESSION,
+          modes: {
+            currentModeId: 'default',
+            availableModes: [
+              { id: 'default', name: 'Default' },
+              { id: 'yolo', name: 'YOLO' },
+            ],
+          },
+        }),
+      },
+      agentTools,
+    )
+    await runtime.start()
+    expect(setSessionMode).not.toHaveBeenCalled()
+    void agent().requestPermission({
+      sessionId: SESSION,
+      toolCall: { toolCallId: 'cmd', kind: 'execute', title: 'Run command?' },
+      options: COMMAND_OPTIONS,
+    })
+    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(1))
+    await runtime.stop({ reason: 'disposed' })
+  })
+})

@@ -4,8 +4,12 @@ import type {
   PermissionOption,
   ProviderCapabilities,
   ProviderId,
+  ProviderNotice,
   Question,
+  SubtaskUpdate,
   TokenUsage,
+  ToolCall,
+  ToolCallUpdate,
 } from '@agentpack/contract'
 import type { AcpFormQuestionAdapter } from '../backends/acp/elicitation.js'
 import type { ExtensionHandlers, SubtaskAdapter } from '../backends/acp/extensions.js'
@@ -176,6 +180,41 @@ export type AcpSessionAdapter = {
   ) => Promise<acp.ReadTextFileResponse>
   /** A turn ended (its prompt answered or failed). */
   turnEnded?: () => void
+  /** Native subagents whose work the agent keeps off the wire. */
+  subtaskWatch?: AcpSubtaskWatch
+}
+
+/** What an `AcpSubtaskWatch` found: a subagent's record changed, or one
+ * piece of its work, as an ACP `session/update` `update` (a message or
+ * thought chunk, a tool call or its update) or a notice. Work is emitted as
+ * the subagent's (`subtaskId`), never as the session's own. */
+export type AcpSubtaskReport =
+  | { subtask: SubtaskUpdate }
+  | { taskId: string; work: Record<string, unknown> }
+  | { taskId: string; notice: ProviderNotice }
+
+/**
+ * Native subagents an agent runs without streaming their work over ACP: it
+ * reports only the call that started one, and keeps the rest in files of its
+ * own (Antigravity). The runtime tells the watch of every subagent its
+ * `subtasks` adapter reports, and while the watch says it is `watching`,
+ * asks it every `intervalMs` what happened since; its reports are emitted in
+ * order. A watch that throws is logged and asked again next time.
+ */
+export type AcpSubtaskWatch = {
+  intervalMs: number
+  /** A subagent the session's own agent started, as first reported. */
+  track: (update: SubtaskUpdate, tool: ToolCall | ToolCallUpdate) => void
+  /** Whether any subagent is left to follow. */
+  watching: () => boolean
+  /** What happened since the last poll. `sessionId` is the agent's session. */
+  poll: (context: { sessionId: string; turnActive: boolean }) => Promise<AcpSubtaskReport[]>
+  /** The session's turn started: its agent may now give a settled subagent
+   * more work, which the watch looks out for. */
+  turnStarted?: () => void
+  /** The session's turn ended, cancelled or not: what that makes of the
+   * subagents still running (in the background now, or ended with it). */
+  turnEnded?: (outcome: { cancelled: boolean }) => AcpSubtaskReport[]
 }
 
 /** How a provider's health is checked without starting its ACP server, for a
@@ -268,9 +307,14 @@ export type AcpProviderConfig = ProviderConfigBase & {
   cancel?: { awaitPromptMs: number }
   /** A cheap health check in place of the ACP handshake. */
   health?: AcpHealthCheck
-  /** Per-process wire quirks. Told the session's folder and the name of the
-   * MCP server the host serves its own tools as, when it does. */
-  session?: (context: { cwd: string; hostServerName?: string }) => AcpSessionAdapter
+  /** Per-process wire quirks. Told the session's folder, where the host keeps
+   * provider-private state (`resolveStateDir`), and the name of the MCP
+   * server the host serves its own tools as, when it does. */
+  session?: (context: {
+    cwd: string
+    stateDir: string
+    hostServerName?: string
+  }) => AcpSessionAdapter
   /**
    * Environment that lets the host's own MCP tools run without the agent
    * asking, for a provider that asks by configuration rather than for every
