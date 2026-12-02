@@ -304,10 +304,12 @@ feed it:
   information; `initialize` advertises it as `tier: true`). The name is remembered in
   `<root>/openmanager-usage.json` and, on `authenticate`, given as the account
   (`authenticated.accountLabel`), as Codex gives "ChatGPT Plus" without an email; the health
-  check repeats the remembered name, so it does not drop between sessions.
+  check repeats the remembered name, so it does not drop between sessions. The label is the
+  runtime's: only the legacy desktop shows it; the wire to web and phone clients does not carry
+  it.
 - **Turn errors (`turnStarting`, `turnOutcome`).** agy reports every upstream failure, a
-  used-up quota among them, as an ordinary reply and `end_turn` (a quota also as `refusal`);
-  only its session log (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error
+  used-up quota among them, as an ordinary reply and `end_turn` (a quota sometimes as
+  `refusal`); only its session log (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error
   step last) says so. Just before each prompt is sent the log's last step is taken as the
   turn's baseline (bounded to `TURN_START_TIMEOUT_MS`, 1 s; the prompt still counts as on its
   way, so a Stop meanwhile keeps it from being sent); after the prompt answers, before
@@ -318,6 +320,8 @@ feed it:
   or throws changes nothing about the turn; at its deadline, or when the user cancels while it
   runs, its signal is aborted, it writes nothing, and the cancel does not reach the agent,
   which has already answered. A turn the cancel watchdog already ended says nothing more.
+  - Only an error step claims the quota: a `refusal` stop reason alone may be the model
+    declining, and the turn ends as the agent answered it, with no limits update.
   - A quota error (any 429 or `RESOURCE_EXHAUSTED` that ended the turn, as T3 Code reads it,
     except Google's own `reason:RATE_LIMIT_EXCEEDED`) ends the turn as `rpc_error` with
     `problem.code: 'usage_limit'` and the reset the error names (a time with no zone is UTC; a
@@ -370,6 +374,10 @@ remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
   otherwise start in Auto since 1.5.7) and `--print-timeout 30s` bound what a run could do.
   `--settings '{"disableSlashCommands":false}'` overrides, for this run only, a user setting
   that would send `/usage` to the model as text; `--disable-slash-commands` is never passed.
+- **Windows shims.** On Windows a `.cmd`/`.bat` install runs through `cmd.exe`, which cannot
+  carry the `--settings` JSON's quotes (`windowsShellArg` refuses them), and without that
+  override `/usage` could reach the model as text. Such an install has no full read
+  (`unsupported`, quietly); an `.exe` install is read as usual.
 - **Version gate.** Never on a CLI older than 1.5.8 (print-mode commands 1.1.11, `--mode` 1.1.12,
   `--print-timeout` returning what it has 1.1.28, `--settings` named in the changelog from 1.5.8
   on), a prerelease of it, or one whose version is unknown. A health check whose output is not a
@@ -380,10 +388,11 @@ remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
   `conversation_id`, as numbers or strings) is a prompt. So is a run that never answered and left
   a conversation log behind that none of our sessions owns, while none of our turns ran (a
   subagent's log during a turn is not counted: any turn that started during the run, however
-  short, makes it not quiet). Either way `/usage` is refused for that CLI version, in the process
-  and in the memory across restarts, and logged as "/usage disabled: this CLI ran it as a
-  prompt". The memory must be writable for print mode to run at all, so a refusal can always
-  stick (fail closed).
+  short, makes it not quiet). Either way `/usage` is refused for that CLI version in this
+  process, and logged. Only the envelope's word is kept in the memory across restarts ("/usage
+  disabled: this CLI ran it as a prompt"): a log that appeared may be a detached background
+  subagent's, so it stops `/usage` for this process only. The memory must be writable for print
+  mode to run at all, so a refusal can always stick (fail closed).
 - **Sign-in prompts.** With a token that has expired or been revoked the CLI prints a Google
   link and waits 60 s for a code. The run watches its output and stops at once, as not signed
   in.

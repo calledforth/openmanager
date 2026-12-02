@@ -83,22 +83,29 @@ start a chat.
 The usage page and the sidebar show what Antigravity itself says:
 
 - **Your plan** ("Google AI Pro"), as Antigravity names it when it signs in
-  and opens a session. It is also shown as the signed-in account.
+  and opens a session. The legacy desktop app also shows it as the signed-in
+  account; the web app and the phone do not.
 - **A used-up quota.** When a turn stops because the model's quota is used
-  up, the turn ends with a usage-limit error that says when the quota resets,
-  and that model shows as limited (100%) on the usage page until then. The
-  next turn that runs on that model clears it.
+  up (Antigravity's own error says so), the turn ends with a usage-limit error
+  that says when the quota resets, and that model shows as limited (100%) on
+  the usage page until then. The next turn that runs on that model clears it.
+  A turn where the model only declines to answer is not a used-up quota.
 - **How much of each quota is left**, with its reset time, from Antigravity's
   own `/usage`. OpenManager asks the CLI for it (`agy -p "/usage"`, which runs
-  no turn and leaves no conversation behind) at most once a minute, only when
-  you open the usage page or the sidebar asks, and only while the profile is
-  signed in. It runs in an empty folder of OpenManager's, never in one of your
-  projects. A CLI that ever answers it with a turn instead is not asked again
-  until it is updated.
+  no turn and leaves no conversation behind) when the usage page or the
+  sidebar asks, and when the signed-in account changes (signing in counts),
+  at most once a minute, and only while the profile is signed in. It runs in
+  an empty folder of OpenManager's, never in one of your projects. A CLI that
+  ever answers it with a turn instead is not asked again until it is updated.
 
-To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` (or `false`,
-`off`) in the environment server's environment; Antigravity then shows no
-usage limits, and a turn that runs out of quota still ends with that error.
+`/usage` needs Antigravity's CLI 1.5.8 or newer. With an older CLI, or on
+Windows when `agy` is installed as a `.cmd`/`.bat` script rather than an
+`.exe`, the usage page shows only what sessions observed: the plan and any
+used-up quota.
+
+To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ` to `0`, `false`,
+`off` or `no` in the environment server's environment; Antigravity then shows
+no usage limits, and a turn that runs out of quota still ends with that error.
 
 What is remembered (the plan, used-up quotas) belongs to the account that is
 signed in: signing in with another account starts afresh.

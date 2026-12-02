@@ -323,7 +323,7 @@ describe('readAntigravityUsage', () => {
     expect(usageCalls(updated)).toHaveLength(1)
   })
 
-  it('counts a run that timed out leaving a conversation of nobody of ours as a prompt', async () => {
+  it('stops asking, in this process only, after a run left a conversation nobody of ours owns', async () => {
     signIn()
     mkdirSync(conversations(), { recursive: true })
     writeFileSync(join(conversations(), 'existing.db'), '')
@@ -334,9 +334,40 @@ describe('readAntigravityUsage', () => {
     await expect(readAntigravityUsage(deps(execFile), { now: () => NOW, env: {} })).rejects.toThrow(
       'did not finish',
     )
-    expect(readAntigravityUsageMemory(stateDir).printRefused?.reason).toBe(
-      'a run left a conversation behind, as a prompt does',
+    // Not persisted: the log may be a detached background subagent's.
+    expect(readAntigravityUsageMemory(stateDir).printRefused).toBeUndefined()
+    // This process does not ask again...
+    expect((await readAntigravityUsage(deps(execFile), { now: () => NOW, env: {} })).outcome).toBe(
+      'ok',
     )
+    expect(usageCalls(execFile)).toHaveLength(1)
+    // ...but a restart does.
+    resetAntigravityUsageGuards()
+    const restarted = cli(async () => ({ stdout: USAGE }))
+    await readAntigravityUsage(deps(restarted), { now: () => NOW, env: {} })
+    expect(usageCalls(restarted)).toHaveLength(1)
+  })
+
+  it('has no full read for a Windows .cmd shim, which cannot carry the --settings quotes', async () => {
+    signIn()
+    const bin = join(stateDir, 'bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'agy.cmd'), '@echo off')
+    const execFile = vi.fn<ExecFile>()
+    const result = await readAntigravityUsage(
+      { command: 'agy', log, stateDir, execFile },
+      { now: () => NOW, platform: 'win32', env: { PATH: bin, PATHEXT: '.CMD' } },
+    )
+    expect(result).toEqual({ outcome: 'unsupported' })
+    expect(execFile).not.toHaveBeenCalled()
+    // An .exe install is read as usual.
+    writeFileSync(join(bin, 'agy.exe'), '')
+    const exe = cli(async () => ({ stdout: USAGE }))
+    const read = await readAntigravityUsage(
+      { command: 'agy', log, stateDir, execFile: exe },
+      { now: () => NOW, platform: 'win32', env: { PATH: bin, PATHEXT: '.EXE;.CMD' } },
+    )
+    expect(read.outcome).toBe('ok')
   })
 
   it('does not count a conversation one of our sessions or turns made meanwhile', async () => {

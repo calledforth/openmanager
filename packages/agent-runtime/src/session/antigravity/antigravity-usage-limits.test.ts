@@ -438,42 +438,27 @@ describe('antigravityQuotaFailure', () => {
 describe('antigravityQuotaObservation', () => {
   const now = Date.parse('2026-12-02T10:00:00Z')
 
-  it('files a used-up quota as limited, with its reset', () => {
-    expect(
-      antigravityQuotaObservation({ stopReason: 'end_turn', errorText: QUOTA_ERROR, nowMs: now }),
-    ).toEqual({
+  it('files a used-up quota as limited, with its reset, under the window named', () => {
+    expect(antigravityQuotaObservation({ errorText: QUOTA_ERROR, nowMs: now })).toEqual({
       ...ANTIGRAVITY_QUOTA_WINDOW,
       status: 'limited',
       usedPercentAtLeast: 100,
       resetsAt: '2026-12-02T11:00:00.000Z',
     })
-  })
-
-  it('takes a refusal stop reason alone, and a window the caller names', () => {
     const window = {
       windowId: 'bucket:gemini-pro-5h',
       label: 'Gemini Pro · 5-hour',
       group: 'session' as const,
     }
-    expect(antigravityQuotaObservation({ stopReason: 'refusal', window })).toEqual({
-      ...window,
-      status: 'limited',
-      usedPercentAtLeast: 100,
-    })
+    expect(
+      antigravityQuotaObservation({ errorText: QUOTA_ERROR, nowMs: now, window }),
+    ).toMatchObject(window)
   })
 
-  it('says nothing for a rate limit, another error, or a clean turn', () => {
-    expect(
-      antigravityQuotaObservation({
-        stopReason: 'end_turn',
-        errorText: RATE_LIMIT_ERROR,
-        nowMs: now,
-      }),
-    ).toBe(undefined)
-    expect(
-      antigravityQuotaObservation({ stopReason: 'end_turn', errorText: INVALID_ARGUMENT_ERROR }),
-    ).toBe(undefined)
-    expect(antigravityQuotaObservation({ stopReason: 'end_turn' })).toBeUndefined()
+  it('says nothing without a quota error: a rate limit, another error, or none', () => {
+    expect(antigravityQuotaObservation({ errorText: RATE_LIMIT_ERROR, nowMs: now })).toBe(undefined)
+    expect(antigravityQuotaObservation({ errorText: INVALID_ARGUMENT_ERROR })).toBe(undefined)
+    expect(antigravityQuotaObservation({})).toBeUndefined()
   })
 })
 

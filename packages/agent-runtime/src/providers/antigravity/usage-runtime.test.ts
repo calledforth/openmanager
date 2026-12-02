@@ -205,9 +205,33 @@ describe('Antigravity turn quota', () => {
     expect(of(nextEvents, 'usage_limits_update')).toHaveLength(1)
   })
 
-  it('takes a refusal stop reason alone as the quota', async () => {
-    const { runtime, events } = build({ prompt: async () => ({ stopReason: 'refusal' }) })
-    await expect(runtime.prompt(send)).rejects.toThrow()
+  it('never takes a refusal stop reason alone as the quota: the model may have declined', async () => {
+    const { runtime, events } = build({
+      prompt: async () => {
+        appendSteps('session-1', [
+          [14, Buffer.from('hi')],
+          [15, Buffer.from('I cannot help with that.')],
+        ])
+        return { stopReason: 'refusal' }
+      },
+    })
+    await runtime.prompt(send)
+    expect(of(events, 'prompt_completed').map((event) => event.data)).toEqual([
+      expect.objectContaining({ stopReason: 'refusal' }),
+    ])
+    expect(of(events, 'usage_limits_update')).toHaveLength(0)
+    expect(of(events, 'rpc_error')).toHaveLength(0)
+    expect(readAntigravityUsageMemory(stateDir).quotas).toEqual({})
+  })
+
+  it('claims the quota on a refusal only with its quota error step', async () => {
+    const { runtime, events } = build({
+      prompt: async () => {
+        appendSteps('session-1', [[ERROR, QUOTA_ERROR]])
+        return { stopReason: 'refusal' }
+      },
+    })
+    await expect(runtime.prompt(send)).rejects.toThrow('Antigravity quota')
     expect(of(events, 'usage_limits_update')[0]?.data).toMatchObject({ status: 'limited' })
   })
 
