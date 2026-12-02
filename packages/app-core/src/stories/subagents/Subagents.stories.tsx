@@ -279,40 +279,95 @@ const RAIL_PULL_REQUESTS: PullRequestSummary[] = [
     syncedAt: null,
     problem: null,
   },
+  ...[402, 397].map(
+    (number, index): PullRequestSummary => ({
+      url: `https://github.com/acme/openmanager/pull/${number}`,
+      repository: 'acme/openmanager',
+      number,
+      linkedAt: `2026-11-1${index}T10:00:00.000Z`,
+      title:
+        index === 0 ? 'Cookie: SameSite=Strict on the session' : 'Auth: map verifySession callers',
+      state: index === 0 ? 'draft' : 'merged',
+      labels: [],
+      checks: null,
+      reviewDecision: null,
+      additions: null,
+      deletions: null,
+      updatedAt: null,
+      syncedAt: null,
+      problem: null,
+    }),
+  ),
 ]
 
+const railLineage = () =>
+  buildLineage(
+    PARENT,
+    {
+      [PARENT]: {
+        sessionId: PARENT,
+        title: 'Parent',
+        status: 'running',
+        providerId: 'claude',
+        threadIds: ['t'],
+      },
+    },
+    () => PARENT_SUBAGENTS,
+  )
+
 /**
- * The column at the right of a wide chat pane: the chat's pull requests, then
- * every subagent it started, in the order they started. Running ones show the
- * sidebar's loader, one waiting on you knocks, finished ones a tick, failed
- * ones a cross. It never folds or fades, so the chat beside it never moves.
+ * The card at the top right of a wide chat pane, opened: the chat's pull
+ * requests, then its lineage, the chat at the head and every subagent it
+ * started hanging off it, the branches lit where they lead to live work. It
+ * floats over the gutter and never grows past a fixed height, so the chat
+ * beside it never moves.
  */
 export const RightColumn: Story = {
   name: 'Right column',
-  render: ({ scheme }) => {
-    const lineage = buildLineage(
-      PARENT,
-      {
-        [PARENT]: {
-          sessionId: PARENT,
-          title: 'Parent',
-          status: 'running',
-          providerId: 'claude',
-          threadIds: ['t'],
-        },
-      },
-      () => PARENT_SUBAGENTS,
-    )
-    return (
-      <RailFrame scheme={scheme}>
-        <SubagentRail
-          lineage={lineage}
-          pullRequests={RAIL_PULL_REQUESTS}
-          onOpenPullRequest={() => undefined}
-        />
-      </RailFrame>
-    )
-  },
+  render: ({ scheme }) => (
+    <RailFrame scheme={scheme}>
+      <SubagentRail
+        lineage={railLineage()}
+        rootTitle="Ship the billing migration"
+        pullRequests={RAIL_PULL_REQUESTS}
+        onOpenPullRequest={() => undefined}
+        defaultOpen
+        defaultExpanded={false}
+      />
+    </RailFrame>
+  ),
+}
+
+/** The whole of it: every pull request and the lineage opened. */
+export const RightColumnExpanded: Story = {
+  name: 'Right column: everything',
+  render: ({ scheme }) => (
+    <RailFrame scheme={scheme}>
+      <SubagentRail
+        lineage={railLineage()}
+        rootTitle="Ship the billing migration"
+        pullRequests={RAIL_PULL_REQUESTS}
+        onOpenPullRequest={() => undefined}
+        defaultOpen
+        defaultExpanded
+      />
+    </RailFrame>
+  ),
+}
+
+/** Folded: one small row, a count of pull requests and a dot per subagent. */
+export const RightColumnFolded: Story = {
+  name: 'Right column: folded',
+  render: ({ scheme }) => (
+    <RailFrame scheme={scheme}>
+      <SubagentRail
+        lineage={railLineage()}
+        pullRequests={RAIL_PULL_REQUESTS}
+        onOpenPullRequest={() => undefined}
+        defaultOpen={false}
+      />
+    </RailFrame>
+  ),
 }
 
 function RailFrame({ scheme, children }: { scheme: Scheme; children: ReactNode }) {

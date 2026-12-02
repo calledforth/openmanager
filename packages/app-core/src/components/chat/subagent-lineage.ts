@@ -192,6 +192,15 @@ export function lineageRows(
   return rows
 }
 
+/**
+ * The subagents a short list always shows: every one that is working or
+ * waiting on the user, however many, in the order they started. The ones
+ * that have finished are the balance, kept behind "more".
+ */
+export function lineageActive(lineage: Lineage): LineageNode[] {
+  return lineage.live
+}
+
 // ─── What the list shows, and when ──────────────────────────────────────────
 //
 // Shared by every surface that draws the open chat's subagents (web's rail
@@ -201,7 +210,9 @@ export function lineageRows(
 export const ALL_DONE_LINGER_MS = 6_000
 
 export type LineagePhase =
-  { kind: 'idle' } | { kind: 'live' } | { kind: 'done'; keys: ReadonlySet<string> }
+  | { kind: 'idle' }
+  | { kind: 'live' }
+  | { kind: 'done'; keys: ReadonlySet<string> }
 
 /**
  * Whether the list shows, and for which subagents: while any is live, and

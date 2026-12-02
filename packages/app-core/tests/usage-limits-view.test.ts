@@ -5,6 +5,9 @@ import {
   formatUpdated,
   headlineWindow,
   limitsStatusLine,
+  meterSegments,
+  remainingPercent,
+  ringLabel,
   usageLevel,
 } from '../src/lib/usage-limits-view'
 
@@ -59,6 +62,23 @@ describe('usage limits view', () => {
     ).toBe(weekly)
     expect(headlineWindow(limits({}))).toBeNull()
     expect(headlineWindow(undefined)).toBeNull()
+  })
+
+  it('counts down from a full allowance', () => {
+    expect(remainingPercent(null)).toBeNull()
+    expect(remainingPercent(window({ usedPercent: null }))).toBeNull()
+    expect(remainingPercent(window({ usedPercent: 0 }))).toBe(100)
+    expect(remainingPercent(window({ usedPercent: 37 }))).toBe(63)
+    expect(remainingPercent(window({ usedPercent: 140 }))).toBe(0)
+    expect(remainingPercent(window({ usedPercent: null, status: 'limited' }))).toBe(0)
+    expect(ringLabel(window({ usedPercent: 37 }), NOW)).toBe('Usage: 5-hour 63% left')
+  })
+
+  it('empties a meter’s segments from the last one back', () => {
+    expect(meterSegments(100, 4)).toEqual([1, 1, 1, 1])
+    expect(meterSegments(62.5, 4)).toEqual([1, 1, 0.5, 0])
+    expect(meterSegments(0, 4)).toEqual([0, 0, 0, 0])
+    expect(meterSegments(null, 2)).toEqual([0, 0])
   })
 
   it('says when a window resets, in hours within a day', () => {
