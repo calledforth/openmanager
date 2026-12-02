@@ -106,6 +106,20 @@ describe('holding a provider', () => {
     release()
   })
 
+  it("refuses Antigravity's usage read while held, before any CLI is started", async () => {
+    const { runtime, connections } = setup(() => ({}))
+    const release = runtime.holdProvider('antigravity', 'Sign-in is changing.')
+    await expect(
+      runtime.readUsageLimits({
+        providerId: 'antigravity',
+        threadId: 'usage-limits:antigravity',
+        cwd: 'C:/a',
+      }),
+    ).rejects.toMatchObject({ name: 'ProviderHeldError', message: 'Sign-in is changing.' })
+    expect(connections.connections).toHaveLength(0)
+    release()
+  })
+
   it('does not hold other providers', async () => {
     let n = 0
     const { runtime } = setup(() => ({ newSession: async () => ({ sessionId: `s-${++n}` }) }))

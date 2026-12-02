@@ -120,7 +120,11 @@ function service() {
       }
     },
   }
-  const controller = new AntigravityAuthController({
+  return createProviderAuth(serviceDeps(sockets, fakeController()))
+}
+
+function fakeController(): AntigravityAuthController {
+  return new AntigravityAuthController({
     tempDir: stateDir,
     timeouts: { signOutMs: 50 },
     spawn: (command, args) => {
@@ -135,7 +139,13 @@ function service() {
       return child
     },
   })
-  return createProviderAuth({
+}
+
+function serviceDeps(
+  sockets: ProviderAuthSockets = { hasFollowers: () => false, publishToFollowers: () => undefined },
+  controller: AntigravityAuthController = fakeController(),
+): Parameters<typeof createProviderAuth>[0] {
+  return {
     runtime: runtime as never,
     stateDir,
     sockets: () => sockets,
@@ -144,7 +154,7 @@ function service() {
     binaryPath: () => '/opt/agy/agy',
     enabled: true,
     hasAdmin: (clientId) => admins.has(clientId),
-  })
+  }
 }
 
 function gate() {
@@ -602,6 +612,35 @@ describe('provider sign-in service', () => {
     expect(runtime.holdProvider).toHaveBeenCalledTimes(1)
     expect(heldAtStop).toEqual([true])
     expect(holds).toHaveLength(0)
+    await auth.stop()
+  })
+
+  it('lifts the hold before telling health and usage of a sign-in or sign-out', async () => {
+    const heldWhen: Record<string, boolean> = {}
+    runtime.health.observeAuthenticated.mockImplementation(() => {
+      heldWhen.authenticated = holds.length > 0
+    })
+    runtime.health.observeAuthRequired.mockImplementation(() => {
+      heldWhen.signedOut = holds.length > 0
+    })
+    const onSignedIn = vi.fn(() => {
+      heldWhen.limits = holds.length > 0
+    })
+    const auth = createProviderAuth({ ...serviceDeps(), onSignedIn })
+    const { flowId, child } = await waitingSignIn(auth)
+    await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId,
+      authorizationCode: '4/0Ab',
+    })
+    const token = antigravityTokenPath(geminiDir())
+    await mkdir(join(token, '..'), { recursive: true })
+    await writeFile(token, 'synthetic-token-fixture')
+    child.die(0)
+    await vi.waitFor(() => expect(onSignedIn).toHaveBeenCalledTimes(1))
+    await send(auth, OWNER, 'provider.auth.sign_out', { providerId: 'antigravity' })
+    // A usage read or health check those start would find no hold.
+    expect(heldWhen).toEqual({ authenticated: false, limits: false, signedOut: false })
     await auth.stop()
   })
 

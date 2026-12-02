@@ -535,6 +535,10 @@ export async function startServer(config: ServerConfig) {
     stateDir: config.dataDir,
     // Read at each use: a grant narrowed mid-sign-in stops showing the link.
     hasAdmin: (clientId) => clients.get(clientId)?.capabilities.includes('admin') ?? false,
+    // A new sign-in may be another account: its limits are read afresh.
+    onSignedIn: () => {
+      providerLimits.refresh('antigravity', 0)
+    },
     sockets: () => {
       if (!clientSockets) throw new Error('The socket server is not ready.')
       return clientSockets

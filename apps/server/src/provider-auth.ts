@@ -114,6 +114,9 @@ export function createProviderAuth(deps: {
   /** Whether a client holds `admin` now. The owner of a sign-in whose grant
    * was narrowed since it started is no longer shown its link. */
   hasAdmin?: (clientId: string) => boolean
+  /** A new sign-in was stored, and the provider is no longer held: read its
+   * usage limits again (they belong to the account). */
+  onSignedIn?: () => void
   /** Injected by tests; one is built otherwise. */
   controller?: AntigravityAuthController
   /** The executable to run; `acpCommandBin` of the provider's config by default. */
@@ -289,10 +292,18 @@ export function createProviderAuth(deps: {
             reason: String(error),
           })
         }
+        // The hold lifts before anyone hears of the sign-in: what hearing it
+        // starts (a health re-check, a usage read for the new account) runs
+        // the CLI, and a held provider would refuse it.
+        dropHold(flow.id)
         deps.runtime.health.observeAuthenticated(SIGN_IN_PROVIDER, 'oauth-personal')
         // Re-check now rather than at the next interval, so a composer that
         // refused Antigravity a moment ago offers it straight away.
         void deps.runtime.health.refresh(SIGN_IN_PROVIDER, 'user').catch(() => undefined)
+        // The limits shown belong to the account; a new sign-in may be
+        // another one, which health alone does not tell apart (signed in
+        // before and after).
+        deps.onSignedIn?.()
       }
       if (result) {
         deps.log('info', 'antigravity sign-in ended', {
@@ -401,19 +412,21 @@ export function createProviderAuth(deps: {
       // opening when the hold was taken.
       await stopSessions('signed out')
       await refreshSignedIn()
-      deps.runtime.health.observeAuthRequired(
-        SIGN_IN_PROVIDER,
-        'Antigravity is not signed in for OpenManager.',
-        antigravityLoginInstruction({
-          command: binaryPath(),
-          geminiDir: paths.geminiDir,
-          platform: process.platform,
-        }),
-      )
       deps.log('info', 'antigravity signed out', { clientId: context.clientId, via: result.via })
     } finally {
       release()
     }
+    // Told once the hold is gone, as for a sign-in: what hearing it starts
+    // must not be refused by a hold that is already over.
+    deps.runtime.health.observeAuthRequired(
+      SIGN_IN_PROVIDER,
+      'Antigravity is not signed in for OpenManager.',
+      antigravityLoginInstruction({
+        command: binaryPath(),
+        geminiDir: paths.geminiDir,
+        platform: process.platform,
+      }),
+    )
     announce()
     return respond(PROVIDER_AUTH_SIGN_OUT_CAPABILITY, requestId, context.clientId)
   }

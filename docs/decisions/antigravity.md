@@ -167,7 +167,10 @@ isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs`
   code goes the stored sign-in is untouched, and the card says that continuing replaces it.
 - When the token file is newly written (its write time moved; contents never read), whatever the
   flow's outcome, health is marked authenticated, which clears an earlier auth failure, and
-  re-checked at once. Sign-out marks it as needing sign-in.
+  re-checked at once, and the usage limits are read again (they belong to the account, and a new
+  sign-in may be another one while health reads "signed in" before and after). Sign-out marks it
+  as needing sign-in. Both are told only after the hold is released, since the re-check and the
+  usage read run the CLI and a held provider refuses them.
 - A client re-reads the state on every reconnect, and on a `not_found` answer: the follow that
   carries `provider_auth_changed` ends with the socket (a phone backgrounded while the user is in
   the browser), and so does a sign-in when the server restarts.
