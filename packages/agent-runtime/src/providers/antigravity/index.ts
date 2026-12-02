@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import type { AcpProviderConfig, AcpSessionAdapter } from '../index.js'
 import { createClientReadRepair, readClientTextFile } from './files.js'
 import {
@@ -13,7 +12,6 @@ import {
   antigravityEnvironment,
   antigravityLoginInstruction,
   antigravityProfilePaths,
-  antigravityUserHome,
   prepareAntigravityProfile,
 } from './profile.js'
 import {
@@ -23,7 +21,6 @@ import {
   antigravityPermissionTitle,
   antigravityUsage,
   createUpdateStepsPlans,
-  configuredMcpServers,
   isAntigravityHostToolRequest,
   isAntigravityQuestionRequest,
   normalizeAntigravityToolUpdate,
@@ -81,17 +78,18 @@ export function isAntigravitySignInRequired(
 export function antigravitySessionAdapter(context: {
   cwd: string
   hostServerName?: string
+  hostDisplayName?: string
   stateDir?: string
 }): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
   const turns = createAntigravityTurnTracker()
-  // Read when asked, so a server added since is seen.
-  const otherServers = () =>
-    configuredMcpServers(antigravityMcpConfigFiles(context.cwd, context.stateDir))
-  const known = () =>
-    context.hostServerName
-      ? { server: context.hostServerName, otherServers: otherServers() }
+  const host =
+    context.hostServerName !== undefined
+      ? {
+          server: context.hostServerName,
+          displayName: context.hostDisplayName ?? context.hostServerName,
+        }
       : undefined
   return {
     update: (update) => {
@@ -99,15 +97,19 @@ export function antigravitySessionAdapter(context: {
       if (kind !== 'tool_call' && kind !== 'tool_call_update') return update
       const plan = steps(update)
       if (plan !== null) return plan
-      return normalizeAntigravityToolUpdate(reads.repair(update), known())
+      return normalizeAntigravityToolUpdate(reads.repair(update), host)
     },
     usage: antigravityUsage,
     permissionQuestion: antigravityPermissionQuestion,
     isQuestionRequest: isAntigravityQuestionRequest,
     permissionOptions: antigravityPermissionOptions,
-    permissionTitle: antigravityPermissionTitle,
-    isHostToolRequest: (request, host, tracked) =>
-      isAntigravityHostToolRequest(request, host, tracked, otherServers()),
+    // The host's server shows by its stable name, never the random one.
+    permissionTitle: (title, request) =>
+      antigravityPermissionTitle(
+        host ? title.split(`mcp_${host.server}_`).join(`mcp_${host.displayName}_`) : title,
+        request,
+      ),
+    isHostToolRequest: isAntigravityHostToolRequest,
     elicitation: antigravityElicitation,
     readTextFile: async (params, { cwd }) => {
       try {
@@ -127,23 +129,6 @@ export function antigravitySessionAdapter(context: {
     turnStarting: turns.turnStarting,
     turnOutcome: turns.turnOutcome,
   }
-}
-
-/** Every `mcp_config.json` the CLI may read servers from: the profile's,
- * the user's own `~/.gemini` (the binary names `.gemini/config/mcp_config.json`),
- * and the project's. */
-export function antigravityMcpConfigFiles(cwd: string, stateDir: string | undefined): string[] {
-  const home = antigravityUserHome(process.platform, process.env)
-  const roots = [
-    ...(stateDir ? [antigravityProfilePaths(stateDir).geminiDir] : []),
-    join(home, '.gemini'),
-    join(cwd, '.gemini'),
-    join(cwd, '.agents'),
-  ]
-  return roots.flatMap((root) => [
-    join(root, 'config', 'mcp_config.json'),
-    join(root, 'mcp_config.json'),
-  ])
 }
 
 /** Whether `initialize` says the agent takes an appended system prompt
@@ -220,6 +205,10 @@ export const antigravity: AcpProviderConfig = {
   // same sign-in (./usage.ts).
   usageLimits: { read: (deps) => readAntigravityUsage(deps) },
   session: antigravitySessionAdapter,
+  // agy tells MCP servers apart by name only, and reads servers from many
+  // places a project or plugin can add one to; a name drawn per process is
+  // one none of them can take or imitate.
+  hostToolServerName: 'random',
   capabilities: {
     canSetModel: true,
     canSetMode: true,
