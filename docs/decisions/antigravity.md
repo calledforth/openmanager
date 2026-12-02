@@ -174,6 +174,112 @@ An explicit `provider.probe` (a client checking a provider it does not know work
 full handshake. Handshake budgets are generous (`timeouts`): a cold first start of the bundle can
 take a minute.
 
+## Subagents
+
+### What agy says about a child
+
+Nothing over ACP beyond the call that starts it. This is T3 Code's reading
+of agy (its `AntigravityChildWork` and fixtures, 1.4.5 to 1.5.19), and the
+1.5.21 binary carries the same record names (`invoke_subagent`,
+`manage_subagents`, `SUBAGENT_STATE_ALIVE`/`KILLED`, the "has gone idle"
+notice, `.system_generated/subagents`, `swarm/members.json`). There are no
+child session ids in `_meta` and no `session/update` stream for a child
+session. The parent's stream carries `invoke_subagent` (`Run invoke_subagent`,
+auto-approved, input `{TypeName, Role, Prompt}`; `Run invoke_subagent?` when it
+asks first; the batch `{Subagents: [...]}` and `Running start_subagent` of
+earlier releases) or `swarm` with `action: "add"` (output
+`{conversation_id, name}` for one worker). The call completes as soon as the
+child starts; the child runs on, detached, as a conversation of its own that
+agy writes under the profile:
+
+    <geminiDir>/antigravity-acp/brain/<conversation>/.system_generated/
+      logs/transcript.jsonl   one step a line: planner steps (thinking, text,
+                              tool calls with JSON-text arguments), then each
+                              call's result step
+      messages/<id>.json      the conversation's inbox
+      subagents/<child>.json  {conversationId, state, subagentDescriptor}
+      swarm/members.json      the swarm roster (worker, wake_mode, killed)
+
+The child's inbox holds the message that launched it, naming the launching
+call's id (`sourceMetadata.tool.toolCall.id`). A child ends by writing to its
+parent's inbox, or the runtime writes "Subagent <id> has gone idle. This was
+the subagent's most recent response: ..." for it; `manage_subagents(kill)`
+only sets its record's `state` to `SUBAGENT_STATE_KILLED`; a swarm worker's
+roster entry says whether it works, is parked (`wake_mode` mentions/anything),
+stopped or killed.
+
+### How OpenManager follows them
+
+- **Record.** `subtasks.fromToolCall` (`antigravitySubtaskFromTool`) claims a
+  launch call as one record, keyed by the call's id for its whole life
+  (docs/decisions/subagents.md, Identity): title the role (`@name` for a
+  worker, the roles joined for a batch), prompt, `agentType` the `TypeName`
+  (or "swarm worker"), the worker's model. It is `running` from the first
+  frame; a later frame of the call never restates the status, except a launch
+  that failed (refused, say). An MCP server's tool of the same name is never a
+  launch (`mcp__` names).
+- **Work.** A generic ACP hook, `AcpSessionAdapter.subtaskWatch`: the runtime
+  tells the watch of each subagent it reports and, while the watch follows
+  any, polls it (1.5 s) and emits what it finds tagged with `subtaskId`.
+  Antigravity's watch (`createAntigravityChildWatch`, `children.ts`) finds the
+  child by the launching call's id in its inbox (by its exact text, and only
+  when that is unambiguous, for a call whose ACP id is not agy's own), reads
+  the tail of its transcript (256 KB) when it changed, and turns each step
+  into thinking, text and tool calls with their results
+  (`transcriptEntries`). Edit bodies are left out, as everywhere. A batch's
+  children share the card; each one's text is headed with its role.
+- **End.** A report in the parent's inbox (or the idle notice) settles the
+  record `completed` with the report as its answer; a killed child is
+  `cancelled`. It waits one more poll after the report so the transcript's
+  last steps land first. A launch with no record after three minutes is ended
+  with a reason saying its work cannot be shown.
+- **Background.** When the session's turn ends with a child still at work,
+  the runtime says it is `background` before the turn's end, so the host lets
+  it run on. A turn the user stopped ends them (`interrupted`): agy's cancel
+  stops its subagents. A process that exits takes them with it, and the host
+  ends their records on its exit.
+- **More work.** A message the parent sends a settled child
+  (`send_message`) shows in its transcript: the record runs again with that
+  message as the run's prompt, and the next report settles it again. A
+  message to a running child is shown on its page as a notice. Settled ones
+  are looked at only while the parent's turn runs, and for 30 s after.
+- **Nested.** A child's own `invoke_subagent` call is a nested record under
+  it (`parentTaskId`, depth + 1), in place of that call in the child's page,
+  found by its text among the child's own children; followed to depth 3.
+- **Swarm tools.** `post_message`, `read_board`, `swarm_wait` and the other
+  `swarm` actions stay ordinary tool calls of whoever made them (the session,
+  or a child on its page), titled for what they do ("Post to #review",
+  "Add 3 swarm workers (@shard-1..3)"); the title rewrite leaves
+  `_meta.antigravity.swarm` naming the tool and action. Workers are followed
+  by the roster, not by their board notices.
+- **Stop.** agy offers no way to stop one child from outside (only the
+  agent's own `manage_subagents`), so records are `stoppable: false`, and no
+  child is a session a person can prompt (`promptable: false`).
+- **Safety.** Read-only, bounded (1 MB a record, 256 inbox files, 64 child
+  records, 64 followed subagents), every path checked to be exactly where it
+  says with no link on the way (a link could name another child's records),
+  and a record that does not parse is read as absent. Conversation ids must be
+  plain (`[A-Za-z0-9-]`).
+
+### What stays on the parent
+
+agy asks for a child's permissions, and serves a child's `client_view_file`
+reads, on the parent's own ACP session with nothing saying which child asked;
+they show in the parent chat. A subagent's answer reaches the parent agent
+inside agy, which wakes the parent with no prompt open; that reply is not
+shown (see Not done here), though the answer is on the card.
+
+### OpenManager's spawn tools
+
+The host MCP server reaches agy as the stdio bridge, and its calls arrive as
+`Run mcp_openmanager_<tool>` or through `call_mcp_tool` (`MCP Tool <tool>`
+with `ServerName`/`ToolName`); both are named `mcp__openmanager__<tool>`,
+which is how the host claims a pending `spawn_agent` call for its card.
+A spawned Antigravity child starts with no mode of its own, in agy's
+`default`, where it asks; it is never given its parent's mode. With
+Antigravity as the parent, the "subagents finished" message is queued, never
+steered, and runs after the parent's turn.
+
 ## Clients that predate the provider
 
 The wire carries provider ids as free strings, so no protocol change was needed and
@@ -187,10 +293,12 @@ since the server routes by the session's own provider. Updating the client fixes
 
 - Signing in from the app (a separate change; hook: `antigravityProfilePaths`,
   `antigravityIsolationVars`, `antigravityAcpArgs` + `--login`).
-- Antigravity's own subagents and swarm (a separate change; hook: `AcpProviderConfig.subtasks`,
-  and `antigravitySessionAdapter` for any wire rewriting they need).
 - Usage limits (a separate change; it can run print mode with `HOME` = `root`).
 - Title generation: every title would start the CLI; Antigravity is not offered there.
-- Commands agy keeps running after a turn, and its own reply when they end: the ACP runtime has
-  no background-turn support yet, so that reply is not shown.
+- Work agy does with no prompt open: a command it kept running past a turn, and its reply when
+  that ends or when a subagent reports back. The ACP runtime has no background-turn support yet,
+  so that reply is not shown (a subagent's answer is still on its card). agy ends each reply with
+  `usage_update`, which a background turn could close on.
+- Subagents of agy before 1.5, which kept their launch in a SQLite step database rather than in
+  the child's inbox (T3 Code reads it); such a launch is ended after three minutes with a reason.
 - Gemini API key, Gemini Enterprise and Agent Platform sign-in methods.

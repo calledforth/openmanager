@@ -1,0 +1,391 @@
+import { DatabaseSync } from 'node:sqlite'
+import { describe, expect, it, vi } from 'vitest'
+import type { AgentRuntime } from '@agentpack/runtime/node'
+import {
+  ProofResponseSchemas,
+  type CommandEnvelope,
+  type ProofEvent,
+  type Subagent,
+} from '@openmanager/protocol/node'
+import { runMigrations } from '../src/db/migrate.js'
+import { MIGRATIONS } from '../src/db/migrations.js'
+import { createPersistentEventService } from '../src/event-service.js'
+import { createThreadService, type WorkspaceRuntimeResolver } from '../src/thread-service.js'
+import { createSpawnAgentTools } from '../src/subagents/spawn-tools.js'
+
+/**
+ * Antigravity as a parent on the thread service (docs/decisions/antigravity.md,
+ * Subagents): its own subagents as the ACP runtime reports them, and
+ * OpenManager's `spawn_agent` called from it and on it. The events are the
+ * ones the Antigravity runtime emits, after its adapter has named agy's MCP
+ * calls (`mcp__<server>__<tool>`).
+ */
+
+const WORKSPACE = '/workspace/project'
+const ENVIRONMENT = 'environment-1'
+const resolver: WorkspaceRuntimeResolver = (workspaceId) =>
+  workspaceId === WORKSPACE
+    ? { providerId: 'antigravity', providers: ['antigravity', 'claude'], cwd: WORKSPACE }
+    : undefined
+
+type PromptArgs = {
+  threadId: string
+  providerId: string
+  userMessageId: string
+  prompt: { text: string }
+  desiredConfig?: { modeId?: string; modelId?: string }
+}
+
+function setup() {
+  const database = new DatabaseSync(':memory:', { enableForeignKeyConstraints: true })
+  runMigrations(database, MIGRATIONS)
+  database.exec(
+    `INSERT INTO workspaces (workspace_id, name, path, created_at, updated_at)
+     VALUES ('${WORKSPACE}', 'Project', '${WORKSPACE}', 1, 1)`,
+  )
+  const published: ProofEvent[] = []
+  const events = createPersistentEventService(database, (record) => published.push(record.event))
+  const running = new Map<string, () => void>()
+  const prompts: PromptArgs[] = []
+  let sessions = 0
+  const runtime = {
+    ensureSession: vi.fn(async () => ({
+      sessionId: `provider-${(sessions += 1)}`,
+      state: 'created',
+    })),
+    prompt: vi.fn(
+      (args: PromptArgs) =>
+        new Promise<void>((resolve) => {
+          prompts.push(args)
+          running.set(args.threadId, resolve)
+        }),
+    ),
+    cancel: vi.fn(async (args: { threadId: string }) => running.get(args.threadId)?.()),
+    respondPermission: vi.fn(),
+  }
+  const service = createThreadService(
+    runtime as unknown as Pick<
+      AgentRuntime,
+      'ensureSession' | 'prompt' | 'cancel' | 'respondPermission'
+    >,
+    { rejection: () => undefined },
+    events.append,
+    undefined,
+    resolver,
+    {
+      database,
+      flush: events.flush,
+      appendAtomic: events.appendAtomic,
+      finalizeNow: events.finalizeNow,
+      spawnProviders: () => [
+        {
+          providerId: 'antigravity',
+          name: 'Antigravity',
+          available: true,
+          models: [{ modelId: 'antigravity-default', name: 'Default' }],
+          defaultModelId: 'antigravity-default',
+        },
+        { providerId: 'claude', name: 'Claude', available: true, models: [] },
+      ],
+    },
+  )
+  service.setEnvironmentId(ENVIRONMENT)
+  const dispatch = (name: string, payload: CommandEnvelope['payload']) =>
+    service.dispatch({ type: 'command', requestId: name.replaceAll('.', '-'), name, payload })
+  const parent = ProofResponseSchemas['session.create'].parse(
+    dispatch('session.create', {
+      environmentId: ENVIRONMENT,
+      workspaceId: WORKSPACE,
+      providerId: 'antigravity',
+      title: 'Parent',
+    }),
+  ).payload.thread
+
+  let seq = 0
+  const emit = (
+    threadId: string,
+    event: Record<string, unknown>,
+    messageId?: string,
+    providerId = 'antigravity',
+  ) =>
+    service.onRuntimeEvent({
+      id: `runtime-${(seq += 1)}`,
+      seq,
+      timestamp: new Date().toISOString(),
+      providerId,
+      threadId,
+      workspaceId: WORKSPACE,
+      ...(messageId ? { messageId } : {}),
+      ...event,
+    } as Parameters<typeof service.onRuntimeEvent>[0])
+  const promptOn = async (threadId: string, nth = 0) => {
+    await vi.waitFor(() =>
+      expect(prompts.filter((args) => args.threadId === threadId).length).toBeGreaterThan(nth),
+    )
+    return prompts.filter((args) => args.threadId === threadId)[nth]!
+  }
+  const started = (args: PromptArgs) =>
+    emit(
+      args.threadId,
+      {
+        category: 'lifecycle',
+        event: 'prompt_started',
+        data: { prompt: args.prompt.text, userMessageId: args.userMessageId },
+      },
+      `run-${args.userMessageId}`,
+      args.providerId,
+    )
+  const finish = (args: PromptArgs) => {
+    emit(
+      args.threadId,
+      { category: 'lifecycle', event: 'prompt_completed', data: { stopReason: 'end_turn' } },
+      `run-${args.userMessageId}`,
+      args.providerId,
+    )
+    running.get(args.threadId)?.()
+  }
+  const records = (threadId: string): Subagent[] =>
+    published
+      .filter(
+        (event) =>
+          event.name === 'subagent.updated' &&
+          (event.scope as { threadId?: string }).threadId === threadId,
+      )
+      .map((event) => (event.payload as { subagent: Subagent }).subagent)
+  const latest = (threadId: string) => records(threadId).at(-1)!
+  const threadOf = (sessionId: string) =>
+    (
+      database.prepare('SELECT thread_id FROM threads WHERE session_id = ?').get(sessionId) as {
+        thread_id: string
+      }
+    ).thread_id
+  const call = (name: string, input: Record<string, unknown>) =>
+    createSpawnAgentTools(service.spawnHost)
+      .find((tool) => tool.name === name)!
+      .call(input, { threadId: parent.threadId, providerId: 'antigravity' })
+
+  /** The parent's turn, running. */
+  const parentTurn = async () => {
+    dispatch('turn.send', { ...parent, text: 'Get help' })
+    const args = await promptOn(parent.threadId)
+    started(args)
+    return args
+  }
+  return {
+    database,
+    published,
+    service,
+    parent,
+    emit,
+    promptOn,
+    started,
+    finish,
+    records,
+    latest,
+    threadOf,
+    call,
+    parentTurn,
+  }
+}
+
+describe('spawn_agent called from an Antigravity session', () => {
+  it('claims the call agy named mcp_openmanager_spawn_agent, and wakes the parent after its turn', async () => {
+    const t = setup()
+    const parentArgs = await t.parentTurn()
+    // As the Antigravity runtime emits `Run mcp_openmanager_spawn_agent`.
+    t.emit(
+      t.parent.threadId,
+      {
+        category: 'tool',
+        event: 'tool_call',
+        data: {
+          toolCallId: 'call_16976942396429577770',
+          title: 'spawn_agent (openmanager)',
+          toolName: 'mcp__openmanager__spawn_agent',
+          kind: 'other',
+          status: 'in_progress',
+          rawInput: { provider: 'claude', prompt: 'Review', title: 'Review' },
+        },
+      },
+      `run-${parentArgs.userMessageId}`,
+    )
+    const result = await t.call('spawn_agent', {
+      provider: 'claude',
+      prompt: 'Review src/parser.ts',
+      title: 'Review the parser',
+    })
+    expect(result.isError).toBeUndefined()
+    const card = t.latest(t.parent.threadId)
+    expect(card).toMatchObject({ origin: 'openmanager', providerId: 'claude', depth: 1 })
+    // The card stands where agy's call was.
+    const toolRows = t.published.filter(
+      (event) =>
+        event.name === 'tool.updated' &&
+        (event.scope as { threadId?: string }).threadId === t.parent.threadId,
+    )
+    expect(toolRows.map((event) => (event.payload as { toolCallId: string }).toolCallId)).toContain(
+      card.toolCallId,
+    )
+
+    const childThread = t.threadOf(card.childSessionId!)
+    const child = await t.promptOn(childThread)
+    t.started(child)
+    t.emit(
+      childThread,
+      {
+        category: 'stream',
+        event: 'agent_message_chunk',
+        data: { content: { type: 'text', text: 'Looks fine.' } },
+      },
+      `run-${child.userMessageId}`,
+      'claude',
+    )
+    t.finish(child)
+    await vi.waitFor(() =>
+      expect(t.latest(t.parent.threadId)).toMatchObject({
+        status: 'completed',
+        result: 'Looks fine.',
+      }),
+    )
+    // Antigravity takes no message mid-turn: the notice is queued, not
+    // steered, and waits for the turn's end.
+    const queued = () =>
+      t.published
+        .filter(
+          (event) =>
+            event.name === 'thread.queue.updated' &&
+            (event.scope as { threadId?: string }).threadId === t.parent.threadId,
+        )
+        .at(-1)?.payload as
+        | { items: { origin?: string; delivery?: string; text: string }[] }
+        | undefined
+    await vi.waitFor(() => expect(queued()?.items[0]?.origin).toBe('subagents'), { timeout: 4000 })
+    expect(queued()!.items[0]!.delivery).not.toBe('steering')
+    t.finish(parentArgs)
+    const wake = await t.promptOn(t.parent.threadId, 1)
+    expect(wake.providerId).toBe('antigravity')
+    expect(wake.prompt.text).toContain('<subagents-finished>')
+    expect(wake.prompt.text).toContain('Looks fine.')
+    const turns = t.published.filter(
+      (event) =>
+        event.name === 'turn.started' &&
+        (event.scope as { threadId?: string }).threadId === t.parent.threadId,
+    )
+    expect((turns.at(-1)?.payload as { turn: { origin?: string } }).turn.origin).toBe('subagents')
+  })
+
+  it('starts an Antigravity child with no mode of its own, so it asks as agy does by default', async () => {
+    const t = setup()
+    await t.parentTurn()
+    await t.call('spawn_agent', {
+      provider: 'antigravity',
+      model: 'antigravity-default',
+      prompt: 'Count the files',
+      title: 'Count',
+    })
+    const card = t.latest(t.parent.threadId)
+    expect(card).toMatchObject({ providerId: 'antigravity', promptable: true, stoppable: true })
+    const child = await t.promptOn(t.threadOf(card.childSessionId!))
+    expect(child.providerId).toBe('antigravity')
+    expect(child.desiredConfig?.modeId).toBeUndefined()
+  })
+
+  it('lists Antigravity among the providers a child can run on', async () => {
+    const t = setup()
+    await t.parentTurn()
+    const listing = await t.call('list_agents', {})
+    expect(listing.text).toContain('antigravity')
+    expect(listing.text).toContain('antigravity-default (default)')
+  })
+})
+
+describe("Antigravity's own subagents on the thread service", () => {
+  it('files the launch as a card with a child, carries it past the turn, and settles it later', async () => {
+    const t = setup()
+    const parentArgs = await t.parentTurn()
+    const run = `run-${parentArgs.userMessageId}`
+    t.emit(
+      t.parent.threadId,
+      {
+        category: 'session',
+        event: 'subtask_update',
+        data: {
+          taskId: 'call_1',
+          status: 'running',
+          statusSource: 'task_event',
+          title: 'Reader',
+          prompt: 'Read README.md',
+          subagentType: 'research',
+          stoppable: false,
+          promptable: false,
+        },
+      },
+      run,
+    )
+    const card = t.latest(t.parent.threadId)
+    expect(card).toMatchObject({
+      origin: 'native',
+      providerId: 'antigravity',
+      title: 'Reader',
+      agentType: 'research',
+      status: 'running',
+      stoppable: false,
+      promptable: false,
+    })
+    // The child's work, as the runtime tags it.
+    t.emit(
+      t.parent.threadId,
+      {
+        category: 'tool',
+        event: 'tool_call',
+        subtaskId: 'call_1',
+        data: {
+          toolCallId: 'conv:step:1:tool:0',
+          title: 'Read /project/README.md',
+          kind: 'read',
+          status: 'completed',
+        },
+      },
+      'agent_asst_child',
+    )
+    const childThread = t.threadOf(card.childSessionId!)
+    await vi.waitFor(() =>
+      expect(
+        t.published.some(
+          (event) =>
+            event.name === 'tool.updated' &&
+            (event.scope as { threadId?: string }).threadId === childThread,
+        ),
+      ).toBe(true),
+    )
+    // The turn ends with the child at work: in the background, it runs on.
+    t.emit(
+      t.parent.threadId,
+      {
+        category: 'session',
+        event: 'subtask_update',
+        data: { taskId: 'call_1', background: true },
+      },
+      run,
+    )
+    t.finish(parentArgs)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(t.latest(t.parent.threadId)).toMatchObject({ status: 'running', background: true })
+    t.emit(t.parent.threadId, {
+      category: 'session',
+      event: 'subtask_update',
+      data: {
+        taskId: 'call_1',
+        status: 'completed',
+        statusSource: 'task_event',
+        resultText: 'Marker 4242 found.',
+      },
+    })
+    await vi.waitFor(() =>
+      expect(t.latest(t.parent.threadId)).toMatchObject({
+        status: 'completed',
+        result: 'Marker 4242 found.',
+      }),
+    )
+  })
+})

@@ -59,10 +59,18 @@ The profile lives in the environment server's data directory
   warning when allowing something for the session is risky.
 - Questions Antigravity asks you, plans (its step list), tool calls with their
   commands and output, and token usage.
-- OpenManager's own tools, such as `spawn_agent`, run without a prompt.
+- OpenManager's own tools, such as `spawn_agent`, run without a prompt, and
+  a subagent of any provider (Antigravity included) can be started from here.
+- Antigravity's own subagents (`invoke_subagent`) and swarm workers: each is a
+  card in the chat with a page of its own showing what it does, and its
+  answer when it is done. Ones that keep running after Antigravity's turn
+  ends carry on in the background. They cannot be stopped from the card
+  (Antigravity offers no way to), and their own permission prompts appear in
+  the parent chat.
 - Your skills and `GEMINI.md`/`AGENTS.md` from `~/.gemini` are linked into the
   profile, so Antigravity sees them here too.
 
-Not yet: signing in from the app, Antigravity's own subagents, usage limits,
-and commands Antigravity keeps running after its turn ends (its later reply is
-not shown).
+Not yet: signing in from the app, usage limits, and work Antigravity does on
+its own after its turn ends (a command it kept running, or its reply when a
+subagent reports back): that later reply is not shown, though a subagent's
+answer is on its card.

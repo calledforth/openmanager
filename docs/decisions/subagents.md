@@ -10,7 +10,7 @@ There are two origins:
 
 | Origin        | Started by                                                  | Runs on                         | Child can be prompted by a person                   |
 | ------------- | ----------------------------------------------------------- | ------------------------------- | --------------------------------------------------- |
-| `native`      | the provider's own tool (Claude `Agent`, OpenCode/Cursor task) | the parent's provider process   | only where the provider allows it (OpenCode: yes; Claude, Cursor: no) |
+| `native`      | the provider's own tool (Claude `Agent`, OpenCode/Cursor task, Antigravity `invoke_subagent`) | the parent's provider process   | only where the provider allows it (OpenCode: yes; Claude, Cursor, Antigravity: no) |
 | `openmanager` | our `spawn_agent` MCP tool                                  | any provider, its own process   | yes: it is an ordinary session                      |
 
 Claude keeps its own `Agent` tool. Same-provider delegation stays native: it shares the CLI, its agent types (`Explore`, `Plan`, `.claude/agents`) and its own background wake-up. `spawn_agent` is for another provider, or for a child the user wants to talk to.
@@ -31,6 +31,7 @@ The runtime picks a `taskId` that is stable for the subagent's whole life within
 | Cursor   | `subagentSessionId`, joined to the parent call through `_meta.cursor.toolCallId` (later).                   |
 | OpenCode | the child `sessionId` (later).                                                                             |
 | Codex    | the child `threadId` (after Codex integration).                                                            |
+| Antigravity | the launching call's id (`invoke_subagent`, or `swarm` with `action: "add"`); one call that starts several children (a batch, `swarm add` with `n`) is one record. A nested one, which no ACP call names, takes the id of its launch call in its parent's transcript (`<conversation>:step:<n>:tool:<i>`), which is also its `toolCallId`. The child conversations are kept as `providerTaskId`. agy streams none of a child's work over ACP: the runtime reads it from agy's records in the profile (docs/decisions/antigravity.md, Subagents). |
 | ours     | the server mints it at `spawn_agent`.                                                                      |
 
 The issue proposed keying Claude on `agentId`. The tool call id is equivalent (the mapping is one-to-one and revivals keep it) and is available earlier, before `task_started`.
@@ -70,9 +71,9 @@ Tools on the host MCP server every session already gets (`packages/agent-runtime
 - `list_active_agents({ scope? })`: every agent live in the environment now, of every provider and origin, as lineage trees grouped by project (`SpawnHost.activeAgents`, built from memory: running sessions are always loaded, and every subagent reported since boot is remembered; boot settles the rest). Live means a session running, waiting on the user or running only background work, or a subagent not yet settled. A live agent's ancestors are shown for context and marked idle. Each line gives the id to refer to it by (its session id, or the subagent id when its child session was deleted), title, provider/model, status, how long its current turn has run, what it is for (a subagent's prompt preview), what it is doing now (the latest tool call, a native subagent's progress, or a background task), and its relation to the caller: `you`, `your subagent` (marked when it is the caller's to act on), `your subagent's subagent`, `your parent`, `your ancestor`, `sibling`, or nothing. `scope: 'project'` keeps the caller's project only; the default is `'all'`. It says so plainly when nothing else is running, and stops after 60 agents with a count of the rest. It is read-only: it gives no way to reach a session that is not the caller's own child.
 - `stop_agent({ id })`.
 
-`wait_agent`, `send_agent` and `stop_agent` take either the subagent id or the child's session id, as the listings show both. They work the same on a child of every provider (Claude, Codex, Cursor, OpenCode): a child of ours is an ordinary session, so a follow-up is `startTurn` (or `enqueue` behind a busy turn) and a stop is `interruptTurn`, with nothing provider-specific on the way.
+`wait_agent`, `send_agent` and `stop_agent` take either the subagent id or the child's session id, as the listings show both. They work the same on a child of every provider (Claude, Codex, Cursor, OpenCode, Antigravity): a child of ours is an ordinary session, so a follow-up is `startTurn` (or `enqueue` behind a busy turn) and a stop is `interruptTurn`, with nothing provider-specific on the way.
 
-**Waking the parent.** An MCP tool cannot start a turn in the model, but the server owns the parent session. When a background child settles and its result has not been read with `wait_agent`, the server adds one message to the parent's queue with `origin: 'subagents'`, naming each finished child, its status and its answer (cut, with a pointer to `wait_agent` for the rest). Children that settle together share one message. It runs as a turn with `origin: 'subagents'` as soon as the parent is idle, or after its current turn, so it works the same whether the parent is Claude, Codex, Cursor or OpenCode. Clients show it as a notice, not as a message the user typed. A child the user stopped does not wake its parent.
+**Waking the parent.** An MCP tool cannot start a turn in the model, but the server owns the parent session. When a background child settles and its result has not been read with `wait_agent`, the server adds one message to the parent's queue with `origin: 'subagents'`, naming each finished child, its status and its answer (cut, with a pointer to `wait_agent` for the rest). Children that settle together share one message. It runs as a turn with `origin: 'subagents'` as soon as the parent is idle, or after its current turn, so it works the same whether the parent is Claude, Codex, Cursor, OpenCode or Antigravity (a provider that takes no message mid-turn, as Antigravity, gets it after the turn, never as steering). Clients show it as a notice, not as a message the user typed. A child the user stopped does not wake its parent.
 
 **Limits.** A child of ours never runs in a broader permission mode than its parent; by default it starts in its provider's default mode, so its permission prompts appear on its child page. At most depth 2, 4 running children per session and 8 per turn, with clear errors back to the model. The card claims the `spawn_agent` tool call, found as the parent's pending call of that tool in the active turn.
 
@@ -80,7 +81,7 @@ The tools are on by default in local environments while the feature is young, wi
 
 ## Nesting
 
-Claude allows depth 2, Cursor 1, OpenCode is configurable. The record's `depth` and `parentSubagentId`, and the child-of-child session row, carry the tree. The parent chat shows cards for its direct subagents only; a nested subagent's card lives in its parent subagent's child page.
+Claude allows depth 2, Cursor 1, OpenCode is configurable; OpenManager follows Antigravity's to depth 3. The record's `depth` and `parentSubagentId`, and the child-of-child session row, carry the tree. The parent chat shows cards for its direct subagents only; a nested subagent's card lives in its parent subagent's child page.
 
 ## Alternatives considered
 
