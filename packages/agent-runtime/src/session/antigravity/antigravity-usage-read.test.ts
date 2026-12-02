@@ -1,6 +1,17 @@
-import { describe, expect, it, vi } from 'vitest'
-import type { ExecFile } from '../../providers/opencode-models.js'
-import { answersPrintCommands, readAntigravityUsageLimits } from './antigravity-usage-read.js'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  ANTIGRAVITY_USAGE_ARGS,
+  AntigravityPromptedError,
+  AntigravitySignInError,
+  answersPrintCommands,
+  antigravityVersionOf,
+  readAntigravityUsageLimits,
+  runPrint,
+  type PrintRunner,
+} from './antigravity-usage-read.js'
 
 const USAGE = {
   groups: [
@@ -14,43 +25,36 @@ const USAGE = {
 const envelope = (fields: Record<string, unknown>) =>
   JSON.stringify({ conversation_id: '', status: 'SUCCESS', response: '', num_turns: 0, ...fields })
 
-/** An `ExecFile` that answers per slash command, like `execCli` would:
- * resolving on exit 0, rejecting with `stdout` attached otherwise. */
-function fakeCli(answers: Record<string, { stdout: string; exitCode?: number } | Error>) {
-  const calls: Array<{
-    command: string
-    args: readonly string[]
-    options: Record<string, unknown>
-  }> = []
-  const execFile: ExecFile = async (command, args, options) => {
-    calls.push({ command, args, options: options as Record<string, unknown> })
-    const answer = answers[args[1] ?? '']
-    if (!answer) throw new Error(`unexpected ${args.join(' ')}`)
+/** A runner that answers from a table, as `runPrint` would. */
+function fakeRunner(answer: { stdout: string; exitCode?: number } | Error) {
+  const calls: Array<{ file: string; args: readonly string[]; options: Record<string, unknown> }> =
+    []
+  const run: PrintRunner = async (file, args, options) => {
+    calls.push({ file, args, options })
     if (answer instanceof Error) throw answer
-    if (answer.exitCode) {
-      throw Object.assign(new Error(`Command failed: exit ${answer.exitCode}`), {
-        code: answer.exitCode,
-        stdout: answer.stdout,
-      })
-    }
-    return { stdout: answer.stdout }
+    return { stdout: answer.stdout, exitCode: answer.exitCode ?? 0 }
   }
-  return { execFile, calls }
+  return { run, calls }
 }
 
-const base = { command: '/opt/agy/agy', cliVersion: '1.5.21', env: { HOME: '/profiles/a' } }
+const base = {
+  command: (args: readonly string[]): [string, string[], boolean] => [
+    '/opt/agy/agy',
+    [...args],
+    false,
+  ],
+  cliVersion: '1.5.21',
+  env: { HOME: '/profiles/root' },
+  cwd: '/profiles/root/usage-cwd',
+  nowMs: Date.parse('2026-12-02T10:00:00Z'),
+}
 
 describe('readAntigravityUsageLimits', () => {
-  it('asks print mode for /usage with the caller environment, never a prompt', async () => {
-    const { execFile, calls } = fakeCli({
-      '/usage': { stdout: envelope({ command: { name: 'usage', data: USAGE } }) },
+  it('asks /usage in plan mode with a short print timeout, in the folder it is given', async () => {
+    const { run, calls } = fakeRunner({
+      stdout: envelope({ command: { name: 'usage', data: USAGE } }),
     })
-    const result = await readAntigravityUsageLimits({
-      ...base,
-      execFile,
-      plan: 'Google AI Pro',
-      cwd: '/work',
-    })
+    const result = await readAntigravityUsageLimits({ ...base, run, plan: 'Google AI Pro' })
     expect(result).toEqual({
       outcome: 'ok',
       reading: {
@@ -69,122 +73,152 @@ describe('readAntigravityUsageLimits', () => {
       },
     })
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.command).toBe('/opt/agy/agy')
-    expect(calls[0]!.args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(calls[0]!.args).toEqual([
+      '-p',
+      '/usage',
+      '--output-format',
+      'json',
+      '--mode',
+      'plan',
+      '--print-timeout',
+      '30s',
+    ])
+    expect(calls[0]!.args).not.toContain('--disable-slash-commands')
     expect(calls[0]!.options).toMatchObject({
-      env: { HOME: '/profiles/a' },
-      cwd: '/work',
-      timeout: 45_000,
-      windowsHide: true,
+      env: { HOME: '/profiles/root' },
+      cwd: '/profiles/root/usage-cwd',
+      timeoutMs: 45_000,
     })
-  })
-
-  it('reads /credits too when asked, and only after /usage worked', async () => {
-    const { execFile, calls } = fakeCli({
-      '/usage': { stdout: envelope({ command: { name: 'usage', data: USAGE } }) },
-      '/credits': {
-        stdout: envelope({ command: { name: 'credits', data: { remaining_credits: 7 } } }),
-      },
-    })
-    const result = await readAntigravityUsageLimits({ ...base, execFile, includeCredits: true })
-    expect(result.outcome === 'ok' && result.reading.credits).toEqual({
-      hasCredits: true,
-      unlimited: false,
-      balance: '7',
-    })
-    expect(calls.map((call) => call.args[1])).toEqual(['/usage', '/credits'])
-
-    // A failing credits read leaves the usage reading standing.
-    const flaky = fakeCli({
-      '/usage': { stdout: envelope({ command: { name: 'usage', data: USAGE } }) },
-      '/credits': new Error('spawn EPERM'),
-    })
-    const partial = await readAntigravityUsageLimits({
-      ...base,
-      execFile: flaky.execFile,
-      includeCredits: true,
-    })
-    expect(partial.outcome === 'ok' && partial.reading.credits).toBeUndefined()
   })
 
   it('is unavailable for an API key, which the CLI answers with exit code 2', async () => {
-    const { execFile, calls } = fakeCli({
-      '/usage': {
-        exitCode: 2,
-        stdout: envelope({
-          status: 'ERROR',
-          error: '/usage is not available when you connect with a GEMINI_API_KEY.',
-        }),
-      },
+    const { run } = fakeRunner({
+      exitCode: 2,
+      stdout: envelope({
+        status: 'ERROR',
+        error: '/usage is not available when you connect with a GEMINI_API_KEY.',
+      }),
     })
-    expect(await readAntigravityUsageLimits({ ...base, execFile, includeCredits: true })).toEqual({
-      outcome: 'unavailable',
-    })
-    expect(calls).toHaveLength(1)
+    expect(await readAntigravityUsageLimits({ ...base, run })).toEqual({ outcome: 'unavailable' })
   })
 
   it('fails a read that did not work, so the last numbers stay up', async () => {
-    const unauthenticated = fakeCli({
-      '/usage': {
-        exitCode: 1,
-        stdout:
-          '{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}\n',
-      },
+    const unauthenticated = fakeRunner({
+      exitCode: 1,
+      stdout:
+        '{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}\n',
     })
-    await expect(
-      readAntigravityUsageLimits({ ...base, execFile: unauthenticated.execFile }),
-    ).rejects.toThrow('authentication failed or timed out')
-
-    const timedOut = fakeCli({ '/usage': new Error('/opt/agy/agy did not finish within 45000ms') })
-    await expect(
-      readAntigravityUsageLimits({ ...base, execFile: timedOut.execFile }),
-    ).rejects.toThrow('did not finish')
-
-    const garbage = fakeCli({ '/usage': { stdout: 'Usage of antigravity:\n  --add-dir' } })
-    await expect(
-      readAntigravityUsageLimits({ ...base, execFile: garbage.execFile }),
-    ).rejects.toThrow('printed no usage')
-
-    const prompted = fakeCli({
-      '/usage': { stdout: envelope({ conversation_id: 'c1', num_turns: 1, response: 'Sure!' }) },
+    await expect(readAntigravityUsageLimits({ ...base, run: unauthenticated.run })).rejects.toThrow(
+      'authentication failed or timed out',
+    )
+    const garbage = fakeRunner({ stdout: 'Usage of antigravity:\n  --add-dir' })
+    await expect(readAntigravityUsageLimits({ ...base, run: garbage.run })).rejects.toThrow(
+      'printed no usage',
+    )
+    // A schema this build does not know is a failed read, never "no limits".
+    const reshaped = fakeRunner({
+      stdout: envelope({ command: { name: 'usage', data: { quotas: [] } } }),
     })
-    await expect(
-      readAntigravityUsageLimits({ ...base, execFile: prompted.execFile }),
-    ).rejects.toThrow('as a prompt')
+    await expect(readAntigravityUsageLimits({ ...base, run: reshaped.run })).rejects.toThrow()
   })
 
-  it('does not trust an envelope from a run it stopped', async () => {
-    const controller = new AbortController()
-    const { execFile } = fakeCli({
-      '/usage': {
-        exitCode: 1,
-        stdout: envelope({ command: { name: 'usage', data: USAGE } }),
-      },
-    })
-    controller.abort()
-    await expect(
-      readAntigravityUsageLimits({ ...base, execFile, signal: controller.signal }),
-    ).rejects.toThrow()
+  it('says a run that answered as a prompt, by turns or a conversation id', async () => {
+    for (const fields of [
+      { num_turns: 1 },
+      { num_turns: '2' },
+      { conversation_id: 'c-1' },
+      { conversation_id: 42 },
+    ]) {
+      const { run } = fakeRunner({ stdout: envelope({ response: 'Sure!', ...fields }) })
+      const seen = vi.fn()
+      await expect(readAntigravityUsageLimits({ ...base, run }, seen)).rejects.toBeInstanceOf(
+        AntigravityPromptedError,
+      )
+      expect(seen.mock.calls[0]![0]).toMatchObject({ turnRan: true })
+    }
   })
 
   it('never runs a CLI that would treat /usage as a prompt', async () => {
-    const execFile = vi.fn<ExecFile>()
-    for (const cliVersion of [undefined, '', 'dev', '1.1.10', '1.0.99', '0.9.0']) {
-      expect(await readAntigravityUsageLimits({ ...base, cliVersion, execFile })).toEqual({
+    const { run, calls } = fakeRunner({ stdout: '' })
+    for (const cliVersion of [undefined, '', 'dev', '1.1.27', '1.1.28-rc.1', '1.0.99']) {
+      expect(await readAntigravityUsageLimits({ ...base, cliVersion, run })).toEqual({
         outcome: 'unsupported',
       })
     }
-    expect(execFile).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
   })
 })
 
-describe('answersPrintCommands', () => {
-  it('compares versions numerically', () => {
-    expect(answersPrintCommands('1.1.11')).toBe(true)
+describe('versions', () => {
+  it('reads only what agy --version prints, a bare version', () => {
+    expect(antigravityVersionOf('1.5.21\n')).toBe('1.5.21')
+    expect(antigravityVersionOf('v1.5.21')).toBe('1.5.21')
+    expect(antigravityVersionOf('1.6.0-beta.2\n')).toBe('1.6.0-beta.2')
+    expect(antigravityVersionOf('antigravity 1.5.21')).toBeUndefined()
+    expect(antigravityVersionOf('warning: 9.9.9 is out\n1.0.0')).toBeUndefined()
+  })
+
+  it('compares numerically, a prerelease of the first release below it', () => {
+    expect(answersPrintCommands('1.1.28')).toBe(true)
     expect(answersPrintCommands('1.5.21')).toBe(true)
-    expect(answersPrintCommands('v2.0.0-beta')).toBe(true)
     expect(answersPrintCommands('1.10.0')).toBe(true)
-    expect(answersPrintCommands('1.1.9')).toBe(false)
+    expect(answersPrintCommands('1.1.29-beta')).toBe(true)
+    expect(answersPrintCommands('1.1.28-beta')).toBe(false)
+    expect(answersPrintCommands('1.1.27')).toBe(false)
     expect(answersPrintCommands('1.1')).toBe(false)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('runPrint', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agy-print-'))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  /** A stand-in CLI: a shell script that behaves as told. */
+  const script = (body: string) => {
+    const file = join(dir, 'agy')
+    writeFileSync(file, `#!/bin/sh\n${body}\n`)
+    chmodSync(file, 0o755)
+    return file
+  }
+  const options = { env: { PATH: process.env.PATH }, timeoutMs: 10_000 }
+
+  it('resolves with what a failing run printed', async () => {
+    const file = script(`echo '${envelope({ status: 'ERROR', error: 'nope' })}'; exit 2`)
+    const run = await runPrint(file, [...ANTIGRAVITY_USAGE_ARGS], options)
+    expect(run.exitCode).toBe(2)
+    expect(run.stdout).toContain('"nope"')
+  })
+
+  it('stops at once when the CLI asks for a sign-in, instead of waiting 60 s', async () => {
+    const file = script(
+      "echo 'Authentication required. Please visit the URL to log in:' >&2\n" +
+        "echo '  https://accounts.google.com/o/oauth2/auth?x=1' >&2\nsleep 60",
+    )
+    const started = Date.now()
+    await expect(runPrint(file, [], options)).rejects.toBeInstanceOf(AntigravitySignInError)
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+
+  it('kills the whole process group at its deadline', async () => {
+    const marker = join(dir, 'child-alive')
+    // The CLI's own children (its language server) die with it.
+    const file = script(`(sleep 3; touch '${marker}') &\nsleep 60`)
+    await expect(runPrint(file, [], { ...options, timeoutMs: 300 })).rejects.toThrow(
+      'did not answer',
+    )
+    await new Promise((resolve) => setTimeout(resolve, 3_500))
+    const { existsSync } = await import('node:fs')
+    expect(existsSync(marker)).toBe(false)
+  }, 10_000)
+
+  it('stops when the signal aborts', async () => {
+    const file = script('sleep 60')
+    const controller = new AbortController()
+    const running = runPrint(file, [], { ...options, signal: controller.signal })
+    setTimeout(() => controller.abort(), 100)
+    await expect(running).rejects.toThrow('stopped')
   })
 })

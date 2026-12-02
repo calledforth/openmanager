@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   ANTIGRAVITY_QUOTA_WINDOW,
-  antigravityCredits,
   antigravityQuotaFailure,
   antigravityQuotaObservation,
   antigravityTier,
@@ -11,6 +10,8 @@ import {
   parseAntigravityPrintOutput,
   windowGroup,
 } from './antigravity-usage-limits.js'
+
+const NOW = Date.parse('2026-12-02T10:00:00Z')
 
 /** What `agy -p "/usage" --output-format json` printed on a profile that is
  * not signed in, CLI 1.5.21, 2026-12-02 (after its 60 s wait for a code). */
@@ -135,7 +136,7 @@ describe('parseAntigravityPrintOutput', () => {
 
 describe('antigravityUsageReading', () => {
   it('maps every enabled bucket, named by its group when there are several', () => {
-    expect(antigravityUsageReading(USAGE_DATA)).toEqual({
+    expect(antigravityUsageReading(USAGE_DATA, NOW)).toEqual({
       windows: [
         {
           id: 'bucket:gemini-pro-5h',
@@ -167,18 +168,21 @@ describe('antigravityUsageReading', () => {
   })
 
   it('names a lone group by its buckets alone, and keeps ids unique', () => {
-    const reading = antigravityUsageReading({
-      groups: [
-        {
-          name: 'Plan',
-          buckets: [
-            { name: 'Agent requests', remaining_amount: 0 },
-            { name: 'Agent requests' },
-            { id: 'x'.repeat(300), name: 'Long' },
-          ],
-        },
-      ],
-    })
+    const reading = antigravityUsageReading(
+      {
+        groups: [
+          {
+            name: 'Plan',
+            buckets: [
+              { name: 'Agent requests', remaining_amount: 0 },
+              { name: 'Agent requests', remaining_amount: '7' },
+              { id: 'x'.repeat(300), name: 'Long', remaining_fraction: 0.5 },
+            ],
+          },
+        ],
+      },
+      NOW,
+    )
     expect(
       reading?.windows.map(({ id, label, usedPercent, status }) => ({
         id,
@@ -193,73 +197,93 @@ describe('antigravityUsageReading', () => {
         usedPercent: 100,
         status: 'limited',
       },
+      // Some left by amount (an int64, here a string), no fraction: no percent.
       {
         id: 'bucket:plan-agent-requests:2',
         label: 'Agent requests',
         usedPercent: null,
         status: null,
       },
-      { id: `bucket:${'x'.repeat(96)}`, label: 'Long', usedPercent: null, status: null },
+      { id: `bucket:${'x'.repeat(96)}`, label: 'Long', usedPercent: 50, status: null },
     ])
   })
 
-  it('drops what does not fit instead of guessing', () => {
-    const reading = antigravityUsageReading({
-      groups: [
-        null,
-        { name: 'No buckets' },
-        {
-          buckets: [
-            null,
-            'bucket',
-            {},
-            { name: 'Odd', remaining_fraction: 'half', reset_time: 'soon', window: 42 },
-            { name: 'Over', remaining_fraction: 1.7 },
-            { name: 'Under', remaining_fraction: -0.2 },
-          ],
-        },
-      ],
-    })
-    expect(reading?.windows).toEqual([
-      {
-        id: 'bucket:odd',
-        label: 'Odd',
-        group: 'other',
-        usedPercent: null,
-        resetsAt: null,
-        status: null,
-      },
-      {
-        id: 'bucket:over',
-        label: 'Over',
-        group: 'other',
-        usedPercent: 0,
-        resetsAt: null,
-        status: null,
-      },
-      {
-        id: 'bucket:under',
-        label: 'Under',
-        group: 'other',
-        usedPercent: 100,
-        resetsAt: null,
-        status: 'limited',
-      },
-    ])
+  it('takes a bucket with nothing left said as used up: the CLI omits zeros', () => {
+    const reading = antigravityUsageReading(
+      { groups: [{ name: 'G', buckets: [{ id: 'empty', name: 'Weekly', window: 'weekly' }] }] },
+      NOW,
+    )
+    expect(reading?.windows[0]).toMatchObject({ usedPercent: 100, status: 'limited' })
   })
 
-  it('is null for an account with nothing to show, and caps the window count', () => {
-    expect(antigravityUsageReading({ groups: [] })).toBeNull()
+  it('drops a bucket field that does not fit instead of guessing', () => {
+    const reading = antigravityUsageReading(
+      {
+        groups: [
+          {
+            buckets: [
+              null,
+              'bucket',
+              {},
+              { name: 'Odd', remaining_fraction: 'half', reset_time: 'soon', window: 42 },
+              { name: 'Over', remaining_fraction: 1.7 },
+              { name: 'Under', remaining_fraction: -0.2 },
+            ],
+          },
+        ],
+      },
+      NOW,
+    )
     expect(
-      antigravityUsageReading({
-        groups: [{ name: 'A', buckets: [{ name: 'B', disabled: true }] }],
-      }),
+      reading?.windows.map(({ id, usedPercent, resetsAt, status }) => ({
+        id,
+        usedPercent,
+        resetsAt,
+        status,
+      })),
+    ).toEqual([
+      { id: 'bucket:odd', usedPercent: 100, resetsAt: null, status: 'limited' },
+      { id: 'bucket:over', usedPercent: 0, resetsAt: null, status: null },
+      { id: 'bucket:under', usedPercent: 100, resetsAt: null, status: 'limited' },
+    ])
+  })
+
+  it('keeps only a reset time that is one', () => {
+    const reset = (reset_time: string) =>
+      antigravityUsageReading(
+        { groups: [{ name: 'G', buckets: [{ name: 'B', remaining_fraction: 1, reset_time }] }] },
+        NOW,
+      )?.windows[0]?.resetsAt
+    expect(reset('0001-01-01T00:00:00Z')).toBeNull()
+    expect(reset('2025-01-01T00:00:00Z')).toBeNull()
+    expect(reset('2099-01-01T00:00:00Z')).toBeNull()
+    expect(reset('2026-12-03T00:00:00Z')).toBe('2026-12-03T00:00:00.000Z')
+  })
+
+  it('is null for well-formed groups with nothing to show, undefined for another shape', () => {
+    expect(antigravityUsageReading({ groups: [] }, NOW)).toBeNull()
+    expect(
+      antigravityUsageReading(
+        { groups: [{ name: 'A', buckets: [{ name: 'B', disabled: true }] }] },
+        NOW,
+      ),
     ).toBeNull()
-    expect(antigravityUsageReading(undefined)).toBeNull()
+    for (const shape of [
+      undefined,
+      null,
+      {},
+      { groups: {} },
+      { groups: [null] },
+      { groups: [{ name: 'A' }] },
+    ])
+      expect(antigravityUsageReading(shape, NOW)).toBeUndefined()
+  })
+
+  it('caps the window count', () => {
     const many = {
       groups: [{ name: 'G', buckets: Array.from({ length: 50 }, (_, n) => ({ name: `b${n}` })) }],
     }
-    expect(antigravityUsageReading(many)?.windows).toHaveLength(32)
+    expect(antigravityUsageReading(many, NOW)?.windows).toHaveLength(32)
   })
 })
 
@@ -286,36 +310,23 @@ describe('windowGroup and durationMs', () => {
   })
 })
 
-describe('antigravityCredits', () => {
-  it('reads the balance and the plan', () => {
-    expect(antigravityCredits({ remaining_credits: 1250, plan_name: 'Google AI Pro' })).toEqual({
-      credits: { hasCredits: true, unlimited: false, balance: '1250' },
-      plan: 'Google AI Pro',
-    })
-    expect(antigravityCredits({ remaining_credits: 0 })).toEqual({
-      credits: { hasCredits: false, unlimited: false, balance: '0' },
-    })
-    expect(antigravityCredits({ remaining_credits: '12' })).toBeUndefined()
-    expect(antigravityCredits(null)).toBeUndefined()
-  })
-})
-
 describe('antigravityUsageResult', () => {
   const usage = parseAntigravityPrintOutput(envelope({ name: 'usage', data: USAGE_DATA }))
 
-  it('is the reading, with the plan the wire named and the credits balance', () => {
-    const credits = parseAntigravityPrintOutput(
-      envelope({ name: 'credits', data: { remaining_credits: 40, plan_name: 'Pro (credits)' } }),
-    )
-    const result = antigravityUsageResult({ usage, credits, plan: 'Google AI Pro' })
+  it('is the reading, with the plan the wire named', () => {
+    const result = antigravityUsageResult({ usage, plan: 'Google AI Pro', nowMs: NOW })
     expect(result?.outcome).toBe('ok')
     if (result?.outcome !== 'ok') return
     expect(result.reading.windows).toHaveLength(3)
     expect(result.reading.plan).toBe('Google AI Pro')
-    expect(result.reading.credits).toEqual({ hasCredits: true, unlimited: false, balance: '40' })
-    // Without the wire's word, the credits panel's plan name stands in.
-    const fallback = antigravityUsageResult({ usage, credits })
-    expect(fallback?.outcome === 'ok' && fallback.reading.plan).toBe('Pro (credits)')
+  })
+
+  it('is a failed read, never "no plan limits", for data of another shape', () => {
+    expect(
+      antigravityUsageResult({
+        usage: parseAntigravityPrintOutput(envelope({ name: 'usage', data: { quota: [] } })),
+      }),
+    ).toBeUndefined()
   })
 
   it('is unavailable for an account without plan limits', () => {
@@ -379,8 +390,13 @@ describe('antigravityQuotaFailure', () => {
       code: 'QUOTA_EXHAUSTED',
       resetsAt: '2026-12-02T11:00:00.000Z',
     })
-    expect(antigravityQuotaFailure(STAMPED_QUOTA_ERROR, now)?.resetsAt).toBe(
+    const stampedAt = Date.parse('2026-11-09T00:00:00Z')
+    expect(antigravityQuotaFailure(STAMPED_QUOTA_ERROR, stampedAt)?.resetsAt).toBe(
       '2026-11-09T01:05:00.000Z',
+    )
+    // A stamp already gone by is no reset; the delay is used instead.
+    expect(antigravityQuotaFailure(STAMPED_QUOTA_ERROR, now)?.resetsAt).toBe(
+      '2026-12-02T11:00:00.000Z',
     )
     // An absolute reset needs no clock; a relative one does.
     expect(antigravityQuotaFailure(STAMPED_QUOTA_ERROR)?.resetsAt).toBe('2026-11-09T01:05:00.000Z')
@@ -490,9 +506,10 @@ describe('quota errors found in review', () => {
       )?.resetsAt,
     ).toBe('2026-12-02T15:00:00.000Z')
     expect(
-      antigravityUsageReading({
-        groups: [{ name: 'G', buckets: [{ name: 'B', reset_time: '2026-12-02T15:00:00' }] }],
-      })?.windows[0]?.resetsAt,
+      antigravityUsageReading(
+        { groups: [{ name: 'G', buckets: [{ name: 'B', reset_time: '2026-12-02T15:00:00' }] }] },
+        now,
+      )?.windows[0]?.resetsAt,
     ).toBe('2026-12-02T15:00:00.000Z')
   })
 

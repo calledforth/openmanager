@@ -81,6 +81,7 @@ export function antigravitySessionAdapter(context: {
 }): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
+  const turns = createAntigravityTurnTracker()
   return {
     update: (update) => {
       const kind = update.sessionUpdate
@@ -106,9 +107,13 @@ export function antigravitySessionAdapter(context: {
         throw error
       }
     },
-    turnEnded: () => reads.reset(),
+    turnEnded: () => {
+      reads.reset()
+      turns.turnEnded()
+    },
     handshake: antigravityHandshake,
-    ...createAntigravityTurnTracker(),
+    turnStarting: turns.turnStarting,
+    turnOutcome: turns.turnOutcome,
   }
 }
 

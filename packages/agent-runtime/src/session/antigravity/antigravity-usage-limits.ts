@@ -13,13 +13,12 @@ import type {
  * token to ask `v1internal` for the quota) as a terms-of-service risk, and
  * openmanager does not start it. Three sources, all the CLI's:
  *
- * - A full read is the CLI's own `/usage` (and `/credits`) answered in print
- *   mode: `agy -p "/usage" --output-format json`. Since 1.1.11 the CLI answers
- *   its read-only slash commands there "without starting an agent turn,
- *   spending quota, or leaving a conversation behind", as a JSON envelope whose
- *   `command.data` is the panel's data. See `antigravity-usage-read.ts`. Not
- *   run with 1.5.21: print mode signs in from another file than sessions do
- *   (`providers/antigravity/usage.ts`).
+ * - A full read is the CLI's own `/usage` answered in print mode:
+ *   `agy -p "/usage" --output-format json`. Since 1.1.11 the CLI answers its
+ *   read-only slash commands there "without starting an agent turn, spending
+ *   quota, or leaving a conversation behind", as a JSON envelope whose
+ *   `command.data` is the panel's data. See `antigravity-usage-read.ts` for
+ *   the run and `providers/antigravity/usage.ts` for when it is made.
  * - The plan's name rides on the ACP wire: `authenticate` and every session
  *   setup (`session/new`, `load`, `resume`) answer with
  *   `_meta.antigravity.tier = { name, id, upgradeUri }`; `initialize`
@@ -134,7 +133,7 @@ export function parseAntigravityPrintOutput(stdout: string): AntigravityPrintEnv
   if (!parsed) return undefined
   const command = record(parsed.command)
   const data = command ? decodeData(command.data) : undefined
-  const numTurns = finite(parsed.num_turns) ?? 0
+  const numTurns = finite(parsed.num_turns) ?? finite(Number(text(parsed.num_turns, 16))) ?? 0
   const status = text(parsed.status, 64)
   const error = text(parsed.error, 2048)
   const name = command ? text(command.name, 64) : undefined
@@ -142,7 +141,10 @@ export function parseAntigravityPrintOutput(stdout: string): AntigravityPrintEnv
     ...(status ? { status } : {}),
     ...(error ? { error } : {}),
     ...(command && data !== undefined ? { command: { ...(name ? { name } : {}), data } } : {}),
-    turnRan: numTurns > 0 || Boolean(text(parsed.conversation_id)),
+    turnRan:
+      numTurns > 0 ||
+      Boolean(text(parsed.conversation_id)) ||
+      (typeof parsed.conversation_id === 'number' && parsed.conversation_id !== 0),
   }
 }
 
@@ -178,26 +180,36 @@ function decodeData(value: unknown): unknown {
 /** `/usage`'s data (1.5.21: `{ description?, groups: [{ name, description?,
  * buckets: [{ id?, name, description?, window?, disabled?,
  * remaining_fraction?, remaining_amount?, reset_time? }] }] }`), or null when
- * it lists no bucket that can be shown: an account without plan limits.
+ * it is well formed and lists no bucket that applies: an account without
+ * plan limits. Undefined when it is not that shape at all: a read that did
+ * not work, never "no plan limits".
  *
  * A bucket is a quota the plan refills: one model family's, or the plan's
  * own. It says how much is left (`remaining_fraction`, 0–1), never how much
- * is used, so the percent shown is its complement. A `disabled` bucket does
- * not apply to this account and is left out. */
-export function antigravityUsageReading(data: unknown): UsageLimitsReading | null {
-  const groups = Array.isArray(record(data)?.groups) ? (record(data)!.groups as unknown[]) : []
-  const named = groups.filter((group) => record(group)).length > 1
+ * is used, so the percent shown is its complement. Both numbers are
+ * `omitempty` in the CLI, so a used-up bucket omits them: a bucket with
+ * neither left is taken as used up. A `disabled` bucket does not apply to
+ * this account and is left out. */
+export function antigravityUsageReading(
+  data: unknown,
+  nowMs: number = Date.now(),
+): UsageLimitsReading | null | undefined {
+  const root = record(data)
+  if (!root || !Array.isArray(root.groups)) return undefined
+  const groups = root.groups as unknown[]
+  if (groups.some((group) => !record(group) || !Array.isArray(record(group)!.buckets)))
+    return undefined
+  const named = groups.length > 1
   const windows: UsageLimitWindow[] = []
   const ids = new Set<string>()
   for (const rawGroup of groups) {
-    const group = record(rawGroup)
-    if (!group || !Array.isArray(group.buckets)) continue
+    const group = record(rawGroup)!
     const groupName = text(group.name, MAX_LABEL)
     for (const rawBucket of group.buckets as unknown[]) {
       if (windows.length >= MAX_WINDOWS) break
       const bucket = record(rawBucket)
       if (!bucket || bucket.disabled === true) continue
-      const window = bucketWindow(bucket, groupName, named, ids)
+      const window = bucketWindow(bucket, groupName, named, ids, nowMs)
       if (window) windows.push(window)
     }
   }
@@ -211,6 +223,7 @@ function bucketWindow(
    * stays the same however many groups a read lists. */
   showGroup: boolean,
   ids: Set<string>,
+  nowMs: number,
 ): UsageLimitWindow | undefined {
   const name = text(bucket.name, MAX_LABEL)
   const bucketId = text(bucket.id, 96)
@@ -223,23 +236,29 @@ function bucketWindow(
   const label = (
     showGroup && groupName && groupName !== shown ? `${groupName} · ${shown}` : shown
   ).slice(0, MAX_LABEL)
-  const remaining = finite(bucket.remaining_fraction)
+  const remainingAmount = amount(bucket.remaining_amount)
+  // `omitempty`: no fraction is a zero one, unless an amount says some is left.
+  const remaining =
+    finite(bucket.remaining_fraction) ??
+    (remainingAmount !== undefined && remainingAmount > 0 ? undefined : 0)
   const usedPercent =
     remaining === undefined ? null : round1(Math.min(100, Math.max(0, (1 - remaining) * 100)))
-  const remainingAmount = finite(bucket.remaining_amount)
-  // Nothing left, by either measure, is a refusal until the reset; the CLI
-  // gives no other verdict.
-  const exhausted =
-    (remaining !== undefined && remaining <= 0) ||
-    (remaining === undefined && remainingAmount !== undefined && remainingAmount <= 0)
+  // Nothing left is a refusal until the reset; the CLI gives no other verdict.
+  const exhausted = remaining !== undefined && remaining <= 0
   return {
     id,
     label,
     group: windowGroup(text(bucket.window, 64)),
-    usedPercent: usedPercent ?? (exhausted ? 100 : null),
-    resetsAt: isoTimestamp(bucket.reset_time),
+    usedPercent,
+    resetsAt: resetTime(bucket.reset_time, nowMs),
     status: exhausted ? 'limited' : null,
   }
+}
+
+/** `remaining_amount` is an int64, which JSON may carry as a string. */
+function amount(value: unknown): number | undefined {
+  if (typeof value === 'string' && /^-?\d{1,18}$/.test(value.trim())) return Number(value)
+  return finite(value)
 }
 
 const HOUR_MS = 3_600_000
@@ -260,44 +279,22 @@ export function windowGroup(window: string | undefined): UsageLimitWindow['group
   return 'other'
 }
 
-/** `/credits`' data (1.5.21: `{ remaining_credits, plan_name?, upgrade_uri? }`):
- * the AI credits balance that pays once a bucket runs out. */
-export function antigravityCredits(
-  data: unknown,
-): Pick<UsageLimitsReading, 'credits' | 'plan'> | undefined {
-  const root = record(data)
-  if (!root) return undefined
-  const balance = finite(root.remaining_credits)
-  const plan = text(root.plan_name, MAX_PLAN)
-  if (balance === undefined && !plan) return undefined
-  return {
-    ...(balance !== undefined
-      ? {
-          credits: {
-            hasCredits: balance > 0,
-            unlimited: false,
-            balance: String(Math.max(0, Math.trunc(balance))),
-          },
-        }
-      : {}),
-    ...(plan ? { plan } : {}),
-  }
-}
-
 /** An account the CLI says has no quota to show: a Gemini API key (1.3.x:
  * "`/usage`, `/quota`, and `/credits` ... explains why and points you to the
  * key's usage in AI Studio", exit code 2). */
 const NO_ACCOUNT_QUOTA = /\b(api[ _-]?key|GEMINI_API_KEY|AI Studio|no account quota)\b/i
 
-/** One full read: the `/usage` envelope, optionally `/credits`', and the plan
- * the wire last named. Undefined when the read did not work (not signed in,
- * output that is not the command's), which the caller reports as a failed
- * read, so the last numbers stay up. */
+/** One full read: the `/usage` envelope and the plan the wire last named.
+ * Undefined when the read did not work (not signed in, a turn instead of the
+ * command, data of another shape), which the caller reports as a failed
+ * read, so the last numbers stay up. `unavailable` only when the CLI says the
+ * account has no quota, or lists well-formed groups with no bucket that
+ * applies. */
 export function antigravityUsageResult(input: {
   usage: AntigravityPrintEnvelope | undefined
-  credits?: AntigravityPrintEnvelope | undefined
   /** `antigravityTier(...).name`, when a session or sign-in said it. */
   plan?: string
+  nowMs?: number
 }): UsageLimitsResult | undefined {
   const { usage } = input
   if (!usage || usage.turnRan) return undefined
@@ -307,22 +304,11 @@ export function antigravityUsageResult(input: {
       : undefined
   }
   if (!isCommand(usage.command.name, ['usage', 'quota'])) return undefined
-  const reading = antigravityUsageReading(usage.command.data)
-  const credits =
-    input.credits && !input.credits.turnRan && isCommand(input.credits.command?.name, ['credits'])
-      ? antigravityCredits(input.credits.command?.data)
-      : undefined
-  if (!reading && !credits?.credits) return { outcome: 'unavailable' }
-  const plan = text(input.plan, MAX_PLAN) ?? credits?.plan
-  return {
-    outcome: 'ok',
-    reading: {
-      windows: reading?.windows ?? [],
-      extraUsage: null,
-      ...(plan ? { plan } : {}),
-      ...(credits?.credits ? { credits: credits.credits } : {}),
-    },
-  }
+  const reading = antigravityUsageReading(usage.command.data, input.nowMs)
+  if (reading === undefined) return undefined
+  if (reading === null) return { outcome: 'unavailable' }
+  const plan = text(input.plan, MAX_PLAN)
+  return { outcome: 'ok', reading: { ...reading, ...(plan ? { plan } : {}) } }
 }
 
 /** A missing name is accepted: only a different one is refused. */
@@ -412,7 +398,7 @@ function resetFrom(
   nowMs: number | undefined,
 ): string | undefined {
   const stamp = RESET_TIMESTAMP.exec(head)?.[1]
-  const absolute = stamp ? isoTimestamp(stamp) : null
+  const absolute = stamp ? resetTime(stamp, nowMs) : null
   if (absolute) return absolute
   if (nowMs === undefined || !Number.isFinite(nowMs)) return undefined
   // A retry delay is the API's "try again in", which for a quota is not its
@@ -484,6 +470,17 @@ export function antigravityQuotaObservation(input: {
 /** A date-time with no zone is UTC, as Google's APIs and the CLI's `--json`
  * output write them; `Date.parse` would read it as local time. */
 const ZONELESS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/
+
+/** A reset time, kept only when it is one: within a day back and
+ * `MAX_RESET_MS` ahead. Go's zero time (`0001-01-01T00:00:00Z`) and anything
+ * else out of range is no reset, never a reading the protocol refuses whole. */
+function resetTime(value: unknown, nowMs: number | undefined): string | null {
+  const iso = isoTimestamp(value)
+  if (!iso) return null
+  const at = Date.parse(iso)
+  if (nowMs === undefined) return at >= Date.UTC(2000, 0, 1) ? iso : null
+  return at >= nowMs - DAY_MS && at <= nowMs + MAX_RESET_MS ? iso : null
+}
 
 function isoTimestamp(value: unknown): string | null {
   const raw = text(value, 64)

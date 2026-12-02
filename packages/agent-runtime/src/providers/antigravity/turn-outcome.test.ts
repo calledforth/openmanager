@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -14,9 +14,13 @@ import {
   type FakeWire,
 } from '../../session/test-connection.js'
 import type { AcpProviderConfig, AcpTurn, AcpTurnStart } from '../index.js'
-import { antigravity, antigravityProfilePaths } from './index.js'
+import { antigravity, antigravityProfilePaths, antigravityTokenPath } from './index.js'
 import { ANTIGRAVITY_APP_DATA_DIR } from './profile.js'
-import { createAntigravityTurnTracker, readAntigravityUsageMemory } from './usage.js'
+import {
+  createAntigravityTurnTracker,
+  readAntigravityUsageMemory,
+  resetAntigravityUsageGuards,
+} from './usage.js'
 
 /** Regressions from review: what a turn's outcome read may and may not
  * report across processes, cancels, deadlines and other errors. */
@@ -48,8 +52,13 @@ beforeEach(() => {
   vi.stubEnv('HOME', home)
   vi.stubEnv('USERPROFILE', home)
   vi.stubEnv('ACP_ANTIGRAVITY_BIN', 'agy-under-test')
+  // Signed in: what sessions remember belongs to this sign-in.
+  const { geminiDir } = antigravityProfilePaths(stateDir)
+  mkdirSync(join(geminiDir, ANTIGRAVITY_APP_DATA_DIR), { recursive: true })
+  writeFileSync(antigravityTokenPath(geminiDir), 'opaque')
 })
 afterEach(() => {
+  resetAntigravityUsageGuards()
   vi.unstubAllEnvs()
   for (const dir of [stateDir, home, cwd]) rmSync(dir, { recursive: true, force: true })
 })

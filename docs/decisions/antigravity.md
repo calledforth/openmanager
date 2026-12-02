@@ -49,8 +49,11 @@ check's `agy --version` goes through `cmd.exe` the same way when `agy` is a `.cm
 - `geminiDir` = `<root>/.gemini`, passed as `--gemini-dir` and `GEMINI_HOME`.
 - `ANTIGRAVITY_APP_DATA_DIR` = `antigravity-cli`, passed as `--app-data-dir`: the CLI's own
   default. Under it are `settings.json`, the sign-in, conversations and logs. With this value the
-  ACP server and print mode (`agy -p`, which takes no `--app-data-dir`) read the same sign-in and
-  settings (verified under strace).
+  ACP server and print mode (`agy -p`, which takes no `--app-data-dir`) read the same sign-in file
+  and settings (verified under strace). Their environments are not identical: print mode runs
+  with `HOME` = `root`, so files the CLI keeps under `HOME` outside `.gemini` differ (on macOS its
+  `~/Library/Application Support/antigravity`; Linux keeps `XDG_CONFIG_HOME` and Windows keeps
+  `APPDATA` the user's, as sessions see them). See Usage limits.
 
 `stateDir` is `HostDeps.stateDir`: the environment server passes its data directory; a host that
 passes nothing gets `OPENMANAGER_DATA_DIR` or `~/.openmanager`, the server's own default, so a
@@ -268,28 +271,60 @@ feed it:
     may create the `-wal`/`-shm` files when the CLI has not. A log in rollback-journal mode under
     a write lock would hold the read up to the busy timeout, then read as unreadable.
 - **Full read (`usageLimits.read`).** The CLI's own `/usage`, with the plan and every quota
-  not yet reset added; from that memory alone when `/usage` is off or cannot run (an `ok`
-  reading, empty with the plan when nothing is used up; not `unavailable`, which reads as "this
-  account has no plan limits"). With no sign-in file the read fails, so the last reading stays
-  up with its age.
+  not yet reset added; what sessions found alone when `/usage` cannot be asked (a CLI too old,
+  one that ran it as a prompt before, print mode not sharing the sign-in). With no sign-in file
+  the read fails, so the last reading stays up with its age. Turned off, it is `unsupported`: no
+  limits shown, rather than an empty reading that looks fresh.
+- **Memory.** The plan and remembered quotas live in `<root>/openmanager-usage.json`, stamped
+  with the token file's identity (inode and birth time: the CLI's in-place refreshes keep them, a
+  sign-out and sign-in does not). Another sign-in, or none, finds nothing remembered, so another
+  account never shows the previous one's plan. A `/usage` read that shows quota left everywhere
+  drops quotas a turn hit before it.
 
-**The CLI's own `/usage`.** `agy -p "/usage" --output-format json` answers without a turn since
-1.1.11 (`{ groups: [{ name, buckets: [{ id, name, window, remaining_fraction, reset_time }] }] }`
-under `command.data`). Print mode takes no `--gemini-dir` or `--app-data-dir`: it reads
-`$HOME/.gemini/antigravity-cli/`, sign-in included (strace, 1.5.21, file token storage). That is
-why sessions run with `--app-data-dir antigravity-cli`: ACP reads and its `logout` removes
-`<geminiDir>/antigravity-cli/antigravity-oauth-token`, the file print mode signs in from
-(strace), and `--login` saves to the app data folder (the binary's only token writer,
-`fileTokenStorage`). The read is its own process, `HOME`/`USERPROFILE` = `root` with the
-isolation variables, so it never sees the user's own `~/.gemini`; it runs only while that token
-file is the sessions' (`printModeSharesSignIn`), never on a CLI older than 1.1.11 (which takes
-the command as a prompt), and at the provider limits' own rate: at most once a minute, five
-minutes for a passive ask, and only while signed in. `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` turns
-it off; it is on by default.
+**The CLI's own `/usage`.** `agy -p "/usage" --output-format json --mode plan --print-timeout
+30s` answers without a turn (`{ groups: [{ name, buckets: [{ id, name, window,
+remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
 
-It leaves nothing behind: an envelope that reports a turn (`num_turns`, `conversation_id`) is
-refused, and a run after which a new conversation log exists fails; two in a row turn the route
-off for the process.
+- **Same sign-in.** Print mode takes no `--gemini-dir` or `--app-data-dir`: it reads
+  `$HOME/.gemini/antigravity-cli/`, sign-in included (strace, 1.5.21, file token storage). That
+  is why sessions run with `--app-data-dir antigravity-cli`: ACP reads and its `logout` removes
+  `<geminiDir>/antigravity-cli/antigravity-oauth-token`, the file print mode signs in from
+  (strace), and `--login` saves to the app data folder (the binary's only token writer,
+  `fileTokenStorage`). The run is its own process with `HOME`/`USERPROFILE` = `root` and the
+  isolation variables, so it never sees the user's own `~/.gemini`, and runs only while that
+  token file is the sessions' (`printModeSharesSignIn`). The CLI's `~/.config/antigravity`
+  files stay the user's as sessions see them: `XDG_CONFIG_HOME` is kept on Linux and Windows
+  keeps `APPDATA`; on macOS that folder is under `HOME` and differs for the read.
+- **Never a project.** It runs in an empty folder of its own (`<root>/usage-cwd`), so no
+  project's `.agents`, skills or hooks are loaded and no workspace skill named `usage` can stand
+  in for the command. `--mode plan` (print mode honours `--mode` since 1.1.12; headless runs
+  otherwise start in Auto since 1.5.7) and `--print-timeout 30s` bound what a run could do.
+  `--disable-slash-commands` is not passed: it would turn `/usage` itself into a prompt.
+- **Version gate.** Never on a CLI older than 1.1.28 (print-mode commands 1.1.11, `--mode` 1.1.12,
+  `--print-timeout` returning what it has 1.1.28), a prerelease of it, or one whose version is
+  unknown: those take the command as a prompt. The version is what the health check's `agy
+  --version` printed (a bare `1.5.21`), run the same way (`versionCommand`, a Windows `.cmd`
+  through `cmd.exe`); the read asks again only when the health check has not run.
+- **Never as a prompt twice.** An envelope that reports a turn (`num_turns`, a
+  `conversation_id`, as numbers or strings) is a prompt. So is a run that never answered and left
+  a conversation log behind that none of our sessions owns, while none of our turns ran (a
+  subagent's log during a turn is not counted). Either way `/usage` is refused for that CLI
+  version, kept in the memory across restarts, and logged as "/usage disabled: this CLI ran it
+  as a prompt".
+- **Sign-in prompts.** With a token that has expired or been revoked the CLI prints a Google
+  link and waits 60 s for a code. The run watches its output and stops at once, as not signed
+  in.
+- **Reading it.** Both numbers are `omitempty` in the CLI, so a used-up bucket omits them: a
+  bucket with no `remaining_fraction`, and no `remaining_amount` above zero, is used up
+  (limited). `remaining_amount` is accepted as a number or a string. A reset time is kept only
+  within a day back and 400 days ahead (Go's zero time is none). Data of any other shape is a
+  failed read, never "no plan limits"; `unavailable` is only the CLI saying the account has no
+  quota (an API key) or well-formed groups with no bucket that applies.
+- **Processes.** The run is a process group of its own on POSIX and is killed as a group, a
+  tree on Windows (`taskkill /T`), at its 45 s deadline, on a stop, or at a sign-in prompt.
+- **Rate.** The provider limits' own: at most one read a minute, five minutes for a passive ask,
+  and only while signed in. `OPENMANAGER_ANTIGRAVITY_USAGE_READ` set to `0`, `false`, `off` or
+  `no` turns it off; it is on by default.
 
 Sharing the folder with live sessions, measured with strace:
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -13,7 +13,7 @@ import { cursor } from '../cursor.js'
 import type { AcpProviderConfig } from '../index.js'
 import { antigravity, antigravityProfilePaths, antigravityTokenPath } from './index.js'
 import { ANTIGRAVITY_APP_DATA_DIR } from './profile.js'
-import { readAntigravityUsageMemory } from './usage.js'
+import { readAntigravityUsageMemory, resetAntigravityUsageGuards } from './usage.js'
 
 /** agy 1.5.21's `initialize`, trimmed. */
 const INITIALIZE = {
@@ -69,9 +69,14 @@ beforeEach(() => {
   vi.stubEnv('HOME', home)
   vi.stubEnv('USERPROFILE', home)
   vi.stubEnv('ACP_ANTIGRAVITY_BIN', 'agy-under-test')
+  // Signed in: what sessions remember belongs to this sign-in.
+  const { geminiDir } = antigravityProfilePaths(stateDir)
+  mkdirSync(join(geminiDir, ANTIGRAVITY_APP_DATA_DIR), { recursive: true })
+  writeFileSync(antigravityTokenPath(geminiDir), 'opaque')
 })
 
 afterEach(() => {
+  resetAntigravityUsageGuards()
   vi.unstubAllEnvs()
   for (const dir of [stateDir, home, cwd]) rmSync(dir, { recursive: true, force: true })
 })
@@ -294,43 +299,33 @@ describe('Antigravity limits outside a session', () => {
       { config, host: { log: vi.fn(), stateDir }, connections: new FakeConnectionFactory({}) },
     )
 
-  it('reads what sessions said, never starting a process, with /usage turned off', async () => {
-    vi.stubEnv('OPENMANAGER_ANTIGRAVITY_USAGE_READ', '0')
+  it('shows no limits at all with /usage turned off, starting nothing', async () => {
+    vi.stubEnv('OPENMANAGER_ANTIGRAVITY_USAGE_READ', 'off')
     const connections = new FakeConnectionFactory({})
     const execFile = vi.fn()
     const reader = new AcpProbeRuntimeImpl(
       { providerId: 'antigravity', cwd },
       { config: antigravity, host: { log: vi.fn(), stateDir }, connections, execFile },
     )
-    // Not signed in: the read fails, and the last numbers stay up.
-    await expect(reader.readUsageLimits!()).rejects.toThrow('not signed in')
-
-    const { runtime } = build({
-      prompt: async () => {
-        appendSteps('session-1', [[ERROR, QUOTA_ERROR]])
-        return { stopReason: 'end_turn' }
-      },
-    })
-    await expect(runtime.prompt(send)).rejects.toThrow()
-    const { geminiDir } = antigravityProfilePaths(stateDir)
-    writeFileSync(antigravityTokenPath(geminiDir), 'opaque')
-    const result = await reader.readUsageLimits!()
-    expect(result).toMatchObject({
-      outcome: 'ok',
-      reading: {
-        plan: 'Google AI Pro',
-        extraUsage: null,
-        windows: [
-          {
-            id: 'model:gemini-pro',
-            label: 'Quota · Gemini Pro',
-            usedPercent: 100,
-            status: 'limited',
-          },
-        ],
-      },
-    })
+    expect(await reader.readUsageLimits!()).toEqual({ outcome: 'unsupported' })
     expect(connections.connections).toHaveLength(0)
+    expect(execFile).not.toHaveBeenCalled()
+    await reader.dispose()
+  })
+
+  it('fails while not signed in, so the last numbers stay up', async () => {
+    unlinkSync(antigravityTokenPath(antigravityProfilePaths(stateDir).geminiDir))
+    const execFile = vi.fn()
+    const reader = new AcpProbeRuntimeImpl(
+      { providerId: 'antigravity', cwd },
+      {
+        config: antigravity,
+        host: { log: vi.fn(), stateDir },
+        connections: new FakeConnectionFactory({}),
+        execFile,
+      },
+    )
+    await expect(reader.readUsageLimits!()).rejects.toThrow('not signed in')
     expect(execFile).not.toHaveBeenCalled()
     await reader.dispose()
   })
@@ -343,7 +338,7 @@ describe('Antigravity limits outside a session', () => {
     const execFile = vi.fn(async (_command: string, args: readonly string[]) => ({
       stdout:
         args[0] === '--version'
-          ? 'antigravity 1.5.21\n'
+          ? '1.5.21\n'
           : JSON.stringify({
               conversation_id: '',
               status: 'SUCCESS',

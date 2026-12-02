@@ -86,9 +86,16 @@ The usage page and the sidebar show what Antigravity itself says:
   own `/usage`. OpenManager asks the CLI for it (`agy -p "/usage"`, which runs
   no turn and leaves no conversation behind) at most once a minute, only when
   you open the usage page or the sidebar asks, and only while the profile is
-  signed in. To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` in the
-  environment server's environment; the plan and used-up quotas above still
-  show.
+  signed in. It runs in an empty folder of OpenManager's, never in one of your
+  projects. A CLI that ever answers it with a turn instead is not asked again
+  until it is updated.
+
+To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` (or `false`,
+`off`) in the environment server's environment; Antigravity then shows no
+usage limits, and a turn that runs out of quota still ends with that error.
+
+What is remembered (the plan, used-up quotas) belongs to the account that is
+signed in: signing in with another account starts afresh.
 
 ## Good to know
 
