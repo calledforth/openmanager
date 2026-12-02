@@ -17,6 +17,7 @@ export type FakeWire = {
   authenticate?: (params: unknown) => Promise<unknown>
   newSession?: (params: unknown) => Promise<unknown>
   loadSession?: (params: unknown) => Promise<unknown>
+  resumeSession?: (params: unknown) => Promise<unknown>
   listSessions?: (params: unknown) => Promise<unknown>
   prompt?: (params: unknown) => Promise<unknown>
   cancel?: (params: unknown) => Promise<unknown>
@@ -82,6 +83,11 @@ export class FakeAcpConnection implements AcpConnection {
   }
   extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     return extMethod(this.client, method, params)
+  }
+  readTextFile(params: Record<string, unknown>): Promise<acp.ReadTextFileResponse> {
+    const handler = this.client.readTextFile
+    if (!handler) throw new Error('client does not serve fs/read_text_file')
+    return Promise.resolve(handler.call(this.client, params as unknown as acp.ReadTextFileRequest))
   }
   extNotification(method: string, params: Record<string, unknown>): Promise<void> {
     const handler = this.client.extNotification
