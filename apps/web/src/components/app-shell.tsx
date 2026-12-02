@@ -1,4 +1,11 @@
-import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   EnvironmentClientProvider,
@@ -79,7 +86,7 @@ import {
   SidebarSource,
 } from './environments-sidebar'
 import { EnvironmentNotifications } from './session-notifications'
-import { BackButton } from './back-button'
+import { BackButton, rememberChatLocation } from './back-button'
 import { SidebarDock } from './sidebar-dock'
 import { ServerTooOldCallout, ServerUpdateToasts } from './server-update'
 import { ServerUpdatesProvider } from '../providers/server-updates'
@@ -457,6 +464,11 @@ export function AppShell() {
   const showBanner = !ungated && placed.surface === 'banner'
 
   const sessionView = Boolean(client) && isSessionPath(pathname) && !showScreen
+  // A chat page (a session, a draft, the landing) is where Back returns to.
+  const chatPath = isSessionPath(pathname)
+  useEffect(() => {
+    if (chatPath) rememberChatLocation(pathname)
+  }, [chatPath, pathname])
   // The host stays mounted on every page, so moving between pages never
   // remounts the page under it; only session pages declare a side panel.
   const main = (

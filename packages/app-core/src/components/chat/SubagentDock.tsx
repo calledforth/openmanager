@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   CaretDownIcon,
@@ -101,8 +101,9 @@ interface RowBranches {
 }
 
 /**
- * The branches of each row, read off the order and depth of the rows alone,
- * so a filtered list (the strip's live-only one) still draws a whole tree.
+ * The branches of each row, read off the order and depth of the rows alone.
+ * The rows must keep every ancestor of a row they hold, as the whole tree and
+ * the strip's live-only list do.
  */
 export function lineageBranches(nodes: readonly LineageNode[]): RowBranches[] {
   return nodes.map((node, index) => {
@@ -520,6 +521,9 @@ function EnvironmentSubagentRail() {
 
 /** What the user last chose for the card: per-browser conveniences, so they may not be there. */
 const RAIL_OPEN_KEY = 'openmanager:chat-rail-open'
+/** Kept apart for a pane too narrow for the opened card to clear the conversation: opening it
+ * there is a choice for there, and opening it on a wide pane is not. */
+const RAIL_OPEN_NARROW_KEY = 'openmanager:chat-rail-open-narrow'
 const RAIL_ALL_PRS_KEY = 'openmanager:chat-rail-all-prs'
 const RAIL_LINEAGE_KEY = 'openmanager:chat-rail-lineage'
 
@@ -540,12 +544,15 @@ function writeChoice(key: string, value: boolean) {
   }
 }
 
-/** A choice kept across chats and reloads; `undefined` until the user makes one. */
+/**
+ * A choice kept across chats and reloads; `undefined` until the user makes
+ * one. Given `initial` (a story, a test) it starts there and is not kept.
+ */
 function useChoice(key: string, initial?: boolean) {
   const [value, setValue] = useState(() => initial ?? readChoice(key))
   const choose = (next: boolean) => {
     setValue(next)
-    writeChoice(key, next)
+    if (initial === undefined) writeChoice(key, next)
   }
   return [value, choose] as const
 }
@@ -746,9 +753,13 @@ export function SubagentRail({
 }) {
   const paneRef = useRef<HTMLDivElement>(null)
   const roomy = useRoomy(paneRef)
-  const [chosenOpen, setOpen] = useChoice(RAIL_OPEN_KEY, defaultOpen)
-  const open = chosenOpen ?? roomy
-  const toggle = () => setOpen(!open)
+  const [openWide = true, setOpenWide] = useChoice(RAIL_OPEN_KEY, defaultOpen)
+  const [openNarrow = false, setOpenNarrow] = useChoice(RAIL_OPEN_NARROW_KEY, defaultOpen)
+  const open = roomy ? openWide : openNarrow
+  const toggle = () => (roomy ? setOpenWide(!open) : setOpenNarrow(!open))
+  const bodyId = useId()
+  const prsId = useId()
+  const lineageId = useId()
   const [allPrs = false, setAllPrs] = useChoice(RAIL_ALL_PRS_KEY, defaultExpanded)
   const [wholeLineage = false, setWholeLineage] = useChoice(RAIL_LINEAGE_KEY, defaultExpanded)
   const ordered = orderPullRequests(pullRequests)
@@ -786,7 +797,7 @@ export function SubagentRail({
           <button
             type="button"
             aria-expanded={open}
-            aria-controls="chat-rail-body"
+            aria-controls={open ? bodyId : undefined}
             aria-label={`${railSummary(lineage, pullRequests)}. ${open ? 'Fold' : 'Open'}`}
             title={open ? undefined : railSummary(lineage, pullRequests)}
             onClick={toggle}
@@ -839,7 +850,7 @@ export function SubagentRail({
             {open ? (
               <motion.div
                 key="body"
-                id="chat-rail-body"
+                id={bodyId}
                 initial={reduceMotion ? false : { height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
@@ -852,7 +863,7 @@ export function SubagentRail({
                       <div className="px-1.5 pb-0.5 text-ui-xs text-[var(--basis-text-muted)]">
                         Pull requests
                       </div>
-                      <div id="chat-rail-prs" className="flex flex-col">
+                      <div id={prsId} data-rail-list="prs" className="flex flex-col">
                         {shownPrs.map((pr) => (
                           <PullRequestRow
                             key={pullRequestKey(pr)}
@@ -866,7 +877,7 @@ export function SubagentRail({
                           expanded={allPrs}
                           onToggle={() => setAllPrs(!allPrs)}
                           more={`${ordered.length - PEEK} more`}
-                          controls="chat-rail-prs"
+                          controls={prsId}
                         />
                       ) : null}
                     </section>
@@ -895,7 +906,7 @@ export function SubagentRail({
                           {lineageCounts(lineage)}
                         </span>
                       </div>
-                      <div id="chat-rail-lineage" className="flex flex-col">
+                      <div id={lineageId} data-rail-list="lineage" className="flex flex-col">
                         {tree ? (
                           <SubagentList rows={rows} now={now} root={rootTitle ?? 'This chat'} />
                         ) : (
@@ -907,7 +918,7 @@ export function SubagentRail({
                           expanded={tree}
                           onToggle={() => setWholeLineage(!tree)}
                           more={hiddenAgents > 0 ? `${hiddenAgents} finished · lineage` : 'Lineage'}
-                          controls="chat-rail-lineage"
+                          controls={lineageId}
                         />
                       ) : null}
                     </section>
@@ -1019,7 +1030,13 @@ export function SubagentDock({
   const phase = useLineagePhase(lineage, open || hovered)
   const now = useTick(lineage.live.length > 0)
   const reduceMotion = useReducedMotion()
-  const rows = lineagePhaseRows(lineage, phase, showSettled)
+  const phaseRows = lineagePhaseRows(lineage, phase, showSettled)
+  // A burst that just ended lists only the ones that ran, without the ones
+  // that started them: drawn flat, so no branch hangs off a missing parent.
+  const rows =
+    phase.kind === 'done'
+      ? phaseRows.map((row) => ({ ...row, node: { ...row.node, depth: 1 } }))
+      : phaseRows
   const waiting = lineage.live.some((node) => node.tone === 'waiting')
   const settledShown = phase.kind === 'live' ? lineage.settled : 0
   const headline = lineageHeadline(lineage, phase)

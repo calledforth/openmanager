@@ -105,7 +105,8 @@ function UsageMeter({ window, now }: { window: ProviderLimitWindow; now: number 
           {left === null ? formatPercent(null) : `${formatPercent(left)} left`}
         </AppText>
       </View>
-      <View style={{ flexDirection: 'row', gap: 2, height: 8 }}>
+      {/* No number from the provider is not an empty allowance: dimmed, not spent. */}
+      <View style={{ flexDirection: 'row', gap: 2, height: 8, opacity: left === null ? 0.4 : 1 }}>
         {meterSegments(left, SEGMENTS).map((fill, index) => (
           <View
             key={index}

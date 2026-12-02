@@ -1,23 +1,26 @@
 import { ArrowLeftIcon } from '@phosphor-icons/react'
-import { useCanGoBack, useNavigate, useRouter } from '@tanstack/react-router'
+import { useRouter } from '@tanstack/react-router'
+
+/** The chat (or draft, or landing) the user was last on, as a path. */
+let lastChatHref = '/'
+
+/** Called by the shell whenever a chat page is shown, so Back knows where to return. */
+export function rememberChatLocation(href: string) {
+  lastChatHref = href
+}
 
 /**
- * The way out of a page that is not a chat (Settings, Usage): back to
- * wherever the user came from, which is the chat they left, or to the
- * landing when the page was opened directly and there is nowhere to go back
- * to. Sits in the topbar where a chat's title trail would be.
+ * The way out of a page that is not a chat (Settings, Usage): back to the
+ * chat the user was last on, however many of these pages they visited since,
+ * or to the landing when the app was opened on one of them. Sits in the
+ * topbar where a chat's title trail would be.
  */
 export function BackButton() {
   const router = useRouter()
-  const navigate = useNavigate()
-  const canGoBack = useCanGoBack()
   return (
     <button
       type="button"
-      onClick={() => {
-        if (canGoBack) router.history.back()
-        else void navigate({ to: '/' })
-      }}
+      onClick={() => router.history.push(lastChatHref)}
       className="flex h-6 cursor-pointer items-center gap-1.5 rounded-md pr-2 pl-1.5 text-muted-foreground transition-colors duration-100 hover:bg-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus-ring"
     >
       <ArrowLeftIcon aria-hidden className="size-3.5" />

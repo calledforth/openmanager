@@ -147,19 +147,22 @@ describe('the chat pane right column', () => {
     expect(view.querySelector('section[aria-label="Subagents"]')).toBeNull()
   })
 
-  it('folds to one row that counts what it holds', () => {
+  it('folds to one row that counts what it holds, and keeps the choice', () => {
     localStorage.clear()
-    const view = mount(
-      <SubagentRail lineage={lineageOf(records)} pullRequests={[pr(12)]} defaultOpen={false} />,
-    )
+    // A pane wide enough for the opened card to clear the conversation.
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(2000)
+    const view = mount(<SubagentRail lineage={lineageOf(records)} pullRequests={[pr(12)]} />)
+    width.mockRestore()
     const toggle = view.querySelector('aside > button') as HTMLButtonElement
+    // Opened to begin with, where the card fits beside the conversation.
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    act(() => toggle.click())
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.getAttribute('aria-label')).toBe('1 pull request, 3 subagents (1 running). Open')
-    expect(view.querySelector('[data-lineage-node]')).toBeNull()
-    act(() => toggle.click())
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    // The choice is kept for the next chat.
-    expect(localStorage.getItem('openmanager:chat-rail-open')).toBe('1')
+    expect(toggle.hasAttribute('aria-controls')).toBe(false)
+    expect(localStorage.getItem('openmanager:chat-rail-open')).toBe('0')
+    // A choice for the wide pane says nothing about a narrow one.
+    expect(localStorage.getItem('openmanager:chat-rail-open-narrow')).toBeNull()
   })
 
   it('starts as a short list: two pull requests and every subagent still at work', () => {
@@ -172,7 +175,7 @@ describe('the chat pane right column', () => {
       />,
     )
     const prs = () =>
-      [...view.querySelectorAll('#chat-rail-prs > *')].map((row) =>
+      [...view.querySelectorAll('[data-rail-list="prs"] > *')].map((row) =>
         row.getAttribute('aria-label')?.replace(/:.*/, ''),
       )
     expect(prs()).toEqual(['Pull request #12, open, checks failing', 'Pull request #10, open'])
@@ -182,9 +185,9 @@ describe('the chat pane right column', () => {
       )
     // The running one; the done and the failed one wait behind "more".
     expect(agents()).toEqual(['review'])
-    const [morePrs, moreAgents] = [...view.querySelectorAll('button[aria-controls]')].filter(
-      (button) => button.getAttribute('aria-controls') !== 'chat-rail-body',
-    ) as HTMLButtonElement[]
+    const [morePrs, moreAgents] = [
+      ...view.querySelectorAll('section button[aria-expanded]'),
+    ] as HTMLButtonElement[]
     expect(morePrs!.textContent).toBe('1 more')
     expect(moreAgents!.textContent).toBe('2 finished · lineage')
     act(() => morePrs!.click())

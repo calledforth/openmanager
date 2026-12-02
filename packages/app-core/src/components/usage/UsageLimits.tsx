@@ -231,7 +231,11 @@ export function UsageMeter({
         {meterSegments(left, SEGMENTS[size]).map((fill, index) => (
           <span
             key={index}
-            className="h-full min-w-0 flex-1 overflow-hidden rounded-[2px] bg-foreground/10"
+            className={cn(
+              'h-full min-w-0 flex-1 overflow-hidden rounded-[2px]',
+              // No number from the provider is not an empty allowance: outlined, not spent.
+              left === null ? 'border border-dashed border-foreground/20' : 'bg-foreground/10',
+            )}
           >
             <span
               className={cn(
