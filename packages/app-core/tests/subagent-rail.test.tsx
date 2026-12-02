@@ -12,7 +12,7 @@ import { ThemeProvider } from '../src/providers/theme-provider'
 import {
   buildLineage,
   lineageCounts,
-  lineageSpotlight,
+  lineageActive,
   type LineageSession,
 } from '../src/components/chat/subagent-lineage'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -162,7 +162,7 @@ describe('the chat pane right column', () => {
     expect(localStorage.getItem('openmanager:chat-rail-open')).toBe('1')
   })
 
-  it('starts as a short list: two pull requests and the two subagents that matter most', () => {
+  it('starts as a short list: two pull requests and every subagent still at work', () => {
     localStorage.clear()
     const view = mount(
       <SubagentRail
@@ -180,13 +180,13 @@ describe('the chat pane right column', () => {
       [...view.querySelectorAll('[data-lineage-node]')].map((row) =>
         row.getAttribute('data-lineage-node'),
       )
-    // The running one, then the failed one; the done one waits behind "more".
-    expect(agents()).toEqual(['review', 'shot'])
+    // The running one; the done and the failed one wait behind "more".
+    expect(agents()).toEqual(['review'])
     const [morePrs, moreAgents] = [...view.querySelectorAll('button[aria-controls]')].filter(
       (button) => button.getAttribute('aria-controls') !== 'chat-rail-body',
     ) as HTMLButtonElement[]
     expect(morePrs!.textContent).toBe('1 more')
-    expect(moreAgents!.textContent).toBe('1 more · lineage')
+    expect(moreAgents!.textContent).toBe('2 finished · lineage')
     act(() => morePrs!.click())
     expect(prs()).toHaveLength(3)
     act(() => moreAgents!.click())
@@ -221,24 +221,19 @@ describe('the chat pane right column', () => {
 })
 
 describe('what shows first', () => {
-  it('puts a subagent that needs you first, then those working, the newest first', () => {
+  it('shows every subagent still at work, however many, and none that finished', () => {
     const lineage = lineageOf([
       record({ subagentId: 'done', status: 'completed' }),
-      record({ subagentId: 'old', startedAt: '2026-11-18T10:01:00.000Z' }),
-      record({ subagentId: 'new', startedAt: '2026-11-18T10:05:00.000Z' }),
-      record({ subagentId: 'ask', status: 'waiting', waitingOn: 'question' }),
-      record({ subagentId: 'allow', status: 'waiting', waitingOn: 'permission' }),
+      record({ subagentId: 'a', startedAt: '2026-11-18T10:01:00.000Z' }),
+      record({ subagentId: 'b', startedAt: '2026-11-18T10:02:00.000Z' }),
+      record({ subagentId: 'ask', status: 'waiting', startedAt: '2026-11-18T10:03:00.000Z' }),
+      record({ subagentId: 'c', startedAt: '2026-11-18T10:04:00.000Z' }),
+      record({ subagentId: 'd', startedAt: '2026-11-18T10:05:00.000Z' }),
       record({ subagentId: 'bad', status: 'failed' }),
     ])
-    expect(lineageSpotlight(lineage, 6).map((node) => node.key)).toEqual([
-      'allow',
-      'ask',
-      'new',
-      'old',
-      'bad',
-      'done',
-    ])
-    expect(lineageSpotlight(lineage, 2)).toHaveLength(2)
+    expect(lineageActive(lineage).map((node) => node.key)).toEqual(['a', 'b', 'ask', 'c', 'd'])
+    const view = mount(<SubagentRail lineage={lineage} defaultOpen defaultExpanded={false} />)
+    expect(view.querySelectorAll('[data-lineage-node]')).toHaveLength(5)
   })
 
   it('puts a failing open pull request first, then open, draft, merged and closed', () => {

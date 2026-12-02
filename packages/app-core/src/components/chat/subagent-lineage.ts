@@ -193,30 +193,12 @@ export function lineageRows(
 }
 
 /**
- * Which subagents matter most right now, for a short list that shows only a
- * few: one that needs an approval, then one asking a question, then those
- * working, then failed, done and stopped. (The order T3 Code gives its
- * threads.) Within a rank the newest first, by when it started, so the list
- * does not reshuffle as they report progress.
+ * The subagents a short list always shows: every one that is working or
+ * waiting on the user, however many, in the order they started. The ones
+ * that have finished are the balance, kept behind "more".
  */
-export function lineageSpotlight(lineage: Lineage, count: number): LineageNode[] {
-  const rank = (node: LineageNode): number => {
-    switch (node.tone) {
-      case 'waiting':
-        return node.waitingOn === 'question' ? 1 : 0
-      case 'running':
-        return 2
-      case 'failed':
-        return 3
-      case 'done':
-        return 4
-      case 'stopped':
-        return 5
-    }
-  }
-  return [...lineage.all]
-    .sort((left, right) => rank(left) - rank(right) || startOf(right).localeCompare(startOf(left)))
-    .slice(0, count)
+export function lineageActive(lineage: Lineage): LineageNode[] {
+  return lineage.live
 }
 
 // ─── What the list shows, and when ──────────────────────────────────────────

@@ -39,7 +39,7 @@ import {
   lineageNodeDetail,
   lineagePhaseRows,
   lineageRows,
-  lineageSpotlight,
+  lineageActive,
   useLineagePhase,
   type Lineage,
   type LineageNode,
@@ -550,7 +550,7 @@ function useChoice(key: string, initial?: boolean) {
   return [value, choose] as const
 }
 
-/** How many pull requests and subagents the card shows before "more". */
+/** How many pull requests the card shows before "more". */
 const PEEK = 2
 /** The pane width from which the opened card (14rem here, 17rem from 84rem of pane) fits in
  * the gutter beside the conversation. */
@@ -711,9 +711,9 @@ function railSummary(lineage: Lineage, pullRequests: readonly PullRequestSummary
  * so nothing in the pane moves when it appears, opens or goes.
  *
  * Opened, it is a short list: the two pull requests that matter most (a
- * failing open one first), with "more" for the rest, then the two subagents
- * that matter most (one that needs you, then those working), with a button
- * that opens the whole lineage: the chat at the head and every subagent it
+ * failing open one first), with "more" for the rest, then every subagent
+ * still working or waiting on you, however many, with a button for the
+ * finished ones that opens the whole lineage: the chat at the head and every subagent it
  * started hanging off it, nested under whoever started them, the branches
  * lit where they lead to live work. It never grows past a fixed height; a
  * long tree scrolls inside it.
@@ -754,10 +754,10 @@ export function SubagentRail({
   const ordered = orderPullRequests(pullRequests)
   const shownPrs = allPrs ? ordered : ordered.slice(0, PEEK)
   const nested = lineage.all.some((node) => node.depth > 1)
-  // Two or fewer with no nesting is the whole lineage already.
-  const foldable = lineage.all.length > PEEK || nested
+  // Every subagent still at work, flat, is the whole lineage already.
+  const foldable = lineage.settled > 0 || nested
   const tree = wholeLineage && foldable
-  const spotlight = lineageSpotlight(lineage, PEEK).map((node) => ({
+  const spotlight = lineageActive(lineage).map((node) => ({
     node: { ...node, depth: 1, children: [] },
     last: true,
     rails: [],
@@ -906,7 +906,7 @@ export function SubagentRail({
                         <MoreButton
                           expanded={tree}
                           onToggle={() => setWholeLineage(!tree)}
-                          more={hiddenAgents > 0 ? `${hiddenAgents} more · lineage` : 'Lineage'}
+                          more={hiddenAgents > 0 ? `${hiddenAgents} finished · lineage` : 'Lineage'}
                           controls="chat-rail-lineage"
                         />
                       ) : null}
