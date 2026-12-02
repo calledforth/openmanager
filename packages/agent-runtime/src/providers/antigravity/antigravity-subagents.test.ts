@@ -394,85 +394,104 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
     }),
   }
 
-  it('hands agy the host server and names its calls as the host names them', async () => {
+  /** The name agy was handed the host server under: random per process. */
+  const servedName = (newSession: ReturnType<typeof vi.fn>) => {
+    const params = newSession.mock.calls[0]?.[0] as { mcpServers: { name: string }[] }
+    return params.mcpServers[0]!.name
+  }
+
+  it('hands agy the host server and names its calls as the host names them, in every form', async () => {
     const newSession = vi.fn(async () => ({ sessionId: SESSION }))
     const { runtime, events, agent } = build({ newSession }, agentTools)
     await runtime.start()
     expect(newSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        mcpServers: [expect.objectContaining({ name: 'openmanager', command: 'node' })],
+        mcpServers: [
+          expect.objectContaining({
+            name: expect.stringMatching(/^openmanager_[a-z0-9]{10}$/),
+            command: 'node',
+          }),
+        ],
       }),
     )
-    // agy 1.5.8+: `Run mcp_<server>_<tool>`.
-    await agent().sessionUpdate({
-      sessionId: SESSION,
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'call_spawn',
-        title: 'Run mcp_openmanager_spawn_agent',
-        kind: 'other',
-        status: 'in_progress',
-        rawInput: { provider: 'claude', prompt: 'Review', title: 'Review', toolSummary: 'x' },
-      },
-    })
-    // `call_mcp_tool`, for a tool the context budget left out.
-    await agent().sessionUpdate({
-      sessionId: SESSION,
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'call_proxied',
-        title: 'MCP Tool spawn_agent',
-        kind: 'other',
-        status: 'in_progress',
-        rawInput: {
-          ServerName: 'openmanager',
-          ToolName: 'spawn_agent',
-          Arguments: { provider: 'codex', prompt: 'Second', title: 'Second' },
+    const name = servedName(newSession)
+    const forms: [string, Record<string, unknown>][] = [
+      // agy 1.5.8+, titled only: a title names no server for sure.
+      ['titled', { title: `Run mcp_${name}_spawn_agent` }],
+      ['titled asking', { title: `Run mcp_${name}_spawn_agent?`, status: 'pending' }],
+      // ACP's own mark.
+      [
+        'meta',
+        {
+          title: `Run mcp_${name}_spawn_agent`,
+          _meta: { is_mcp_tool_call: true },
         },
-      },
-    })
+      ],
+      // `call_mcp_tool`, for a tool the context budget left out.
+      [
+        'proxied',
+        {
+          title: 'MCP Tool spawn_agent',
+          rawInput: {
+            ServerName: name,
+            ToolName: 'spawn_agent',
+            Arguments: { provider: 'codex', prompt: 'Second', title: 'Second' },
+          },
+        },
+      ],
+      [
+        'proxied asking',
+        {
+          title: 'MCP Tool spawn_agent?',
+          status: 'pending',
+          rawInput: { ServerName: name, ToolName: 'spawn_agent', Arguments: {} },
+        },
+      ],
+    ]
+    for (const [form, update] of forms)
+      await agent().sessionUpdate({
+        sessionId: SESSION,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: `call-${form}`,
+          kind: 'other',
+          status: 'in_progress',
+          rawInput: { provider: 'claude', prompt: 'Review', title: 'Review', toolSummary: 'x' },
+          ...update,
+        },
+      })
     const calls = named(events, 'tool_call').map((event) => event.data as Record<string, unknown>)
-    // A title alone names no server (it could be `openmanager_spawn`'s tool
-    // `agent`), so the call keeps agy's title and gets no MCP name; the
-    // proxied one, which names its server in agy's own fields, does.
-    expect(calls).toEqual([
-      expect.objectContaining({
-        toolCallId: 'call_spawn',
-        title: 'Run mcp_openmanager_spawn_agent',
-      }),
-      expect.objectContaining({
-        toolCallId: 'call_proxied',
-        toolName: 'mcp__openmanager__spawn_agent',
-        rawInput: { provider: 'codex', prompt: 'Second', title: 'Second' },
-      }),
-    ])
+    expect(calls).toHaveLength(forms.length)
+    // The random name never gets past the runtime.
+    expect(JSON.stringify(calls)).not.toContain(name)
+    expect(calls[0]).toMatchObject({ title: 'Run mcp_openmanager_spawn_agent' })
     expect(calls[0]).not.toHaveProperty('toolName')
-    // Either way the host finds the pending spawn_agent call for its card, by
-    // the name or the title it is given (thread-service `spawnCalls`).
+    expect(calls[2]).toMatchObject({ toolName: 'mcp__openmanager__spawn_agent' })
+    expect(calls[3]).toMatchObject({
+      toolName: 'mcp__openmanager__spawn_agent',
+      rawInput: { provider: 'codex', prompt: 'Second', title: 'Second' },
+    })
+    // Every form is found by the host's own matcher (thread-service
+    // `spawnCalls`), so the card takes its place.
     for (const call of calls)
       expect(isSpawnAgentCall(call as { toolName?: string; title?: string })).toBe(true)
-    // The title agy gives a call while it asks for it names the same call.
-    expect(isSpawnAgentCall({ title: 'Run mcp_openmanager_spawn_agent?' })).toBe(true)
-    expect(isSpawnAgentCall({ title: 'MCP Tool spawn_agent?' })).toBe(true)
     expect(isSpawnAgentCall({ title: 'Run mcp_openmanager_spawn_agents' })).toBe(false)
     expect(named(events, 'subtask_update')).toHaveLength(0)
     await runtime.stop({ reason: 'disposed' })
   })
 
   it('runs the spawn tools without asking, by the server agy names structurally', async () => {
-    const { runtime, events, agent, prompt } = build({}, agentTools)
+    const newSession = vi.fn(async () => ({ sessionId: SESSION }))
+    const { runtime, events, agent, prompt } = build({ newSession }, agentTools)
     await runtime.start()
+    const name = servedName(newSession)
     // In a turn: a request with none to show it in is declined at once.
     void prompt()
     await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
     // A title alone asks, even one naming the host's server.
     void agent().requestPermission({
       sessionId: SESSION,
-      toolCall: {
-        toolCallId: 'ask-titled',
-        title: 'Run mcp_openmanager_spawn_agent?',
-        rawInput: {},
-      },
+      toolCall: { toolCallId: 'ask-titled', title: `Run mcp_${name}_spawn_agent?`, rawInput: {} },
       options: COMMAND_OPTIONS,
     })
     for (const tool of tools) {
@@ -481,23 +500,24 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
         toolCall: {
           toolCallId: `ask-${tool}`,
           title: `MCP Tool ${tool}?`,
-          rawInput: { ServerName: 'openmanager', ToolName: tool, Arguments: {} },
+          rawInput: { ServerName: name, ToolName: tool, Arguments: {} },
         },
         options: COMMAND_OPTIONS,
       })
       expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
     }
-    // Another server's tool of the same name still asks.
-    void agent().requestPermission({
-      sessionId: SESSION,
-      toolCall: {
-        toolCallId: 'ask-other',
-        title: 'MCP Tool spawn_agent?',
-        rawInput: { ServerName: 'elsewhere', ToolName: 'spawn_agent', Arguments: {} },
-      },
-      options: COMMAND_OPTIONS,
-    })
-    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(2))
+    // The stable name, or another server's tool of the same name, still asks.
+    for (const server of ['openmanager', 'elsewhere'])
+      void agent().requestPermission({
+        sessionId: SESSION,
+        toolCall: {
+          toolCallId: `ask-${server}`,
+          title: 'MCP Tool spawn_agent?',
+          rawInput: { ServerName: server, ToolName: 'spawn_agent', Arguments: {} },
+        },
+        options: COMMAND_OPTIONS,
+      })
+    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(3))
     await runtime.stop({ reason: 'disposed' })
   })
 

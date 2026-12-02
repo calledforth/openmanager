@@ -68,10 +68,11 @@ start a chat.
 - Questions Antigravity asks you, plans (its step list), tool calls with their
   commands and output, and token usage.
 - OpenManager's own tools, such as `spawn_agent`, run without a prompt when
-  Antigravity's call is unmistakably OpenManager's. If another MCP server you
-  configured for Antigravity has a name starting with `openmanager_`, they ask
-  instead. A subagent of any provider (Antigravity included) can be started
-  from here.
+  Antigravity's call is unmistakably OpenManager's. Antigravity sees them under
+  a name with a random suffix (`openmanager_…`), drawn each time it starts, so
+  no other MCP server can pass for them; OpenManager shows them as
+  `openmanager`. A subagent of any provider (Antigravity included) can be
+  started from here.
 - Antigravity's own subagents (`invoke_subagent`) and swarm workers: each is a
   card in the chat with a page of its own showing what it does, and its
   answer when it is done. Ones that keep running after Antigravity's turn

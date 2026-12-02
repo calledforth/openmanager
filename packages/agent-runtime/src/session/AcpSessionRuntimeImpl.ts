@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -249,6 +250,11 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   private rememberedCatalog: string | undefined
   /** This process's view of the provider's wire quirks. */
   private readonly adapter: AcpSessionAdapter
+  /** The name the host's MCP server is served to this agent under:
+   * `agentTools.serverName`, or for a provider that asks for it
+   * (`hostToolServerName: 'random'`) that name with a random suffix drawn
+   * for this process, which no configuration written in advance can name. */
+  private readonly hostServerName: string | undefined
   private readonly isAuthError: (error: unknown, phase: 'open' | 'turn') => boolean
 
   private readonly config: AcpProviderConfig
@@ -286,12 +292,18 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     // deliberately configured host set.
     this.timeouts = { ...DEFAULT_RUNTIME_TIMEOUTS, ...deps.config.timeouts, ...deps.timeouts }
     this.extensions = new ExtensionRegistry(deps.config.extensions)
-    const hostServerName = deps.host.agentTools?.serverName
+    const displayName = deps.host.agentTools?.serverName
+    this.hostServerName =
+      displayName !== undefined && deps.config.hostToolServerName === 'random'
+        ? randomServerName(displayName)
+        : displayName
     this.adapter =
       deps.config.session?.({
         cwd: spec.cwd,
         stateDir: resolveStateDir(deps.host.stateDir),
-        ...(hostServerName ? { hostServerName } : {}),
+        ...(this.hostServerName !== undefined && displayName !== undefined
+          ? { hostServerName: this.hostServerName, hostDisplayName: displayName }
+          : {}),
       }) ?? {}
     this.isAuthError = authRequiredBy(deps.config.auth.isAuthRequired)
     this.exited = new Promise<SessionRuntimeExit>((resolve) => {
@@ -914,7 +926,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       return [
         {
           type: 'http',
-          name: host.serverName,
+          name: this.hostServerName ?? host.serverName,
           url: grant.http.url,
           headers: Object.entries(grant.http.headers).map(([name, value]) => ({ name, value })),
         },
@@ -922,7 +934,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     }
     return [
       {
-        name: host.serverName,
+        name: this.hostServerName ?? host.serverName,
         command: grant.stdio.command,
         args: grant.stdio.args,
         env: Object.entries(grant.stdio.env).map(([name, value]) => ({ name, value })),
@@ -1829,7 +1841,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   ): boolean {
     const host = this.host.agentTools
     if (!host || !this.remoteTools || !this.adapter.isHostToolRequest) return false
-    const tools = { serverName: host.serverName, toolNames: host.tools.map((tool) => tool.name) }
+    const tools = {
+      serverName: this.hostServerName ?? host.serverName,
+      toolNames: host.tools.map((tool) => tool.name),
+    }
     return (
       this.hook('isHostToolRequest', () =>
         this.adapter.isHostToolRequest?.(request, tools, tracked),
@@ -2657,4 +2672,13 @@ export class AcpSessionRuntimeFactory implements ManagedSessionRuntimeFactory {
       ...(this.deps.timeouts ? { timeouts: this.deps.timeouts } : {}),
     })
   }
+}
+
+/** `<name>_<10 of [a-z0-9]>`: unguessable, short, and unchanged by an agent
+ * that rewrites server names to `[A-Za-z0-9_-]` (as long as `name` is). */
+export function randomServerName(name: string): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  let suffix = ''
+  for (const byte of randomBytes(10)) suffix += alphabet[byte % alphabet.length]
+  return `${name}_${suffix}`
 }
