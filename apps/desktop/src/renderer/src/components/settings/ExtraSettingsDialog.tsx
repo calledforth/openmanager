@@ -31,6 +31,7 @@ import { useSessionState } from '@openmanager/app-core/providers/session-provide
 import { Tooltip } from '@openmanager/app-core/components/ui/Tooltip'
 import { usePortaledMenu } from '@openmanager/app-core/components/ui/usePortaledMenu'
 import { ProviderIcon } from '@openmanager/app-core/components/providers/ProviderIcon'
+import { ProviderSignInCard } from '@openmanager/app-core/components/providers/ProviderSignInCard'
 
 const PROVIDER_TONE_CLASS: Record<ProviderHealthTone, string> = {
   ready: 'text-emerald-400',
@@ -383,6 +384,16 @@ export function ExtraSettingsDialog({
                   <ArrowClockwiseIcon className="h-3 w-3 shrink-0" />
                   <span>Retry {provider.displayName}</span>
                 </button>
+              ))}
+              {/* Renders only for a provider the environment can sign in from
+                  here (Antigravity), and only on the environment-server backend. */}
+              {providers.map((provider) => (
+                <ProviderSignInCard
+                  key={`sign-in:${provider.id}`}
+                  providerId={provider.id}
+                  displayName={provider.displayName}
+                  className="m-2"
+                />
               ))}
               {providers.length === 0 && (
                 <div className={cn(typographyBodySm, 'px-3 py-3 text-[var(--basis-text-faint)]')}>

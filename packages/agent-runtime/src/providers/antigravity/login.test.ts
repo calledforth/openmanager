@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -12,7 +12,7 @@ import {
   ANTIGRAVITY_BROWSER_MARKER,
   findAntigravityUrlCandidate,
   validateAntigravityUrlCandidate,
-} from './antigravity-login-url.js'
+} from './login-url.js'
 import {
   INVALID_GRANT_OUTPUT,
   NO_CODE_OUTPUT,
@@ -22,22 +22,21 @@ import {
   RECORDED_STATE,
   RECORDED_TOKEN_FILE,
   SUCCESS_OUTPUT,
-} from './antigravity-login.fixtures.js'
+} from './login.fixtures.js'
 import {
   AntigravityAuthController,
   AntigravityAuthError,
   antigravityBrowserHelperCommand,
-  antigravityIsolationEnv,
   antigravityLoginEnv,
   antigravitySpawnCommand,
   readAntigravitySignInStatus,
   sanitizeAntigravityDetail,
-  writeAntigravityAuthMethod,
   type AntigravityAuthDeps,
   type AntigravityLogin,
   type AntigravityLoginSnapshot,
   type AntigravitySpawn,
-} from './antigravity-login.js'
+} from './login.js'
+import { antigravityEnvironment, antigravityIsolationVars } from './profile.js'
 
 /** A child process in-process: what the CLI prints is scripted by the test,
  * what we write to its stdin is recorded. */
@@ -92,7 +91,7 @@ type SpawnCall = {
 }
 
 let root: string
-let profileDir: string
+let geminiDir: string
 let tempDir: string
 let spawns: SpawnCall[]
 let logs: HostLogEntry[]
@@ -100,7 +99,7 @@ let nextChild: (() => FakeChild) | undefined
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'om-agy-login-test-'))
-  profileDir = join(root, 'profile')
+  geminiDir = join(root, 'profile')
   tempDir = join(root, 'tmp')
   await mkdir(tempDir, { recursive: true })
   spawns = []
@@ -148,12 +147,12 @@ function untilPhase(
 }
 
 async function storeToken(name = 'antigravity-oauth-token'): Promise<void> {
-  await mkdir(join(profileDir, 'antigravity-acp'), { recursive: true })
-  await writeFile(join(profileDir, 'antigravity-acp', name), 'synthetic-token-fixture')
+  await mkdir(join(geminiDir, 'antigravity-acp'), { recursive: true })
+  await writeFile(join(geminiDir, 'antigravity-acp', name), 'synthetic-token-fixture')
 }
 
 async function waitingLogin(auth = controller()) {
-  const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+  const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
   const child = lastChild()
   // Chunked the way a pipe may deliver it.
   for (let index = 0; index < PROMPT_OUTPUT.length; index += 97) {
@@ -164,49 +163,38 @@ async function waitingLogin(auth = controller()) {
 }
 
 describe('environment', () => {
-  it('isolates the profile and drops inherited Google credentials case-insensitively', () => {
-    const env = antigravityIsolationEnv({
-      profileDir: '/p',
-      baseEnv: {
-        PATH: '/bin',
-        GEMINI_API_KEY: 'k1',
-        Google_Api_Key: 'k2',
-        GOOGLE_APPLICATION_CREDENTIALS: '/adc.json',
-        GEMINI_HOME: '/elsewhere',
-        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '',
-        BROWSER: 'firefox',
-        UNDEFINED_ONE: undefined,
-      },
-    })
-    expect(env).toEqual({
+  it('is the provider environment, with no display, the BROWSER helper and Node mode', () => {
+    const baseEnv = {
       PATH: '/bin',
-      SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
-      GEMINI_HOME: '/p',
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
-      AGY_ACP_FORCE_FILE_STORAGE: '1',
-      AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-    })
-  })
-
-  it('keeps a real SSH_CONNECTION', () => {
-    const env = antigravityIsolationEnv({
-      profileDir: '/p',
-      baseEnv: { SSH_CONNECTION: '10.0.0.2 5000 10.0.0.1 22' },
-    })
-    expect(env.SSH_CONNECTION).toBe('10.0.0.2 5000 10.0.0.1 22')
-  })
-
-  it('gives the sign-in child no display, the BROWSER helper, and Node mode', () => {
+      DISPLAY: ':0',
+      wayland_display: 'wayland-0',
+      ELECTRON_RUN_AS_NODE: '0',
+      GEMINI_API_KEY: 'k1',
+      Google_Api_Key: 'k2',
+      BROWSER: 'firefox',
+    }
     const env = antigravityLoginEnv({
-      profileDir: '/p',
-      baseEnv: { DISPLAY: ':0', wayland_display: 'wayland-0', ELECTRON_RUN_AS_NODE: '0' },
+      geminiDir: '/p',
+      baseEnv,
       browserCommand: "'node' '-e' 'x' '--' '%s'",
     })
+    const provider = antigravityEnvironment(baseEnv, { geminiDir: '/p' })
+    // Everything the sessions get, so the sign-in lands where they look.
+    for (const key of Object.keys(antigravityIsolationVars('/p'))) {
+      expect(env[key], key).toBe(provider[key])
+    }
+    expect(env.PATH).toBe('/bin')
+    expect(env.GEMINI_API_KEY).toBeUndefined()
+    expect(env.Google_Api_Key).toBeUndefined()
     expect(env.DISPLAY).toBeUndefined()
     expect(env.wayland_display).toBeUndefined()
     expect(env.BROWSER).toBe("'node' '-e' 'x' '--' '%s'")
     expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
-    expect(env.PYTHONUNBUFFERED).toBe('1')
+  })
+
+  it('sets no BROWSER at all when no helper could be built', () => {
+    const env = antigravityLoginEnv({ geminiDir: '/p', baseEnv: { BROWSER: 'firefox' } })
+    expect(env.BROWSER).toBeUndefined()
   })
 })
 
@@ -283,44 +271,25 @@ describe('antigravitySpawnCommand', () => {
 
 describe('profile state', () => {
   it('counts a non-empty token file as signed in, under either name', async () => {
-    expect(await readAntigravitySignInStatus(profileDir)).toEqual({ signedIn: false })
-    await mkdir(join(profileDir, 'antigravity-acp'), { recursive: true })
-    await writeFile(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), '')
-    expect(await readAntigravitySignInStatus(profileDir)).toEqual({ signedIn: false })
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
+    await mkdir(join(geminiDir, 'antigravity-acp'), { recursive: true })
+    await writeFile(join(geminiDir, 'antigravity-acp', 'antigravity-oauth-token'), '')
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
     await storeToken('acp_token.json')
-    expect(await readAntigravitySignInStatus(profileDir)).toEqual({
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({
       signedIn: true,
       tokenFile: 'acp_token.json',
     })
     await storeToken()
-    expect(await readAntigravitySignInStatus(profileDir)).toEqual({
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({
       signedIn: true,
       tokenFile: 'antigravity-oauth-token',
     })
   })
 
   it('does not count a directory planted under the token name', async () => {
-    await mkdir(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), { recursive: true })
-    expect(await readAntigravitySignInStatus(profileDir)).toEqual({ signedIn: false })
-  })
-
-  it('merges the method into settings.json without dropping other keys', async () => {
-    const file = join(profileDir, 'antigravity-acp', 'settings.json')
-    await mkdir(join(profileDir, 'antigravity-acp'), { recursive: true })
-    await writeFile(file, JSON.stringify({ theme: 'dark', auth: { type: 'gemini-api-key', x: 1 } }))
-    await writeAntigravityAuthMethod(profileDir, 'oauth-business', {
-      project: 'proj',
-      location: 'us-central1',
-    })
-    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
-      theme: 'dark',
-      auth: { type: 'oauth-business', x: 1 },
-      gcp: { project: 'proj', location: 'us-central1' },
-    })
-    await writeFile(file, 'not json')
-    await writeAntigravityAuthMethod(profileDir, 'oauth-personal')
-    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ auth: { type: 'oauth-personal' } })
-    expect((await readdir(join(profileDir, 'antigravity-acp'))).sort()).toEqual(['settings.json'])
+    await mkdir(join(geminiDir, 'antigravity-acp', 'antigravity-oauth-token'), { recursive: true })
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
   })
 })
 
@@ -328,7 +297,7 @@ describe('sign-in', () => {
   it('spawns --login for the profile in a throwaway directory with the isolation env', async () => {
     const auth = controller()
     const login = await auth.startLogin({
-      profileDir,
+      geminiDir,
       binaryPath: '/opt/agy/agy',
       baseEnv: { DISPLAY: ':0', GEMINI_API_KEY: 'k', PATH: '/bin' },
     })
@@ -337,7 +306,7 @@ describe('sign-in', () => {
     expect(call!.args).toEqual([
       'acp',
       '--gemini-dir',
-      profileDir,
+      geminiDir,
       '--app-data-dir',
       'antigravity-acp',
       '--login',
@@ -347,17 +316,13 @@ describe('sign-in', () => {
     expect(existsSync(call!.options.cwd)).toBe(true)
     expect(call!.options.env).toMatchObject({
       PATH: '/bin',
-      GEMINI_HOME: profileDir,
+      GEMINI_HOME: geminiDir,
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
       SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
     })
     expect(call!.options.env.DISPLAY).toBeUndefined()
     expect(call!.options.env.GEMINI_API_KEY).toBeUndefined()
     expect(call!.options.env.BROWSER).toContain(ANTIGRAVITY_BROWSER_MARKER)
-    const settings = JSON.parse(
-      await readFile(join(profileDir, 'antigravity-acp', 'settings.json'), 'utf8'),
-    )
-    expect(settings).toEqual({ auth: { type: 'oauth-personal' } })
     expect(login.snapshot()).toMatchObject({ phase: 'starting', authorizationUrl: null })
     await login.cancel()
     expect(existsSync(call!.options.cwd)).toBe(false)
@@ -369,7 +334,6 @@ describe('sign-in', () => {
       phase: 'waiting_for_code',
       authorizationUrl: RECORDED_AUTHORIZATION_URL,
       redirectKind: 'code',
-      method: 'oauth-personal',
     })
     expect(snapshot.deadline).not.toBeNull()
 
@@ -389,7 +353,7 @@ describe('sign-in', () => {
     })
     expect(login.snapshot()).toMatchObject({ phase: 'signed_in', result, deadline: null })
     expect(child.signals).toEqual([])
-    expect(auth.activeLogin(profileDir)).toBeUndefined()
+    expect(auth.activeLogin(geminiDir)).toBeUndefined()
     expect(await readdir(tempDir)).toEqual([])
   })
 
@@ -411,7 +375,7 @@ describe('sign-in', () => {
 
   it('refuses a code before the link exists, and after the flow ended', async () => {
     const auth = controller()
-    const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     expect(() => login.submitCode('4/0Ab')).toThrow(
       expect.objectContaining({ code: 'not_waiting' }),
     )
@@ -456,9 +420,9 @@ describe('sign-in', () => {
     expect(child.signals).toEqual(['SIGTERM'])
     expect(seen.at(-1)).toMatchObject({ phase: 'cancelled', authorizationUrl: null })
     expect(await login.cancel()).toBe(result)
-    expect(auth.activeLogin(profileDir)).toBeUndefined()
+    expect(auth.activeLogin(geminiDir)).toBeUndefined()
     // A new sign-in may start at once.
-    const again = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const again = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     await again.cancel()
   })
 
@@ -471,7 +435,7 @@ describe('sign-in', () => {
       return child
     }
     const auth = controller({ timeouts: { terminateGraceMs: 20 } })
-    const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     await login.cancel()
     expect(lastChild().signals).toEqual(['SIGTERM', 'SIGKILL'])
   })
@@ -482,7 +446,7 @@ describe('sign-in', () => {
       return true
     })
     const auth = controller({ platform: 'win32', killTree })
-    const login = await auth.startLogin({ profileDir, binaryPath: 'C:\\agy\\agy.exe', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: 'C:\\agy\\agy.exe', baseEnv: {} })
     await login.cancel()
     expect(killTree).toHaveBeenCalledWith(4242)
     expect(lastChild().signals).toEqual([])
@@ -490,16 +454,16 @@ describe('sign-in', () => {
 
   it('allows one operation per profile, whatever the spelling', async () => {
     const auth = controller()
-    const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
-    for (const spelling of [profileDir, `${profileDir}/`, join(profileDir, '..', 'profile')]) {
+    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    for (const spelling of [geminiDir, `${geminiDir}/`, join(geminiDir, '..', 'profile')]) {
       await expect(
-        auth.startLogin({ profileDir: spelling, binaryPath: '/opt/agy/agy', baseEnv: {} }),
+        auth.startLogin({ geminiDir: spelling, binaryPath: '/opt/agy/agy', baseEnv: {} }),
       ).rejects.toMatchObject({ code: 'busy' })
     }
-    await expect(auth.signOut({ profileDir })).resolves.toBeDefined()
+    await expect(auth.signOut({ geminiDir })).resolves.toBeDefined()
     expect(await login.result).toMatchObject({ outcome: 'cancelled' })
     const other = await auth.startLogin({
-      profileDir: join(root, 'other-profile'),
+      geminiDir: join(root, 'other-profile'),
       binaryPath: '/opt/agy/agy',
       baseEnv: {},
     })
@@ -509,8 +473,8 @@ describe('sign-in', () => {
   it('serializes two concurrent starts', async () => {
     const auth = controller()
     const results = await Promise.allSettled([
-      auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} }),
-      auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} }),
+      auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} }),
+      auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} }),
     ])
     expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
     expect(spawns).toHaveLength(1)
@@ -519,52 +483,52 @@ describe('sign-in', () => {
 
   it('treats a profile on Windows case-insensitively', async () => {
     const auth = controller({ platform: 'win32', killTree: async () => true })
-    await auth.startLogin({ profileDir, binaryPath: 'agy.exe', baseEnv: {} })
+    await auth.startLogin({ geminiDir, binaryPath: 'agy.exe', baseEnv: {} })
     await expect(
-      auth.startLogin({ profileDir: profileDir.toUpperCase(), binaryPath: 'agy.exe', baseEnv: {} }),
+      auth.startLogin({ geminiDir: geminiDir.toUpperCase(), binaryPath: 'agy.exe', baseEnv: {} }),
     ).rejects.toMatchObject({ code: 'busy' })
     lastChild().die(1)
     await auth.dispose()
   })
 
-  it('refuses methods that are not a Google browser sign-in', async () => {
-    await expect(
-      controller().startLogin({
-        profileDir,
-        binaryPath: '/opt/agy/agy',
-        // Typed out of the union on purpose: a caller routing on settings.
-        method: 'gemini-api-key' as never,
-      }),
-    ).rejects.toMatchObject({ code: 'unsupported_method' })
-    expect(spawns).toHaveLength(0)
-  })
-
-  it('records oauth-business in the profile and runs the same --login', async () => {
+  it('prepares the profile while holding it, and releases it when that fails', async () => {
     const auth = controller()
+    const order: string[] = []
     const login = await auth.startLogin({
-      profileDir,
+      geminiDir,
       binaryPath: '/opt/agy/agy',
-      method: 'oauth-business',
-      gcp: { project: 'p', location: 'l' },
       baseEnv: {},
+      prepare: async () => {
+        order.push('prepare')
+        await expect(
+          auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} }),
+        ).rejects.toMatchObject({ code: 'busy' })
+      },
     })
-    expect(spawns[0]!.args.at(-1)).toBe('--login')
-    const settings = JSON.parse(
-      await readFile(join(profileDir, 'antigravity-acp', 'settings.json'), 'utf8'),
-    )
-    expect(settings).toEqual({
-      auth: { type: 'oauth-business' },
-      gcp: { project: 'p', location: 'l' },
-    })
-    expect(login.snapshot().method).toBe('oauth-business')
+    order.push(`spawned ${spawns.length}`)
+    expect(order).toEqual(['prepare', 'spawned 1'])
     await login.cancel()
+
+    await expect(
+      auth.startLogin({
+        geminiDir,
+        binaryPath: '/opt/agy/agy',
+        baseEnv: {},
+        prepare: async () => {
+          throw new Error('disk full')
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'setup_failed' })
+    expect(spawns).toHaveLength(1)
+    const again = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    await again.cancel()
   })
 })
 
 describe('sign-in links', () => {
   it('never surfaces an invalid link from the prompt, and fails the flow', async () => {
     const auth = controller()
-    const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     const seen: AntigravityLoginSnapshot[] = []
     login.subscribe((snapshot) => seen.push(snapshot))
     const evil = RECORDED_AUTHORIZATION_URL.replace(
@@ -579,7 +543,7 @@ describe('sign-in links', () => {
 
   it('ignores an invalid link from the BROWSER helper and keeps waiting', async () => {
     const auth = controller()
-    const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     lastChild().print(`${ANTIGRAVITY_BROWSER_MARKER}"https://evil.example/"\n`, 'stderr')
     lastChild().print(PROMPT_OUTPUT)
     const snapshot = await untilPhase(login, 'waiting_for_code')
@@ -589,7 +553,7 @@ describe('sign-in links', () => {
 
   it('takes a link from the BROWSER helper, and a repeat of it is harmless', async () => {
     const auth = controller()
-    const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     const helperLine = `${ANTIGRAVITY_BROWSER_MARKER}${JSON.stringify(RECORDED_AUTHORIZATION_URL)}\n`
     lastChild().print(helperLine.slice(0, 40), 'stderr')
     lastChild().print(helperLine.slice(40), 'stderr')
@@ -605,7 +569,7 @@ describe('sign-in links', () => {
     const loopback =
       'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2F&state=loop-state'
     const auth = controller()
-    const login = await auth.startLogin({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     lastChild().print(`${ANTIGRAVITY_ACP_AUTH_PREFIX}${loopback}\n`)
     const snapshot = await untilPhase(login, 'waiting_for_code')
     expect(snapshot).toMatchObject({ authorizationUrl: loopback, redirectKind: 'loopback' })
@@ -634,7 +598,7 @@ describe('process failures and timeouts', () => {
       )
       return child
     }
-    const login = await controller().startLogin({ profileDir, binaryPath: 'agy', baseEnv: {} })
+    const login = await controller().startLogin({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     expect(await login.result).toMatchObject({
       outcome: 'failed',
       reason: 'spawn_failed',
@@ -648,14 +612,14 @@ describe('process failures and timeouts', () => {
         throw Object.assign(new Error('bad'), { code: 'EINVAL' })
       },
     })
-    const login = await auth.startLogin({ profileDir, binaryPath: 'agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     expect(await login.result).toMatchObject({ outcome: 'failed', reason: 'spawn_failed' })
-    expect(auth.activeLogin(profileDir)).toBeUndefined()
+    expect(auth.activeLogin(geminiDir)).toBeUndefined()
     expect(await readdir(tempDir)).toEqual([])
   })
 
   it('reports an exit before any link', async () => {
-    const login = await controller().startLogin({ profileDir, binaryPath: 'agy', baseEnv: {} })
+    const login = await controller().startLogin({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     lastChild().print('panic: something\n', 'stderr')
     lastChild().die(2)
     expect(await login.result).toMatchObject({
@@ -677,7 +641,7 @@ describe('process failures and timeouts', () => {
 
   it('times out waiting for the link', async () => {
     const auth = controller({ timeouts: { startupMs: 30 } })
-    const login = await auth.startLogin({ profileDir, binaryPath: 'agy', baseEnv: {} })
+    const login = await auth.startLogin({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     expect(await login.result).toMatchObject({ outcome: 'timeout', stage: 'startup' })
     expect(lastChild().signals).toEqual(['SIGTERM'])
   })
@@ -763,22 +727,22 @@ describe('sign-out', () => {
   it('runs the CLI logout over ACP for the profile', async () => {
     await storeToken()
     const methods = acpAgent({
-      onLogout: () => rm(join(profileDir, RECORDED_TOKEN_FILE), { force: true }),
+      onLogout: () => rm(join(geminiDir, RECORDED_TOKEN_FILE), { force: true }),
     })
     const auth = controller()
-    const result = await auth.signOut({ profileDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
+    const result = await auth.signOut({ geminiDir, binaryPath: '/opt/agy/agy', baseEnv: {} })
     expect(result).toEqual({ via: 'acp', removed: [] })
     expect(methods).toEqual(['initialize', 'logout'])
     expect(spawns[0]!.args).toEqual([
       'acp',
       '--gemini-dir',
-      profileDir,
+      geminiDir,
       '--app-data-dir',
       'antigravity-acp',
     ])
     expect(spawns[0]!.options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
     expect(spawns[0]!.child.signals).toEqual(['SIGTERM'])
-    expect(await readAntigravitySignInStatus(profileDir)).toEqual({ signedIn: false })
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
     expect(await readdir(tempDir)).toEqual([])
   })
 
@@ -786,7 +750,7 @@ describe('sign-out', () => {
     await storeToken()
     await storeToken('acp_token.json')
     acpAgent()
-    const result = await controller().signOut({ profileDir, binaryPath: 'agy', baseEnv: {} })
+    const result = await controller().signOut({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     expect(result).toEqual({
       via: 'acp',
       removed: ['antigravity-acp/antigravity-oauth-token', 'antigravity-acp/acp_token.json'],
@@ -795,11 +759,11 @@ describe('sign-out', () => {
 
   it('falls back to removing the files when the runtime cannot log out over ACP', async () => {
     await storeToken()
-    await mkdir(join(profileDir, 'antigravity-acp', 'cache'), { recursive: true })
-    await writeFile(join(profileDir, 'antigravity-acp', 'cache', 'acp-auth-state.json'), '{}')
-    await writeFile(join(profileDir, 'antigravity-acp', 'settings.json'), '{}')
+    await mkdir(join(geminiDir, 'antigravity-acp', 'cache'), { recursive: true })
+    await writeFile(join(geminiDir, 'antigravity-acp', 'cache', 'acp-auth-state.json'), '{}')
+    await writeFile(join(geminiDir, 'antigravity-acp', 'settings.json'), '{}')
     const methods = acpAgent({ logout: false })
-    const result = await controller().signOut({ profileDir, binaryPath: 'agy', baseEnv: {} })
+    const result = await controller().signOut({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     expect(methods).toEqual(['initialize'])
     expect(result).toMatchObject({
       via: 'files',
@@ -810,7 +774,7 @@ describe('sign-out', () => {
       acpError: expect.stringContaining('does not support sign-out'),
     })
     // Only the sign-in goes; the profile's other state stays.
-    expect(existsSync(join(profileDir, 'antigravity-acp', 'settings.json'))).toBe(true)
+    expect(existsSync(join(geminiDir, 'antigravity-acp', 'settings.json'))).toBe(true)
   })
 
   it('falls back when the ACP process dies or hangs', async () => {
@@ -820,23 +784,23 @@ describe('sign-out', () => {
       setImmediate(() => child.die(3))
       return child
     }
-    const died = await controller().signOut({ profileDir, binaryPath: 'agy', baseEnv: {} })
+    const died = await controller().signOut({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     expect(died).toMatchObject({ via: 'files', acpError: expect.stringContaining('code 3') })
 
     await storeToken()
     nextChild = () => new FakeChild()
     const hung = await controller({ timeouts: { signOutMs: 30 } }).signOut({
-      profileDir,
+      geminiDir,
       binaryPath: 'agy',
       baseEnv: {},
     })
     expect(hung).toMatchObject({ via: 'files', acpError: 'Antigravity sign-out timed out.' })
-    expect(await readAntigravitySignInStatus(profileDir)).toEqual({ signedIn: false })
+    expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
   })
 
   it('removes the files directly without a binary, and never spawns', async () => {
     await storeToken()
-    const result = await controller().signOut({ profileDir })
+    const result = await controller().signOut({ geminiDir })
     expect(result).toMatchObject({
       via: 'files',
       removed: ['antigravity-acp/antigravity-oauth-token'],
@@ -851,7 +815,7 @@ describe('sign-out', () => {
         throw Object.assign(new Error('locked'), { code: 'EBUSY' })
       },
     })
-    await expect(auth.signOut({ profileDir })).rejects.toMatchObject({ code: 'sign_out_failed' })
+    await expect(auth.signOut({ geminiDir })).rejects.toMatchObject({ code: 'sign_out_failed' })
     expect(logs).toContainEqual(
       expect.objectContaining({
         message: 'Could not remove an Antigravity sign-in file',
@@ -860,22 +824,22 @@ describe('sign-out', () => {
     )
     // The profile is free again for the retry.
     await storeToken()
-    await expect(controller().signOut({ profileDir })).resolves.toMatchObject({ via: 'files' })
+    await expect(controller().signOut({ geminiDir })).resolves.toMatchObject({ via: 'files' })
   })
 
   it('does not delete a directory planted under a token name', async () => {
-    await mkdir(join(profileDir, 'antigravity-acp', 'acp_token.json', 'keep'), { recursive: true })
-    await expect(controller().signOut({ profileDir })).resolves.toMatchObject({ via: 'files' })
-    expect(existsSync(join(profileDir, 'antigravity-acp', 'acp_token.json', 'keep'))).toBe(true)
+    await mkdir(join(geminiDir, 'antigravity-acp', 'acp_token.json', 'keep'), { recursive: true })
+    await expect(controller().signOut({ geminiDir })).resolves.toMatchObject({ via: 'files' })
+    expect(existsSync(join(geminiDir, 'antigravity-acp', 'acp_token.json', 'keep'))).toBe(true)
   })
 
   it('refuses a second sign-out while one runs', async () => {
     nextChild = () => new FakeChild()
     const auth = controller({ timeouts: { signOutMs: 50 } })
-    const first = auth.signOut({ profileDir, binaryPath: 'agy', baseEnv: {} })
-    await expect(auth.signOut({ profileDir })).rejects.toBeInstanceOf(AntigravityAuthError)
+    const first = auth.signOut({ geminiDir, binaryPath: 'agy', baseEnv: {} })
+    await expect(auth.signOut({ geminiDir })).rejects.toBeInstanceOf(AntigravityAuthError)
     await expect(
-      auth.startLogin({ profileDir, binaryPath: 'agy', baseEnv: {} }),
+      auth.startLogin({ geminiDir, binaryPath: 'agy', baseEnv: {} }),
     ).rejects.toMatchObject({ code: 'busy' })
     await first
   })

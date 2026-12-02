@@ -1358,6 +1358,20 @@ export class AgentRuntime {
    * can reach until the idle reaper notices half an hour later, and forgets
    * every map entry keyed by the dead thread id. Resolves once the child is
    * actually gone; a thread with no runtime is a no-op, not an error. */
+  /** Stop every live session process of a provider, for a change that
+   * pulls the ground from under them (a sign-in or sign-out replacing the
+   * credential they started with). Threads stay: each respawns and resumes
+   * on its next use, as after the idle reaper. Starts still opening are
+   * waited for and stopped too. Resolves with how many were stopped. */
+  async stopProviderRuntimes(providerId: ProviderId): Promise<number> {
+    await Promise.all([...this.opening.values()].map((opening) => opening.catch(() => undefined)))
+    const entries = this.registry.forProvider(providerId)
+    await Promise.all(
+      entries.map((entry) => this.registry.remove(entry.threadId, { reason: 'reaped' })),
+    )
+    return entries.length
+  }
+
   async closeThread(args: { providerId: ProviderId; threadId: string }): Promise<void> {
     const entry = this.registry.get(args.threadId)
     if (entry && entry.providerId === args.providerId)

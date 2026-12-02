@@ -3,10 +3,10 @@
 /** What the Antigravity CLI prints and reads during Google sign-in, parsed
  * without trusting any of it.
  *
- * Pure: no process, no filesystem. `antigravity-login.ts` feeds it the CLI's
+ * Pure: no process, no filesystem. `login.ts` feeds it the CLI's
  * output line by line and the user's pasted reply. Kept apart so every shape
  * the CLI has been seen to print is pinned by a test against recorded output
- * (`antigravity-login.fixtures.ts`), not only against a fake child.
+ * (`login.fixtures.ts`), not only against a fake child.
  *
  * Nothing here returns an unvalidated URL. The sign-in link is shown to the
  * user as something to click, and a link that only *looked* like Google's
@@ -22,7 +22,7 @@ export const ANTIGRAVITY_GOOGLE_AUTH_PREFIX = 'https://accounts.google.com/'
 export const ANTIGRAVITY_ACP_AUTH_PREFIX =
   'Open the following link to authenticate the ACP server: '
 
-/** Written to stderr by the BROWSER helper (`antigravity-login.ts`) in place
+/** Written to stderr by the BROWSER helper (`login.ts`) in place
  * of opening a browser on the host. */
 export const ANTIGRAVITY_BROWSER_MARKER = '__OPENMANAGER_ANTIGRAVITY_AUTH_URL__'
 

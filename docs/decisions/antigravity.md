@@ -101,9 +101,34 @@ every file the CLI may open.
   Both become `AuthRequiredError`, whose `loginHint` is the exact command that signs the profile
   in (`antigravityLoginCommand`: `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-acp
   --login` with the isolation variables, quoted for sh or PowerShell). Verified against 1.5.21:
-  that command prints a Google link and waits for the code. The in-app sign-in change replaces the
-  instruction with a button; it should run against `antigravityProfilePaths(stateDir).geminiDir`
-  with `antigravityIsolationVars`.
+  that command prints a Google link and waits for the code. The hint leads with the in-app
+  sign-in (Settings → Providers → Antigravity); the command stays for an older client.
+
+## In-app sign-in
+
+Protocol v27 (`provider.auth.start`, `.submit`, `.cancel`, `.get`, `.sign_out`, the per-connection
+event `provider_auth_changed`, and `signIn: { kind: "google" }` on the provider entry). The server
+(`apps/server/src/provider-auth.ts`) runs `AntigravityAuthController` (`providers/antigravity/
+login.ts`, ported from T3 Code): `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-acp
+--login` in a throwaway directory with `antigravityEnvironment`, no `DISPLAY`, and a BROWSER helper
+that prints instead of opening.
+
+- The link is relayed only after strict validation (`login-url.ts`): `accounts.google.com`,
+  `/o/oauth2/auth`, the Antigravity code redirect, exactly one `state`. Anything else fails the
+  sign-in; nothing unvalidated reaches a client.
+- The pasted reply is the bare code, or the page URL with this sign-in's `state`. 1.5.21 does not
+  check `state` itself, so this is the only check that a reply belongs to this sign-in.
+- Success is exit 0 plus the token file existing; the file is never read. Recorded 1.5.21 output
+  is in `login.fixtures.ts`.
+- Sign-out runs the CLI's own ACP `logout` (advertised as `agentCapabilities.auth.logout`), then
+  removes any token file left. Without a usable CLI it removes them directly; 1.5.21's logout was
+  seen to remove exactly `antigravity-oauth-token` and `cache/acp-auth-state.json`.
+- Changing a sign-in needs `admin`, as linking the environment's account does; reading it needs
+  `read`. Only the client that started a sign-in gets its link and may answer it; any admin may
+  cancel it. One sign-in or sign-out at a time.
+- Live Antigravity sessions are stopped first (`AgentRuntime.stopProviderRuntimes`); each resumes
+  on its next use. After a sign-in, health is marked authenticated and re-checked at once.
+- The pasted code is never logged or audited (`authorizationCode` is a redacted key).
 
 ## Sessions
 
@@ -185,8 +210,6 @@ since the server routes by the session's own provider. Updating the client fixes
 
 ## Not done here
 
-- Signing in from the app (a separate change; hook: `antigravityProfilePaths`,
-  `antigravityIsolationVars`, `antigravityAcpArgs` + `--login`).
 - Antigravity's own subagents and swarm (a separate change; hook: `AcpProviderConfig.subtasks`,
   and `antigravitySessionAdapter` for any wire rewriting they need).
 - Usage limits (a separate change; it can run print mode with `HOME` = `root`).

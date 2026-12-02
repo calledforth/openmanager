@@ -4,16 +4,16 @@
 import * as acp from '@agentclientprotocol/sdk'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import type { HostDeps } from '../../host.js'
 import {
   ChildProcessLifecycle,
   treeKiller,
   type TerminableChild,
-} from '../ChildProcessLifecycle.js'
+} from '../../session/ChildProcessLifecycle.js'
 import {
   ANTIGRAVITY_BROWSER_MARKER,
   AntigravityLineSplitter,
@@ -23,7 +23,8 @@ import {
   type AntigravityAuthorizationRequest,
   type AntigravityOutputStream,
   type AntigravityRedirectKind,
-} from './antigravity-login-url.js'
+} from './login-url.js'
+import { antigravityAcpArgs, antigravityEnvironment, antigravityTokenPath } from './profile.js'
 
 /** In-app Google sign-in for the Antigravity provider, without a terminal.
  *
@@ -35,151 +36,77 @@ import {
  * token at all; T3 Code removed its own Google calls for the same reason (a
  * terms-of-service and account-ban risk).
  *
- * Every OpenManager install signs in to its own isolated profile (the
- * `--gemini-dir` the core provider passes), so signing in or out here never
- * touches the user's own `agy` login. That isolation depends on the
- * environment built by `antigravityIsolationEnv`: without it the 1.5 CLI
- * keeps sign-ins in one OS keyring entry shared by every profile, and a
- * sign-out here would sign the user's terminal out too. The core provider must
- * spawn its ACP sessions with the same environment, or they will look in the
- * keyring and not find the sign-in made here.
+ * Everything here runs against the profile `antigravityProfilePaths` names
+ * and with `antigravityEnvironment` (`profile.ts`), the same environment the
+ * provider's sessions get, so the sign-in lands where they look for it and a
+ * sign-out never reaches the user's own terminal `agy` (whose sign-in lives
+ * in the OS keyring). This module adds only what a sign-in process needs on
+ * top: no display, and a BROWSER that prints instead of opening.
  *
- * What runs is `antigravity-login-url.ts`'s parsing over a child process this
- * module owns; `antigravity-login.fixtures.ts` holds the real CLI output it
- * was built against. */
+ * What runs is `login-url.ts`'s parsing over a child process this module
+ * owns; `login.fixtures.ts` holds the real CLI output it was built against. */
 
 // ---------------------------------------------------------------------------
 // Profile layout
 
-/** `--app-data-dir`. The CLI joins it beneath `--gemini-dir`, even when given
- * an absolute path, so a relative name keeps everything inside the profile. */
-export const ANTIGRAVITY_APP_DATA_DIR = 'antigravity-acp'
+/** Where a sign-in may be stored, inside the profile. Checked in order. The
+ * first is what 1.5.21 opens and its ACP `logout` unlinks (observed with
+ * strace; `antigravityTokenPath`); `acp_token.json` is what T3 Code's tests
+ * name for earlier 1.5 runtimes. Only existence and size are ever looked at:
+ * the contents are a credential and are never read. */
+function tokenPaths(geminiDir: string): Array<{ name: string; path: string }> {
+  const primary = antigravityTokenPath(geminiDir)
+  return [
+    { name: basename(primary), path: primary },
+    { name: 'acp_token.json', path: appDataPath(geminiDir, 'acp_token.json') },
+  ]
+}
 
-/** Where a forced-file sign-in lives, inside `<profile>/antigravity-acp/`.
- * Checked in order. `antigravity-oauth-token` is what 1.5.21 opens and its
- * ACP `logout` unlinks (observed with strace); `acp_token.json` is what T3
- * Code's tests name for earlier 1.5 runtimes. Only existence and size are ever
- * looked at: the contents are a credential and are never read. */
-export const ANTIGRAVITY_TOKEN_FILE_NAMES = ['antigravity-oauth-token', 'acp_token.json'] as const
+/** A path in the CLI's app-data directory, found from `antigravityTokenPath`
+ * so the directory's name is decided in `profile.ts` alone. */
+function appDataPath(geminiDir: string, ...segments: string[]): string {
+  return join(dirname(antigravityTokenPath(geminiDir)), ...segments)
+}
 
 /** Cached account state the 1.5.21 ACP `logout` also removes. Not a
  * credential, but stale after a sign-out. */
 const AUTH_STATE_CACHE = ['cache', 'acp-auth-state.json'] as const
 
-export type AntigravityAuthMethod =
-  | 'oauth-personal'
-  | 'oauth-business'
-  | 'gemini-api-key'
-  | 'agent-platform'
-
-/** The methods signed in through Google in a browser, which this module runs.
- * `gemini-api-key` and `agent-platform` take a key or Application Default
- * Credentials from provider settings instead; they are typed so callers can
- * route on them, but there is no sign-in flow to run for them here. */
-export type AntigravityBrowserLoginMethod = 'oauth-personal' | 'oauth-business'
-
-export function isAntigravityBrowserLoginMethod(
-  method: AntigravityAuthMethod,
-): method is AntigravityBrowserLoginMethod {
-  return method === 'oauth-personal' || method === 'oauth-business'
-}
-
-/** `agy acp` arguments for a profile, shared with sign-out so both address
- * exactly the directory a session will read. */
-export function antigravityAcpArgs(profileDir: string): string[] {
-  return ['acp', '--gemini-dir', profileDir, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR]
-}
-
-function appDataPath(profileDir: string, ...segments: string[]): string {
-  return join(profileDir, ANTIGRAVITY_APP_DATA_DIR, ...segments)
-}
-
 // ---------------------------------------------------------------------------
 // Environment
 
-/** Inherited variables that would steer the CLI away from the profile's own
- * sign-in or method, or that this module sets itself. Compared upper-cased,
- * because Windows environment keys are case-insensitive and an alias such as
- * `Gemini_Api_Key` would otherwise slip through. */
-const STRIPPED_ENV_KEYS = new Set([
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
-  'GOOGLE_APPLICATION_CREDENTIALS',
-  'GOOGLE_CLOUD_PROJECT',
-  'GOOGLE_CLOUD_LOCATION',
-  'GOOGLE_CLOUD_QUOTA_PROJECT',
-  'GOOGLE_GENAI_USE_VERTEXAI',
-  'GCLOUD_PROJECT',
-  'CLOUDSDK_CORE_PROJECT',
-  'AGY_ACP_CCPA_PROJECT',
-  'AGY_ACP_ENABLE_OAUTH',
-  'GEMINI_HOME',
-  'AGY_ACP_FORCE_FILE_STORAGE',
-  'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
-  'AGY_CLI_DISABLE_AUTO_UPDATE',
-  'BROWSER',
-  'PYTHONUNBUFFERED',
+/** Taken out of the inherited environment on top of what
+ * `antigravityEnvironment` removes. Compared upper-cased (Windows keys are
+ * case-insensitive). Without a display the CLI prints the link instead of
+ * opening a browser on the host, which may be a headless server nobody is
+ * sitting at; the other two this module sets itself or must not inherit. */
+const LOGIN_STRIPPED_KEYS = new Set([
+  'DISPLAY',
+  'WAYLAND_DISPLAY',
   'ELECTRON_RUN_AS_NODE',
   // An inherited pipe whose owner exited makes Electron-as-Node print
   // Crashpad errors to stderr.
   'CHROME_CRASHPAD_PIPE_NAME',
 ])
 
-/** Without a display the CLI prints the link instead of opening a browser on
- * the host, which may be a headless server nobody is sitting at. */
-const DISPLAY_ENV_KEYS = new Set(['DISPLAY', 'WAYLAND_DISPLAY'])
-
-/** The environment every Antigravity process for this profile must run with:
- * the sign-in here, the ACP sessions that use it, and sign-out.
- *
- * - `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`: 1.5.21 keeps the sign-in in a file
- *   inside the profile instead of the OS keyring when this is set to anything
- *   (checked against its own log line). The keyring entry is one per machine,
- *   not per profile.
- * - `SSH_CONNECTION`: earlier 1.5 runtimes ignore that variable and pick file
- *   storage only when they believe they run over SSH (T3 Code's workaround).
- *   An inherited real value is kept.
- * - `AGY_ACP_FORCE_FILE_STORAGE`: the name older runtimes read.
- * - `AGY_CLI_DISABLE_AUTO_UPDATE=true`: OpenManager does not manage the CLI.
- *   The interactive CLI documents "true" and keeps updating with "1".
- * - `GEMINI_HOME`: belt and braces next to `--gemini-dir`. */
-export function antigravityIsolationEnv(input: {
-  baseEnv: NodeJS.ProcessEnv
-  profileDir: string
-}): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(input.baseEnv)) {
-    if (value === undefined || STRIPPED_ENV_KEYS.has(key.toUpperCase())) continue
-    env[key] = value
-  }
-  return {
-    ...env,
-    SSH_CONNECTION: input.baseEnv.SSH_CONNECTION || '127.0.0.1 0 127.0.0.1 0',
-    GEMINI_HOME: input.profileDir,
-    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
-    AGY_ACP_FORCE_FILE_STORAGE: '1',
-    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-  }
-}
-
-/** `antigravityIsolationEnv` plus what only a sign-in process needs: no
- * display, and BROWSER pointed at a helper that writes the link to stderr in
- * case a runtime tries to open a browser anyway (Python-era runtimes did; the
- * 1.5.21 `--login` was not seen to, with or without a display). */
+/** The provider's own environment (`antigravityEnvironment`) plus what only a
+ * sign-in process needs: no display, and BROWSER pointed at a helper that
+ * writes the link to stderr in case a runtime tries to open a browser anyway
+ * (Python-era runtimes did; the 1.5.21 `--login` was not seen to, with or
+ * without a display). */
 export function antigravityLoginEnv(input: {
-  baseEnv: NodeJS.ProcessEnv
-  profileDir: string
+  baseEnv: Readonly<Record<string, string | undefined>>
+  geminiDir: string
   /** From `antigravityBrowserHelperCommand`; omitted when none could be built. */
   browserCommand?: string | undefined
 }): Record<string, string> {
-  const env = antigravityIsolationEnv(input)
+  const env = antigravityEnvironment(input.baseEnv, { geminiDir: input.geminiDir })
   for (const key of Object.keys(env)) {
-    if (DISPLAY_ENV_KEYS.has(key.toUpperCase())) delete env[key]
+    if (LOGIN_STRIPPED_KEYS.has(key.toUpperCase())) delete env[key]
   }
   return {
     ...env,
     ...(input.browserCommand ? { BROWSER: input.browserCommand } : {}),
-    PYTHONUNBUFFERED: '1',
     // The helper runs this process's own runtime, which in the desktop app is
     // Electron; this makes it behave as Node. Only the sign-in child gets it:
     // in a session it would leak into tools the agent runs.
@@ -222,7 +149,7 @@ export function antigravityBrowserHelperCommand(input: {
 // Profile state, without spawning
 
 export type AntigravitySignInStatus =
-  | { signedIn: true; /** Name inside `<profile>/antigravity-acp/`. */ tokenFile: string }
+  | { signedIn: true; /** Name inside `<geminiDir>/antigravity-acp/`. */ tokenFile: string }
   | { signedIn: false }
 
 /** Whether the profile holds a stored Google sign-in, from the token file's
@@ -235,51 +162,17 @@ export type AntigravitySignInStatus =
  * until the CLI notices, and the ACP `session/new` error (-32000, auth
  * required) is what says so. */
 export async function readAntigravitySignInStatus(
-  profileDir: string,
+  geminiDir: string,
 ): Promise<AntigravitySignInStatus> {
-  for (const name of ANTIGRAVITY_TOKEN_FILE_NAMES) {
+  for (const { name, path } of tokenPaths(geminiDir)) {
     try {
-      const info = await stat(appDataPath(profileDir, name))
+      const info = await stat(path)
       if (info.isFile() && info.size > 0) return { signedIn: true, tokenFile: name }
     } catch {
       // Missing or unreadable: not this one.
     }
   }
   return { signedIn: false }
-}
-
-/** Record the chosen method in the profile's `settings.json` (merged into
- * whatever is there), so the ACP server that later uses this sign-in reads it
- * as that method. `--login` itself prints the same Google link either way.
- * Never holds a credential. */
-export async function writeAntigravityAuthMethod(
-  profileDir: string,
-  method: AntigravityAuthMethod,
-  gcp?: { project?: string | undefined; location?: string | undefined },
-): Promise<void> {
-  const directory = appDataPath(profileDir)
-  await mkdir(directory, { recursive: true, mode: 0o700 })
-  const file = join(directory, 'settings.json')
-  let settings: Record<string, unknown> = {}
-  try {
-    const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
-    if (isRecord(parsed)) settings = parsed
-  } catch {
-    // Absent or unreadable: the profile is OpenManager's own, start fresh.
-  }
-  const auth = isRecord(settings.auth) ? settings.auth : {}
-  const next: Record<string, unknown> = { ...settings, auth: { ...auth, type: method } }
-  if (gcp && (gcp.project || gcp.location)) {
-    const existing = isRecord(settings.gcp) ? settings.gcp : {}
-    next.gcp = {
-      ...existing,
-      ...(gcp.project ? { project: gcp.project } : {}),
-      ...(gcp.location ? { location: gcp.location } : {}),
-    }
-  }
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
-  await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-  await rename(temporary, file)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -345,8 +238,7 @@ export type AntigravityLoginResult =
  * here comes from the CLI unvalidated. */
 export type AntigravityLoginSnapshot = {
   loginId: string
-  profileDir: string
-  method: AntigravityBrowserLoginMethod
+  geminiDir: string
   phase: AntigravityLoginPhase
   /** Set only in `waiting_for_code`. */
   authorizationUrl: string | null
@@ -373,7 +265,6 @@ export type AntigravityAuthErrorCode =
   | 'invalid_code'
   /** The flow has finished. */
   | 'not_active'
-  | 'unsupported_method'
   /** The profile's settings or the throwaway working directory could not be
    * written. */
   | 'setup_failed'
@@ -391,7 +282,7 @@ export class AntigravityAuthError extends Error {
 
 export interface AntigravityLogin {
   readonly id: string
-  readonly profileDir: string
+  readonly geminiDir: string
   snapshot(): AntigravityLoginSnapshot
   /** Called on every snapshot change, including the final one. Returns an
    * unsubscribe. Listener errors are swallowed. */
@@ -631,8 +522,8 @@ function delay(ms: number): Promise<void> {
  * pipe can keep it open indefinitely. */
 const OUTPUT_DRAIN_MS = 1_000
 
-function profileKey(profileDir: string, platform: NodeJS.Platform): string {
-  const absolute = resolve(profileDir)
+function profileKey(geminiDir: string, platform: NodeJS.Platform): string {
+  const absolute = resolve(geminiDir)
   // Case-insensitive filesystems by default: two spellings, one profile.
   return platform === 'win32' || platform === 'darwin' ? absolute.toLowerCase() : absolute
 }
@@ -680,42 +571,37 @@ export class AntigravityAuthController {
 
   /** The running sign-in for a profile, so a client that reconnects can pick
    * up the same link instead of starting over. */
-  activeLogin(profileDir: string): AntigravityLogin | undefined {
-    const operation = this.operations.get(profileKey(profileDir, this.platform))
+  activeLogin(geminiDir: string): AntigravityLogin | undefined {
+    const operation = this.operations.get(profileKey(geminiDir, this.platform))
     return operation?.kind === 'login' ? operation.login : undefined
   }
 
   /** Whether the profile holds a sign-in; see `readAntigravitySignInStatus`. */
-  status(profileDir: string): Promise<AntigravitySignInStatus> {
-    return readAntigravitySignInStatus(profileDir)
+  status(geminiDir: string): Promise<AntigravitySignInStatus> {
+    return readAntigravitySignInStatus(geminiDir)
   }
 
   /** Start `agy acp --login` for a profile. Resolves once the process is
    * spawned; the link arrives later through `subscribe`/`snapshot`.
    *
+   * Signs in with a Google account (`oauth-personal`), the one method the
+   * profile is set up for (`prepareAntigravityProfile` writes it).
+   *
    * Throws `AntigravityAuthError('busy')` while another sign-in or a sign-out
-   * runs for the same profile, and `unsupported_method` for a method that is
-   * not a Google browser sign-in. Callers should stop the profile's running
-   * ACP sessions first: the CLI replaces the stored sign-in under them. */
+   * runs for the same profile. Callers should stop the profile's running ACP
+   * sessions first: the CLI replaces the stored sign-in under them. */
   async startLogin(input: {
-    profileDir: string
+    geminiDir: string
     /** The resolved `agy`/`antigravity` executable. Trusted configuration
      * only, never a client-supplied value. */
     binaryPath: string
-    method?: AntigravityBrowserLoginMethod
-    baseEnv?: NodeJS.ProcessEnv
-    /** For `oauth-business`, written to `settings.json` with the method. */
-    gcp?: { project?: string | undefined; location?: string | undefined }
+    baseEnv?: Readonly<Record<string, string | undefined>>
+    /** Bring the profile up to date (`prepareAntigravityProfile`), run while
+     * the profile is already claimed so a concurrent start cannot race it. */
+    prepare?: () => Promise<void>
   }): Promise<AntigravityLogin> {
-    const method = input.method ?? 'oauth-personal'
-    if (!isAntigravityBrowserLoginMethod(method)) {
-      throw new AntigravityAuthError(
-        'unsupported_method',
-        'This Antigravity sign-in method does not use a Google sign-in link.',
-      )
-    }
-    const profileDir = resolve(input.profileDir)
-    const key = profileKey(profileDir, this.platform)
+    const geminiDir = resolve(input.geminiDir)
+    const key = profileKey(geminiDir, this.platform)
     // "Start again" straight after a cancel or failure: wait out the old
     // process instead of answering busy.
     const previous = this.operations.get(key)
@@ -723,7 +609,7 @@ export class AntigravityAuthController {
     this.claim(key)
     let cwd: string | undefined
     try {
-      await writeAntigravityAuthMethod(profileDir, method, input.gcp)
+      await input.prepare?.()
       cwd = await mkdtemp(join(this.tempDir, 'openmanager-antigravity-login-'))
     } catch (error) {
       this.operations.delete(key)
@@ -745,13 +631,12 @@ export class AntigravityAuthController {
     })
     const env = antigravityLoginEnv({
       baseEnv: input.baseEnv ?? process.env,
-      profileDir,
+      geminiDir,
       browserCommand,
     })
     const login = new LoginFlow({
       id: randomUUID(),
-      profileDir,
-      method,
+      geminiDir,
       cwd,
       env,
       binaryPath: input.binaryPath,
@@ -781,18 +666,18 @@ export class AntigravityAuthController {
    * stored afterwards. Callers should stop the profile's ACP sessions first:
    * on Windows a running session can hold the file open. */
   async signOut(input: {
-    profileDir: string
+    geminiDir: string
     binaryPath?: string
     baseEnv?: NodeJS.ProcessEnv
   }): Promise<AntigravitySignOutResult> {
-    const profileDir = resolve(input.profileDir)
-    const key = profileKey(profileDir, this.platform)
+    const geminiDir = resolve(input.geminiDir)
+    const key = profileKey(geminiDir, this.platform)
     const existing = this.operations.get(key)
     if (existing?.kind === 'login') {
       await existing.login.cancel()
     }
     this.claim(key)
-    const work = this.runSignOut(profileDir, input)
+    const work = this.runSignOut(geminiDir, input)
     this.operations.set(key, { kind: 'logout', done: work })
     try {
       return await work
@@ -824,13 +709,13 @@ export class AntigravityAuthController {
   }
 
   private async runSignOut(
-    profileDir: string,
+    geminiDir: string,
     input: { binaryPath?: string; baseEnv?: NodeJS.ProcessEnv },
   ): Promise<AntigravitySignOutResult> {
     let acpError: string | undefined
     if (input.binaryPath) {
       try {
-        await this.acpLogout(profileDir, input.binaryPath, input.baseEnv ?? process.env)
+        await this.acpLogout(geminiDir, input.binaryPath, input.baseEnv ?? process.env)
       } catch (error) {
         acpError = error instanceof Error ? error.message : String(error)
         this.log({
@@ -845,11 +730,11 @@ export class AntigravityAuthController {
     }
     const removed: string[] = []
     const targets = [
-      ...ANTIGRAVITY_TOKEN_FILE_NAMES.map((name) => [ANTIGRAVITY_APP_DATA_DIR, name]),
-      [ANTIGRAVITY_APP_DATA_DIR, ...AUTH_STATE_CACHE],
+      ...tokenPaths(geminiDir).map(({ path }) => path),
+      appDataPath(geminiDir, ...AUTH_STATE_CACHE),
     ]
-    for (const segments of targets) {
-      const file = join(profileDir, ...segments)
+    for (const file of targets) {
+      const name = relative(geminiDir, file).split(sep).join('/')
       try {
         if (!(await stat(file)).isFile()) continue
       } catch {
@@ -857,17 +742,17 @@ export class AntigravityAuthController {
       }
       try {
         await this.removeFile(file)
-        removed.push(segments.join('/'))
+        removed.push(name)
       } catch (error) {
         this.log({
           scope: 'agent-runtime',
           level: 'warn',
           message: 'Could not remove an Antigravity sign-in file',
-          data: { file: segments.join('/'), error: errorCode(error) },
+          data: { file: name, error: errorCode(error) },
         })
       }
     }
-    if ((await readAntigravitySignInStatus(profileDir)).signedIn) {
+    if ((await readAntigravitySignInStatus(geminiDir)).signedIn) {
       throw new AntigravityAuthError(
         'sign_out_failed',
         'Antigravity sign-out failed: the sign-in is still stored. Stop running Antigravity sessions and try again.',
@@ -879,19 +764,19 @@ export class AntigravityAuthController {
   /** `agy acp` → `initialize` → `logout`, then stop the process. Throws when
    * the runtime does not advertise `agentCapabilities.auth.logout`. */
   private async acpLogout(
-    profileDir: string,
+    geminiDir: string,
     binaryPath: string,
     baseEnv: NodeJS.ProcessEnv,
   ): Promise<void> {
     const cwd = await mkdtemp(join(this.tempDir, 'openmanager-antigravity-logout-'))
-    const spec = antigravitySpawnCommand(binaryPath, antigravityAcpArgs(profileDir), this.platform)
+    const spec = antigravitySpawnCommand(binaryPath, antigravityAcpArgs(geminiDir), this.platform)
     let lifecycle: ChildProcessLifecycle | undefined
     let timer: NodeJS.Timeout | undefined
     try {
       const child = this.spawn(spec.command, spec.args, {
         cwd,
         // No display and no BROWSER helper wanted: logout opens nothing.
-        env: antigravityLoginEnv({ baseEnv, profileDir }),
+        env: antigravityLoginEnv({ baseEnv, geminiDir }),
         shell: spec.shell,
       })
       lifecycle = new ChildProcessLifecycle(child, {
@@ -962,8 +847,7 @@ function errorCode(error: unknown): string {
 
 type LoginFlowOptions = {
   id: string
-  profileDir: string
-  method: AntigravityBrowserLoginMethod
+  geminiDir: string
   cwd: string
   env: Record<string, string>
   binaryPath: string
@@ -977,7 +861,7 @@ type LoginFlowOptions = {
 
 class LoginFlow implements AntigravityLogin {
   readonly id: string
-  readonly profileDir: string
+  readonly geminiDir: string
   readonly result: Promise<AntigravityLoginResult>
   private resolveResult!: (result: AntigravityLoginResult) => void
   private state: AntigravityLoginSnapshot
@@ -1000,14 +884,13 @@ class LoginFlow implements AntigravityLogin {
 
   constructor(private readonly options: LoginFlowOptions) {
     this.id = options.id
-    this.profileDir = options.profileDir
+    this.geminiDir = options.geminiDir
     this.result = new Promise((resolveResult) => {
       this.resolveResult = resolveResult
     })
     this.state = {
       loginId: options.id,
-      profileDir: options.profileDir,
-      method: options.method,
+      geminiDir: options.geminiDir,
       phase: 'starting',
       authorizationUrl: null,
       redirectKind: null,
@@ -1035,7 +918,7 @@ class LoginFlow implements AntigravityLogin {
     const { options } = this
     const spec = antigravitySpawnCommand(
       options.binaryPath,
-      [...antigravityAcpArgs(options.profileDir), '--login'],
+      [...antigravityAcpArgs(options.geminiDir), '--login'],
       options.platform,
     )
     let child: AntigravityChildProcess
@@ -1227,7 +1110,7 @@ class LoginFlow implements AntigravityLogin {
   ): Promise<AntigravityLoginResult> {
     const how = signal ? `signal ${signal}` : `exit code ${exitCode}`
     if (exitCode === 0) {
-      const status = await readAntigravitySignInStatus(this.profileDir)
+      const status = await readAntigravitySignInStatus(this.geminiDir)
       if (status.signedIn) {
         return { outcome: 'signed_in', tokenFile: status.tokenFile, message: MESSAGES.signedIn }
       }

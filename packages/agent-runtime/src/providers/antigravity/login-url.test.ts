@@ -8,14 +8,14 @@ import {
   findAntigravityUrlCandidate,
   parseAntigravityAuthorizationUrl,
   validateAntigravityUrlCandidate,
-} from './antigravity-login-url.js'
+} from './login-url.js'
 import {
   INVALID_GRANT_OUTPUT,
   NO_CODE_OUTPUT,
   PROMPT_OUTPUT,
   RECORDED_AUTHORIZATION_URL,
   RECORDED_STATE,
-} from './antigravity-login.fixtures.js'
+} from './login.fixtures.js'
 
 const loopbackUrl =
   'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A46353%2F&state=test-opaque-state'

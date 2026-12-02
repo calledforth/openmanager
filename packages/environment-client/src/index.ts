@@ -84,6 +84,7 @@ export {
   applyComposerPreference,
   applyConnection,
   applyEnvironment,
+  applyProviderAuth,
   applyEvent,
   applyProviderBootstrap,
   applyProviderCatalog,

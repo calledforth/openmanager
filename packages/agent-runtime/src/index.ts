@@ -180,6 +180,19 @@ export {
   isAntigravitySignInRequired,
   prepareAntigravityProfile,
   type AntigravityProfilePaths,
+  ANTIGRAVITY_SIGN_IN_HINT,
+  antigravityIsolationVars,
+  antigravityTokenPath,
+  AntigravityAuthController,
+  AntigravityAuthError,
+  readAntigravitySignInStatus,
+  type AntigravityAuthErrorCode,
+  type AntigravityLogin,
+  type AntigravityLoginPhase,
+  type AntigravityLoginResult,
+  type AntigravityLoginSnapshot,
+  type AntigravitySignInStatus,
+  type AntigravitySignOutResult,
 } from './providers/antigravity/index.js'
 export { findOnPath, resolveAcpLaunch, resolveStateDir } from './providers/acp-launch.js'
 export { projectAgentEvent, ToolCallTracker } from './protocol/projectAgentEvent.js'

@@ -27,11 +27,26 @@ OpenManager keeps a separate Antigravity profile of its own, so your terminal's
 `agy` sign-in, hooks and MCP servers stay yours. That profile has to be signed
 in once, with your Google account.
 
-Until OpenManager can run the sign-in itself, do it from a terminal on the
-machine running the environment server. The exact command, with your profile's
-path filled in, is shown in OpenManager when Antigravity reports that it is not
-signed in (in Settings under the provider's health, or in the chat that tried
-to start). On macOS and Linux it looks like this:
+Sign in from OpenManager: **Settings → Providers → Antigravity → Sign in with
+Google** (web, desktop or phone). OpenManager runs `agy`'s own sign-in on the
+machine with the environment server and shows you its Google link. Open it in
+any browser, sign in, and paste the code the Antigravity page shows (or that
+page's address) back into OpenManager. Antigravity's running chats stop when
+you sign in or out, and pick up again on their next message.
+
+Signing in or out needs the **Admin** permission on the device you use. A
+phone paired with the Read only or Standard preset is told so; sign in from
+the computer the environment runs on, or pair the phone with Admin.
+
+**Sign out** in the same place removes OpenManager's sign-in (it runs `agy`'s
+own logout against OpenManager's profile). Your terminal's `agy` sign-in is
+not touched.
+
+If the app cannot run the sign-in (an older client), the same command works
+from a terminal on the machine running the environment server. The exact
+command, with your profile's path filled in, is shown in OpenManager when
+Antigravity reports that it is not signed in. On macOS and Linux it looks like
+this:
 
 ```bash
 GEMINI_HOME=~/.openmanager/providers/antigravity/.gemini \
@@ -42,8 +57,8 @@ agy acp --gemini-dir ~/.openmanager/providers/antigravity/.gemini \
 ```
 
 `agy` prints a Google link. Open it in any browser, sign in, and paste the code
-(or the address of the page you land on) back into the terminal. Then press
-**Retry** for Antigravity in Settings, or just start a chat.
+back into the terminal. Then press **Retry** for Antigravity in Settings, or
+just start a chat.
 
 The profile lives in the environment server's data directory
 (`OPENMANAGER_DATA_DIR`, by default `~/.openmanager`), under
@@ -63,6 +78,6 @@ The profile lives in the environment server's data directory
 - Your skills and `GEMINI.md`/`AGENTS.md` from `~/.gemini` are linked into the
   profile, so Antigravity sees them here too.
 
-Not yet: signing in from the app, Antigravity's own subagents, usage limits,
+Not yet: Antigravity's own subagents, usage limits,
 and commands Antigravity keeps running after its turn ends (its later reply is
 not shown).

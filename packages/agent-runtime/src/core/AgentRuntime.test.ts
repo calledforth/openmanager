@@ -1121,6 +1121,30 @@ describe('AgentRuntime lazy respawn and resume', () => {
     ])
   })
 
+  it('stops every live process of a provider, and each thread respawns on its next use', async () => {
+    const { wire, opened } = resumableWire()
+    const { runtime, connections } = reapable(wire)
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-1' })
+    await runtime.ensureSession({ ...ROUTE, threadId: 'thread-2' })
+    expect(connections.connections).toHaveLength(2)
+
+    await expect(runtime.stopProviderRuntimes(ROUTE.providerId)).resolves.toBe(2)
+    expect(connections.connections.map((connection) => connection.terminated)).toEqual([
+      { reason: 'reaped' },
+      { reason: 'reaped' },
+    ])
+    await expect(runtime.stopProviderRuntimes(ROUTE.providerId)).resolves.toBe(0)
+
+    await runtime.setModel({
+      ...ROUTE,
+      threadId: 'thread-1',
+      sessionId: 'session-1',
+      modelId: 'claude-opus-5',
+    })
+    expect(connections.connections).toHaveLength(3)
+    expect(opened.at(-1)).toEqual({ how: 'load', sessionId: 'session-1' })
+  })
+
   it('falls back to session/new when the reaped session was never prompted', async () => {
     // `session/load` answers "Session not found" for a session that was
     // created but never prompted, so resume cannot assume load works.

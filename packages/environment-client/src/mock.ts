@@ -54,6 +54,7 @@ import {
   type Workspace,
   type WorkspaceComposerPreference,
 } from '@openmanager/protocol'
+import type { ProviderAuthState } from '@openmanager/protocol'
 import { EnvironmentClientError } from './errors'
 import {
   applyActiveSession,
@@ -62,6 +63,7 @@ import {
   applyComposerPreference,
   applyConnection,
   applyEnvironment,
+  applyProviderAuth,
   applyEvent,
   applyProviderCatalog,
   applyProviderProbe,
@@ -295,6 +297,17 @@ function withoutThreadIds<T extends { threadIds: readonly string[] }>(
     'threadIds'
   >
 }
+
+const MOCK_AUTH_IDLE = {
+  flowId: null,
+  phase: 'idle',
+  authorizationUrl: null,
+  redirectKind: null,
+  message: null,
+  detail: null,
+  deadline: null,
+  ownedByYou: false,
+} as const satisfies Omit<ProviderAuthState, 'providerId' | 'signedIn'>
 
 export function createMockEnvironmentClient(
   options: MockEnvironmentClientOptions = {},
@@ -771,6 +784,23 @@ export function createMockEnvironmentClient(
     currentClientId,
     omitted: 0,
   })
+  let mockSignIns = 0
+  /** A provider's held sign-in state, or idle for one that can be signed in. */
+  const mockAuthState = (providerId: string): ProviderAuthState => {
+    const entry = store.getState().providers[providerId]
+    if (!entry?.signIn) throw new EnvironmentClientError('not_found', 'Provider not found.')
+    return (
+      store.getState().providerAuth?.[providerId] ?? {
+        providerId,
+        ...MOCK_AUTH_IDLE,
+        signedIn: entry.health.auth === 'authenticated',
+      }
+    )
+  }
+  const putAuth = (next: ProviderAuthState) => {
+    store.update((state) => applyProviderAuth(state, next))
+    return next
+  }
   /** The environment's own checks, so a view cannot do here what it could not do there. */
   const requireAdmin = () => {
     const caller = authorizedClients.find((item) => item.clientId === currentClientId)
@@ -1847,6 +1877,71 @@ export function createMockEnvironmentClient(
         }
         store.update((state) => applyProviderProbe(state, provider))
         return provider
+      }),
+    // A sign-in that answers at once: the link is a stand-in, any code signs in.
+    getProviderAuth: (providerId) =>
+      run('getProviderAuth', { providerId }, () => {
+        const held = mockAuthState(providerId)
+        store.update((state) => applyProviderAuth(state, held))
+        return held
+      }),
+    startProviderSignIn: (providerId) =>
+      run('startProviderSignIn', { providerId }, () => {
+        requireAdmin()
+        const held = mockAuthState(providerId)
+        if (held.phase === 'waiting_for_code' || held.phase === 'verifying') return held
+        return putAuth({
+          ...held,
+          flowId: `mock-sign-in-${++mockSignIns}`,
+          phase: 'waiting_for_code',
+          authorizationUrl:
+            'https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=mock',
+          redirectKind: 'code',
+          message:
+            'Open the Google sign-in link, then paste the code from the Antigravity page here.',
+          detail: null,
+          ownedByYou: true,
+        })
+      }),
+    submitProviderSignInCode: (input) =>
+      run('submitProviderSignInCode', input, () => {
+        requireAdmin()
+        const held = mockAuthState(input.providerId)
+        if (held.flowId !== input.flowId || held.phase !== 'waiting_for_code') {
+          throw new EnvironmentClientError('not_found', 'This sign-in is no longer active here.')
+        }
+        if (/\s/.test(input.authorizationCode.trim())) {
+          throw new EnvironmentClientError(
+            'validation',
+            "Paste the code from the Antigravity page, or that page's full address.",
+          )
+        }
+        return putAuth({
+          ...held,
+          phase: 'signed_in',
+          authorizationUrl: null,
+          message: 'Signed in with Google.',
+          signedIn: true,
+        })
+      }),
+    cancelProviderSignIn: (input) =>
+      run('cancelProviderSignIn', input, () => {
+        requireAdmin()
+        const held = mockAuthState(input.providerId)
+        if (held.flowId !== input.flowId) {
+          throw new EnvironmentClientError('not_found', 'This sign-in is no longer active here.')
+        }
+        return putAuth({
+          ...held,
+          phase: 'cancelled',
+          authorizationUrl: null,
+          message: 'Google sign-in was cancelled.',
+        })
+      }),
+    signOutProvider: (providerId) =>
+      run('signOutProvider', { providerId }, () => {
+        requireAdmin()
+        return putAuth({ ...mockAuthState(providerId), ...MOCK_AUTH_IDLE, signedIn: false })
       }),
     // Seeded limits stand; a mock has no CLI to read them again.
     refreshProviderLimits: (input) =>

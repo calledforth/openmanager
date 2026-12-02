@@ -6,7 +6,7 @@ import {
   AntigravityAuthController,
   readAntigravitySignInStatus,
   type AntigravityLoginSnapshot,
-} from './antigravity-login.js'
+} from './login.js'
 
 /** The real Antigravity CLI. Opt in with
  * `OPENMANAGER_LIVE_ANTIGRAVITY_BIN=/path/to/agy`. Needs no Google account
@@ -21,10 +21,10 @@ describe.skipIf(!binaryPath)('Antigravity sign-in, live', () => {
     { timeout: 300_000 },
     async () => {
       const root = await mkdtemp(join(tmpdir(), 'om-agy-live-'))
-      const profileDir = join(root, 'profile')
+      const geminiDir = join(root, 'profile')
       const auth = new AntigravityAuthController()
       try {
-        const login = await auth.startLogin({ profileDir, binaryPath: binaryPath! })
+        const login = await auth.startLogin({ geminiDir, binaryPath: binaryPath! })
         const waiting = await new Promise<AntigravityLoginSnapshot>((resolve, reject) => {
           const check = (snapshot: AntigravityLoginSnapshot): void => {
             if (snapshot.phase === 'waiting_for_code') resolve(snapshot)
@@ -41,9 +41,9 @@ describe.skipIf(!binaryPath)('Antigravity sign-in, live', () => {
         )
 
         expect(await login.cancel()).toMatchObject({ outcome: 'cancelled' })
-        expect(await readAntigravitySignInStatus(profileDir)).toEqual({ signedIn: false })
+        expect(await readAntigravitySignInStatus(geminiDir)).toEqual({ signedIn: false })
 
-        const signedOut = await auth.signOut({ profileDir, binaryPath: binaryPath! })
+        const signedOut = await auth.signOut({ geminiDir, binaryPath: binaryPath! })
         expect(signedOut).toEqual({ via: 'acp', removed: [] })
       } finally {
         await auth.dispose()

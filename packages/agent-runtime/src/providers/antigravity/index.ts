@@ -7,6 +7,7 @@ import {
   rememberAntigravityCatalog,
 } from './models.js'
 import {
+  ANTIGRAVITY_SIGN_IN_HINT,
   antigravityAcpArgs,
   antigravityEnvironment,
   antigravityLoginInstruction,
@@ -27,6 +28,7 @@ import {
 export { ANTIGRAVITY_DEFAULT_MODEL } from './models.js'
 export {
   ANTIGRAVITY_APP_DATA_DIR,
+  ANTIGRAVITY_SIGN_IN_HINT,
   antigravityAcpArgs,
   antigravityEnvironment,
   antigravityIsolationVars,
@@ -37,6 +39,18 @@ export {
   prepareAntigravityProfile,
   type AntigravityProfilePaths,
 } from './profile.js'
+export {
+  AntigravityAuthController,
+  AntigravityAuthError,
+  readAntigravitySignInStatus,
+  type AntigravityAuthErrorCode,
+  type AntigravityLogin,
+  type AntigravityLoginPhase,
+  type AntigravityLoginResult,
+  type AntigravityLoginSnapshot,
+  type AntigravitySignInStatus,
+  type AntigravitySignOutResult,
+} from './login.js'
 
 /** The client this host introduces itself as to the CLI. */
 const CLIENT_INFO = { name: 'openmanager', title: 'OpenManager', version: '0.1.0' }
@@ -130,7 +144,7 @@ export const antigravity: AcpProviderConfig = {
     // eagerly: a profile with no sign-in answers at once, before a session.
     methodHints: ['oauth-personal'],
     tolerateAuthenticateFailure: false,
-    loginInstruction: 'Antigravity is not signed in. Run `agy acp --login` and retry.',
+    loginInstruction: `Antigravity is not signed in. ${ANTIGRAVITY_SIGN_IN_HINT}`,
     isAuthRequired: isAntigravitySignInRequired,
   },
   quirks: {},

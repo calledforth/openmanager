@@ -1,7 +1,7 @@
 /** What `antigravity acp --gemini-dir <profile> --app-data-dir antigravity-acp
  * --login` actually printed, recorded from the Antigravity CLI 1.5.21 Linux
  * x64 build in a headless container (no DISPLAY, no D-Bus) with the
- * environment `antigravity-login.ts` builds.
+ * environment `login.ts` builds.
  *
  * Only `client_id`, `code_challenge` and `state` were replaced, with stable
  * placeholders so tests do not churn; they are per-run values, not secrets.

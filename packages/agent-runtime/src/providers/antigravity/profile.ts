@@ -360,14 +360,19 @@ export function antigravityLoginCommand(input: {
   return `${assignments} ${shQuote(input.command)} ${args.map(shQuote).join(' ')}`
 }
 
-/** What the user is told when the profile is not signed in. */
+/** What the user is told when the profile is not signed in: the in-app
+ * sign-in first, the terminal command for a client too old to offer it. */
 export function antigravityLoginInstruction(input: {
   command: string
   geminiDir: string
   platform: NodeJS.Platform
 }): string {
   return (
-    'Antigravity is not signed in for OpenManager. In a terminal on the machine running ' +
-    `OpenManager, run: ${antigravityLoginCommand(input)} — then retry.`
+    `${ANTIGRAVITY_SIGN_IN_HINT} Or, in a terminal on the machine running OpenManager, run: ` +
+    `${antigravityLoginCommand(input)} — then retry.`
   )
 }
+
+/** Where the in-app sign-in lives. */
+export const ANTIGRAVITY_SIGN_IN_HINT =
+  'Sign in to Antigravity in Settings → Providers → Antigravity.'

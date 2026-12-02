@@ -1,0 +1,382 @@
+import {
+  PROVIDER_AUTH_CANCEL_CAPABILITY,
+  PROVIDER_AUTH_CHANGED_EVENT,
+  PROVIDER_AUTH_GET_CAPABILITY,
+  PROVIDER_AUTH_SIGN_OUT_CAPABILITY,
+  PROVIDER_AUTH_START_CAPABILITY,
+  PROVIDER_AUTH_SUBMIT_CAPABILITY,
+  ProviderAuthChangedEventSchema,
+  ProviderAuthCommandSchemas,
+  ProviderAuthResponseSchemas,
+  type CommandEnvelope,
+  type ErrorCode,
+  type EventEnvelope,
+  type ProviderAuthState,
+  type ProviderBootstrap,
+} from '@openmanager/protocol/node'
+import {
+  AntigravityAuthController,
+  AntigravityAuthError,
+  acpCommandBin,
+  antigravity,
+  antigravityLoginInstruction,
+  antigravityProfilePaths,
+  prepareAntigravityProfile,
+  providers,
+  readAntigravitySignInStatus,
+  resolveStateDir,
+  type AgentRuntime,
+  type AntigravityAuthErrorCode,
+  type AntigravityLogin,
+  type AntigravityLoginSnapshot,
+  type HostLogEntry,
+} from '@agentpack/runtime/node'
+import type { AuthenticatedClient } from './authorized-clients.ts'
+import type { CommandContext } from './command-context.ts'
+import type { Logger } from './logger.ts'
+
+/** The providers a client can sign in. Antigravity only: its CLI runs here
+ * and has no browser to open, so the link has to travel to the user. */
+const SIGN_IN_PROVIDER = 'antigravity'
+
+const COMMANDS = new Set<string>([
+  PROVIDER_AUTH_START_CAPABILITY,
+  PROVIDER_AUTH_SUBMIT_CAPABILITY,
+  PROVIDER_AUTH_CANCEL_CAPABILITY,
+  PROVIDER_AUTH_GET_CAPABILITY,
+  PROVIDER_AUTH_SIGN_OUT_CAPABILITY,
+])
+
+const errorResult = (requestId: string, code: ErrorCode, message: string) => ({
+  type: 'error' as const,
+  requestId,
+  error: { code, message },
+})
+
+/** The live connections sign-in states go to: each follower gets its own,
+ * with the link only for the client that started the sign-in. */
+export interface ProviderAuthSockets {
+  hasFollowers(topic: string): boolean
+  publishToFollowers(topic: string, build: (client: AuthenticatedClient) => EventEnvelope): void
+}
+
+/** The parts of the agent runtime a sign-in touches. */
+export type ProviderAuthRuntime = Pick<AgentRuntime, 'stopProviderRuntimes'> & {
+  health: Pick<AgentRuntime['health'], 'observeAuthenticated' | 'observeAuthRequired' | 'refresh'>
+}
+
+const ERROR_CODES: Record<AntigravityAuthErrorCode, ErrorCode> = {
+  busy: 'conflict',
+  not_waiting: 'conflict',
+  already_submitted: 'conflict',
+  invalid_code: 'validation',
+  not_active: 'not_found',
+  setup_failed: 'internal',
+  sign_out_failed: 'internal',
+}
+
+/**
+ * Signing a provider in to its account from any client (protocol
+ * `provider.auth.*`), for Antigravity: Google's own `agy acp --login` runs
+ * here against OpenManager's profile, its link goes to the client that asked,
+ * and the code that client pastes goes back to it.
+ *
+ * The rules that matter, all enforced here or by the socket before it:
+ * - Changing a sign-in needs `admin`; reading the state needs `read`.
+ * - The link goes only to the client that started the sign-in, and only that
+ *   client may answer it. Others see that a sign-in is running.
+ * - The binary and the profile are this environment's own configuration
+ *   (`ACP_ANTIGRAVITY_BIN`, else `agy`, else `antigravity`; the data
+ *   directory). Nothing a client sends names either.
+ * - Live Antigravity sessions are stopped before a sign-in or sign-out
+ *   replaces the credential they run on; each resumes on its next use.
+ * - The pasted code is never logged or audited, and nothing here reads the
+ *   stored token.
+ */
+export function createProviderAuth(deps: {
+  runtime: ProviderAuthRuntime
+  /** The environment's data directory; the profile lives under it. */
+  stateDir: string | undefined
+  sockets: () => ProviderAuthSockets
+  log: Logger
+  /** Injected by tests; one is built otherwise. */
+  controller?: AntigravityAuthController
+  /** The executable to run; `acpCommandBin` of the provider's config by default. */
+  binaryPath?: () => string
+  /** Whether Antigravity is configured on this environment. */
+  enabled?: boolean
+}) {
+  const enabled = deps.enabled ?? SIGN_IN_PROVIDER in providers
+  const paths = antigravityProfilePaths(resolveStateDir(deps.stateDir))
+  const hostLog = (entry: HostLogEntry) =>
+    deps.log(entry.level, entry.message, isFields(entry.data) ? entry.data : undefined)
+  const controller = deps.controller ?? new AntigravityAuthController({ log: hostLog })
+  const binaryPath = deps.binaryPath ?? (() => acpCommandBin(antigravity.command, process.env))
+
+  let login: AntigravityLogin | undefined
+  let owner: string | undefined
+  /** The last state with no flow running: a finished one, or a sign-out. */
+  let settled: AntigravityLoginSnapshot | undefined
+  let signedIn: boolean | null = null
+  let stopped = false
+  let announceScheduled = false
+  /** One start or sign-out at a time; the controller refuses overlaps too,
+   * but stopping sessions first must not race either. */
+  let busy: Promise<unknown> = Promise.resolve()
+
+  const refreshSignedIn = async () => {
+    signedIn = (await readAntigravitySignInStatus(paths.geminiDir)).signedIn
+  }
+
+  const stateFor = (clientId: string | undefined): ProviderAuthState => {
+    const snapshot = login?.snapshot() ?? settled
+    const mine = owner !== undefined && owner === clientId
+    if (!snapshot) {
+      return {
+        providerId: SIGN_IN_PROVIDER,
+        flowId: null,
+        phase: 'idle',
+        authorizationUrl: null,
+        redirectKind: null,
+        message: null,
+        detail: null,
+        deadline: null,
+        ownedByYou: false,
+        signedIn,
+      }
+    }
+    const running = !snapshot.result
+    const result = snapshot.result
+    return {
+      providerId: SIGN_IN_PROVIDER,
+      flowId: snapshot.loginId,
+      phase: snapshot.phase,
+      authorizationUrl: mine ? snapshot.authorizationUrl : null,
+      redirectKind: snapshot.redirectKind,
+      message: running && !mine ? 'Sign-in is in progress on another device.' : snapshot.message,
+      detail: result?.outcome === 'failed' ? (result.detail ?? null) : null,
+      deadline: snapshot.deadline,
+      ownedByYou: mine,
+      signedIn,
+    }
+  }
+
+  /** Coalesced to one announcement per turn of the event loop. */
+  const announce = () => {
+    if (announceScheduled || stopped) return
+    announceScheduled = true
+    setImmediate(() => {
+      announceScheduled = false
+      if (stopped) return
+      try {
+        const sockets = deps.sockets()
+        if (!sockets.hasFollowers(PROVIDER_AUTH_CHANGED_EVENT)) return
+        sockets.publishToFollowers(PROVIDER_AUTH_CHANGED_EVENT, (client) =>
+          ProviderAuthChangedEventSchema.parse({
+            type: 'event',
+            name: PROVIDER_AUTH_CHANGED_EVENT,
+            payload: { state: stateFor(client.clientId) },
+          }),
+        )
+      } catch (error) {
+        deps.log('error', 'provider sign-in state was not announced', { reason: String(error) })
+      }
+    })
+  }
+
+  const respond = (
+    name: keyof typeof ProviderAuthResponseSchemas,
+    requestId: string,
+    clientId: string,
+  ) =>
+    ProviderAuthResponseSchemas[name].parse({
+      type: 'response',
+      requestId,
+      payload: { state: stateFor(clientId) },
+    })
+
+  const refusal = (requestId: string, error: unknown) => {
+    if (error instanceof AntigravityAuthError) {
+      return errorResult(requestId, ERROR_CODES[error.code], error.message)
+    }
+    deps.log('error', 'provider sign-in failed', { reason: String(error) })
+    return errorResult(requestId, 'internal', 'Antigravity sign-in failed. Try again.')
+  }
+
+  /** Record a finished sign-in once, from whichever notices first: its own
+   * result, or the cancel that ended it. */
+  const settle = async (flow: AntigravityLogin) => {
+    if (login !== flow) return
+    settled = flow.snapshot()
+    login = undefined
+    await refreshSignedIn()
+    const result = settled.result
+    if (result?.outcome === 'signed_in') {
+      deps.runtime.health.observeAuthenticated(SIGN_IN_PROVIDER, 'oauth-personal')
+      // Re-check now rather than at the next interval, so a composer that
+      // refused Antigravity a moment ago offers it straight away.
+      void deps.runtime.health.refresh(SIGN_IN_PROVIDER, 'user').catch(() => undefined)
+      deps.log('info', 'antigravity signed in')
+    } else if (result) {
+      deps.log('info', 'antigravity sign-in ended', {
+        outcome: result.outcome,
+        ...(result.outcome === 'failed' ? { reason: result.reason } : {}),
+      })
+    }
+    announce()
+  }
+
+  const watch = (started: AntigravityLogin) => {
+    started.subscribe(() => announce())
+    void started.result.then(() => settle(started))
+  }
+
+  const start = async (requestId: string, context: CommandContext) => {
+    const existing = login
+    if (existing && !existing.snapshot().result) {
+      // Asking again from the same device shows the same link; from another,
+      // the sign-in is someone else's.
+      if (owner === context.clientId)
+        return respond(PROVIDER_AUTH_START_CAPABILITY, requestId, context.clientId)
+      return errorResult(
+        requestId,
+        'conflict',
+        'Antigravity sign-in is already in progress on another device.',
+      )
+    }
+    const stoppedSessions = await deps.runtime.stopProviderRuntimes(SIGN_IN_PROVIDER)
+    if (stoppedSessions > 0) {
+      deps.log('info', 'antigravity sessions stopped for sign-in', { count: stoppedSessions })
+    }
+    const started = await controller.startLogin({
+      geminiDir: paths.geminiDir,
+      binaryPath: binaryPath(),
+      baseEnv: process.env,
+      prepare: () => prepareAntigravityProfile({ paths, log: hostLog }),
+    })
+    login = started
+    owner = context.clientId
+    settled = undefined
+    watch(started)
+    deps.log('info', 'antigravity sign-in started', { clientId: context.clientId })
+    announce()
+    return respond(PROVIDER_AUTH_START_CAPABILITY, requestId, context.clientId)
+  }
+
+  const signOut = async (requestId: string, context: CommandContext) => {
+    const stoppedSessions = await deps.runtime.stopProviderRuntimes(SIGN_IN_PROVIDER)
+    const running = login
+    const result = await controller.signOut({
+      geminiDir: paths.geminiDir,
+      binaryPath: binaryPath(),
+      baseEnv: process.env,
+    })
+    // The controller cancelled a running sign-in first; its watcher must not
+    // put the cancellation back over the sign-out.
+    if (running && login === running) login = undefined
+    owner = undefined
+    settled = undefined
+    await refreshSignedIn()
+    deps.runtime.health.observeAuthRequired(
+      SIGN_IN_PROVIDER,
+      'Antigravity is not signed in for OpenManager.',
+      antigravityLoginInstruction({
+        command: binaryPath(),
+        geminiDir: paths.geminiDir,
+        platform: process.platform,
+      }),
+    )
+    deps.log('info', 'antigravity signed out', {
+      clientId: context.clientId,
+      via: result.via,
+      stoppedSessions,
+    })
+    announce()
+    return respond(PROVIDER_AUTH_SIGN_OUT_CAPABILITY, requestId, context.clientId)
+  }
+
+  /** Serialize starts and sign-outs; their answers stay theirs. */
+  const exclusive = <T>(task: () => Promise<T>): Promise<T> => {
+    const next = busy.then(task)
+    busy = next.catch(() => undefined)
+    return next
+  }
+
+  const handle = async (command: CommandEnvelope, context: CommandContext): Promise<unknown> => {
+    const { requestId } = command
+    if (!enabled) return errorResult(requestId, 'not_found', 'Provider not found.')
+    const schema =
+      ProviderAuthCommandSchemas[command.name as keyof typeof ProviderAuthCommandSchemas]
+    const parsed = schema.safeParse(command)
+    if (!parsed.success) {
+      return errorResult(requestId, 'validation', 'Invalid provider sign-in request.')
+    }
+    const payload = parsed.data.payload as { providerId: string; flowId?: string }
+    if (payload.providerId !== SIGN_IN_PROVIDER) {
+      return errorResult(requestId, 'not_found', 'This provider cannot be signed in from here.')
+    }
+    try {
+      switch (command.name) {
+        case PROVIDER_AUTH_GET_CAPABILITY: {
+          context.follow?.(PROVIDER_AUTH_CHANGED_EVENT)
+          await refreshSignedIn()
+          return respond(PROVIDER_AUTH_GET_CAPABILITY, requestId, context.clientId)
+        }
+        case PROVIDER_AUTH_START_CAPABILITY: {
+          context.follow?.(PROVIDER_AUTH_CHANGED_EVENT)
+          return await exclusive(() => start(requestId, context))
+        }
+        case PROVIDER_AUTH_SUBMIT_CAPABILITY: {
+          const current = login
+          if (!current || current.id !== payload.flowId || owner !== context.clientId) {
+            return errorResult(requestId, 'not_found', 'This sign-in is no longer active here.')
+          }
+          const { authorizationCode } = (parsed.data as { payload: { authorizationCode: string } })
+            .payload
+          current.submitCode(authorizationCode)
+          return respond(PROVIDER_AUTH_SUBMIT_CAPABILITY, requestId, context.clientId)
+        }
+        case PROVIDER_AUTH_CANCEL_CAPABILITY: {
+          // Any admin may cancel: a sign-in left open on a lost phone must not
+          // hold the provider until it times out.
+          const current = login
+          if (!current || current.id !== payload.flowId) {
+            return errorResult(requestId, 'not_found', 'This sign-in is no longer active here.')
+          }
+          await current.cancel()
+          await settle(current)
+          return respond(PROVIDER_AUTH_CANCEL_CAPABILITY, requestId, context.clientId)
+        }
+        case PROVIDER_AUTH_SIGN_OUT_CAPABILITY:
+          return await exclusive(() => signOut(requestId, context))
+      }
+    } catch (error) {
+      return refusal(requestId, error)
+    }
+    return undefined
+  }
+
+  return {
+    dispatch(command: CommandEnvelope, context: CommandContext): Promise<unknown> | undefined {
+      if (!COMMANDS.has(command.name)) return undefined
+      return handle(command, context)
+    },
+
+    /** What a provider entry says about signing it in. */
+    signInOf(providerId: string): ProviderBootstrap['signIn'] {
+      return enabled && providerId === SIGN_IN_PROVIDER ? { kind: 'google' } : undefined
+    },
+
+    /** Stop any running sign-in. For shutdown. */
+    async stop(): Promise<void> {
+      stopped = true
+      await controller.dispose()
+    },
+  }
+}
+
+export type ProviderAuthService = ReturnType<typeof createProviderAuth>
+
+function isFields(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
