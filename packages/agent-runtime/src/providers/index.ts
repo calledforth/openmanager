@@ -5,11 +5,14 @@ import type {
   ProviderCapabilities,
   ProviderId,
   ProviderNotice,
+  ProviderProblem,
   Question,
   SubtaskUpdate,
   TokenUsage,
   ToolCall,
   ToolCallUpdate,
+  UsageLimitObservation,
+  UsageLimitsResult,
 } from '@agentpack/contract'
 import type { AcpFormQuestionAdapter } from '../backends/acp/elicitation.js'
 import type { ExtensionHandlers, SubtaskAdapter } from '../backends/acp/extensions.js'
@@ -188,8 +191,62 @@ export type AcpSessionAdapter = {
   ) => Promise<acp.ReadTextFileResponse>
   /** A turn ended (its prompt answered or failed). */
   turnEnded?: () => void
+  /** A handshake response: `authenticate`, or a session's setup. For an
+   * agent that says something about the account there (the plan). May
+   * answer who is signed in, as health shows it (`ProbeResult.accountLabel`);
+   * only `authenticate`'s answer is used for that. */
+  handshake?: (
+    method: AcpHandshakeMethod,
+    response: Record<string, unknown>,
+    context: { stateDir: string },
+  ) => { accountLabel?: string } | undefined
+  /** Just before a prompt goes to the agent, inside the dispatch gate: a
+   * baseline of the agent's own record, so `turnOutcome` reads only what
+   * this turn added. Bounded (`TURN_START_TIMEOUT_MS`); a slow or failing
+   * one leaves no baseline and delays nothing further. */
+  turnStarting?: (turn: AcpTurnStart) => Promise<void> | void
+  /** After a turn's prompt answered, before it is reported complete: what
+   * the agent's own record of the turn says that its answer did not, such as
+   * a used-up quota reported as an ordinary reply and `end_turn`. The
+   * runtime bounds it (`TURN_OUTCOME_TIMEOUT_MS`) and aborts `signal` at the
+   * deadline or on a cancel; one that is slow, throws or answers nothing
+   * changes nothing about the turn, and it must leave no side effect once
+   * `signal` is aborted. */
+  turnOutcome?: (turn: AcpTurn) => Promise<AcpTurnOutcome | undefined>
   /** Native subagents whose work the agent keeps off the wire. */
   subtaskWatch?: AcpSubtaskWatch
+}
+
+export type AcpHandshakeMethod = 'authenticate' | 'session/new' | 'session/load' | 'session/resume'
+
+/** A turn about to be sent. */
+export type AcpTurnStart = {
+  sessionId: string
+  /** The model the turn runs on, as the session is set when it is sent. */
+  model?: { id: string; name?: string }
+  stateDir: string
+  signal: AbortSignal
+}
+
+/** A turn whose prompt has just answered. */
+export type AcpTurn = AcpTurnStart & {
+  stopReason: string | undefined
+}
+
+/** What `turnOutcome` found. */
+export type AcpTurnOutcome = {
+  /** Sent as `usage_limits_update`s, whatever else happens. */
+  usageLimits?: UsageLimitObservation[]
+  /** The turn did not do its work: it ends as a failure with this problem,
+   * after whatever it streamed. */
+  failure?: { message: string; problem: ProviderProblem }
+}
+
+/** How a provider reports its plan limits outside any session, for
+ * `ProbeRuntime.readUsageLimits`. Read in the throwaway probe, which never
+ * starts the ACP server for it. */
+export type AcpUsageLimits = {
+  read: (deps: ProviderCliDeps) => Promise<UsageLimitsResult>
 }
 
 /** What an `AcpSubtaskWatch` found: a subagent's record changed, or one
@@ -331,6 +388,8 @@ export type AcpProviderConfig = ProviderConfigBase & {
   cancel?: { awaitPromptMs: number }
   /** A cheap health check in place of the ACP handshake. */
   health?: AcpHealthCheck
+  /** The plan's usage limits, for a provider that can report them. */
+  usageLimits?: AcpUsageLimits
   /** Per-process wire quirks. Told the session's folder, where the host keeps
    * provider-private state (`resolveStateDir`; the runtime always says), and
    * the name of the MCP server the host serves its own tools as, when it does. */

@@ -35,6 +35,11 @@ import {
   PROVIDER_HEALTH_CAPABILITY,
   PROVIDER_PROBE_CAPABILITY,
   PROVIDER_LIMITS_REFRESH_CAPABILITY,
+  PROVIDER_AUTH_CANCEL_CAPABILITY,
+  PROVIDER_AUTH_GET_CAPABILITY,
+  PROVIDER_AUTH_SIGN_OUT_CAPABILITY,
+  PROVIDER_AUTH_START_CAPABILITY,
+  PROVIDER_AUTH_SUBMIT_CAPABILITY,
   PAIRING_CREATE_CAPABILITY,
   PAIRING_EXCHANGE_CAPABILITY,
   PAIRING_LIST_CAPABILITY,
@@ -99,6 +104,7 @@ import { readWorkspaceListing } from './db/composer-rows.ts'
 import { getSessionSummary, readThreadListing } from './db/session-store.ts'
 import { createLogger, resolveLogSink } from './logger.ts'
 import { createProviderLimits, openProviderLimitsStore } from './provider-limits.ts'
+import { createProviderAuth } from './provider-auth.ts'
 import { createProviderService } from './provider-service.ts'
 import { createRateLimiter } from './rate-limit.ts'
 import { createRequestGuard } from './request-guard.ts'
@@ -127,6 +133,11 @@ export const SERVER_CAPABILITIES = [
   PROVIDER_HEALTH_CAPABILITY,
   PROVIDER_PROBE_CAPABILITY,
   PROVIDER_LIMITS_REFRESH_CAPABILITY,
+  PROVIDER_AUTH_START_CAPABILITY,
+  PROVIDER_AUTH_SUBMIT_CAPABILITY,
+  PROVIDER_AUTH_CANCEL_CAPABILITY,
+  PROVIDER_AUTH_GET_CAPABILITY,
+  PROVIDER_AUTH_SIGN_OUT_CAPABILITY,
   PROVIDER_CATALOG_CAPABILITY,
   COMPOSER_PREFERENCES_SET_CAPABILITY,
   COMPOSER_MODEL_SET_CAPABILITY,
@@ -486,14 +497,21 @@ export async function startServer(config: ServerConfig) {
   let observeProviderCatalog: (providerId: string, result: RuntimeProviderBootstrap) => void = () =>
     undefined
   // Usage limits (CAL-242): Claude Code, read in a throwaway CLI in the most
-  // recent project (or the home directory before there is one), and Codex,
-  // read on its service process (CAL-266).
+  // recent project (or the home directory before there is one), Codex,
+  // read on its service process (CAL-266), and an ACP provider with a
+  // `usageLimits` route (Antigravity: what its sessions said).
   const providerLimitsStore = openProviderLimitsStore(config.dataDir)
   const providerLimits = createProviderLimits({
     providerIds: Object.keys(providers),
     supports: (providerId) => {
-      const kind = providers[providerId as keyof typeof providers]?.kind
-      return config.probeProviders === true && (kind === 'claude' || kind === 'codex')
+      const provider = providers[providerId as keyof typeof providers]
+      return (
+        config.probeProviders === true &&
+        (provider?.kind === 'claude' ||
+          provider?.kind === 'codex' ||
+          // An ACP provider that says how it reports them (Antigravity).
+          (provider?.kind === 'acp' && provider.usageLimits !== undefined))
+      )
     },
     read: (providerId) =>
       runtime.readUsageLimits({
@@ -511,12 +529,29 @@ export async function startServer(config: ServerConfig) {
   const stopLimitsHealth = runtime.health.onChange((providerId, report) =>
     providerLimits.observeHealth(providerId, report.health),
   )
+  // Antigravity's Google sign-in, run from any admin client (provider.auth.*).
+  const providerAuth = createProviderAuth({
+    runtime,
+    stateDir: config.dataDir,
+    // Read at each use: a grant narrowed mid-sign-in stops showing the link.
+    hasAdmin: (clientId) => clients.get(clientId)?.capabilities.includes('admin') ?? false,
+    // A new sign-in may be another account: its limits are read afresh.
+    onSignedIn: () => {
+      providerLimits.refresh('antigravity', 0)
+    },
+    sockets: () => {
+      if (!clientSockets) throw new Error('The socket server is not ready.')
+      return clientSockets
+    },
+    log,
+  })
   const providerService = createProviderService(
     runtime,
     providers,
     (providerId, result) => observeProviderCatalog(providerId, result),
     resolveWorkspace,
     (providerId) => providerLimits.get(providerId),
+    (providerId) => providerAuth.signInOf(providerId),
   )
   // Broader than provider health's `available`: an unprobed provider is still runnable, so an
   // explicit create only fails for a provider the server would reject anyway.
@@ -1084,6 +1119,7 @@ export async function startServer(config: ServerConfig) {
       threadService.dispatch(command, context) ??
       providerService.dispatch(command, context) ??
       providerLimits.dispatch(command) ??
+      providerAuth.dispatch(command, context) ??
       uploads.dispatch(command, context) ??
       filesystem.dispatch(command, context) ??
       messageSearch.dispatch(command) ??
@@ -1134,6 +1170,7 @@ export async function startServer(config: ServerConfig) {
     providerLimits.stop()
     providerService.stop()
     composerService.stop()
+    await providerAuth.stop()
     await runtime.shutdown()
     stopRetention()
     uploads.close()
@@ -1234,7 +1271,8 @@ export async function startServer(config: ServerConfig) {
         closePromise = Promise.all([
           socketClose,
           httpClose,
-          runtime.shutdown(),
+          // Before the runtime: a sign-in's CLI is a child like any other.
+          providerAuth.stop().then(() => runtime.shutdown()),
           threadService.stopTitles(),
           tunnel?.stop(),
         ]).then(() => {

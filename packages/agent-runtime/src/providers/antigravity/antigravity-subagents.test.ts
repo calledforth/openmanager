@@ -12,7 +12,7 @@ import {
   type FakeWire,
 } from '../../session/test-connection.js'
 import { isSpawnAgentCall, type AgentToolsHost } from '../../tools/agent-tools.js'
-import type { AcpProviderConfig } from '../index.js'
+import type { AcpProviderConfig, AcpSessionAdapter, AcpTurnOutcome } from '../index.js'
 import {
   ANTIGRAVITY_APP_DATA_DIR,
   antigravity,
@@ -96,7 +96,15 @@ const INVOKE = {
   rawInput: { TypeName: 'research', Role: 'Reader', Prompt: 'Read README.md' },
 }
 
-function build(wire: FakeWire = {}, agentTools?: AgentToolsHost) {
+function build(
+  wire: FakeWire = {},
+  agentTools?: AgentToolsHost,
+  options: {
+    /** Rewrite the adapter each process gets (to watch or hold its hooks). */
+    adapt?: (adapter: AcpSessionAdapter) => AcpSessionAdapter
+    awaitPromptMs?: number
+  } = {},
+) {
   const events: BackendEvent[] = []
   let endPrompt: (stopReason: string) => void = () => undefined
   const connections = new FakeConnectionFactory({
@@ -120,7 +128,18 @@ function build(wire: FakeWire = {}, agentTools?: AgentToolsHost) {
   const runtime = new AcpSessionRuntimeImpl(
     { threadId: 'thread-1', workspaceId: 'ws', cwd, providerId: 'antigravity' },
     {
-      config,
+      config: {
+        ...config,
+        ...(options.adapt
+          ? {
+              session: (context: Parameters<NonNullable<AcpProviderConfig['session']>>[0]) =>
+                options.adapt!(config.session!(context)),
+            }
+          : {}),
+        ...(options.awaitPromptMs !== undefined
+          ? { cancel: { awaitPromptMs: options.awaitPromptMs } }
+          : {}),
+      },
       host: {
         log: vi.fn(),
         onSessionTitle: vi.fn(),
@@ -550,5 +569,194 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
     })
     await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(1))
     await runtime.stop({ reason: 'disposed' })
+  })
+})
+
+/** Adapt a process's adapter so the test sees each time the runtime tells
+ * the watch a turn ended, and can hold `turnStarting`/`turnOutcome`. */
+function watched(hooks: {
+  turnStarting?: () => Promise<void>
+  turnOutcome?: (signal: AbortSignal) => Promise<AcpTurnOutcome | undefined>
+}) {
+  const ended: { cancelled: boolean }[] = []
+  const started: number[] = []
+  const adapt = (adapter: AcpSessionAdapter): AcpSessionAdapter => {
+    const watch = adapter.subtaskWatch!
+    return {
+      ...adapter,
+      ...(hooks.turnStarting ? { turnStarting: () => hooks.turnStarting!() } : {}),
+      ...(hooks.turnOutcome ? { turnOutcome: (turn) => hooks.turnOutcome!(turn.signal) } : {}),
+      subtaskWatch: {
+        ...watch,
+        turnStarted: () => {
+          started.push(Date.now())
+          watch.turnStarted?.()
+        },
+        turnEnded: (outcome) => {
+          ended.push(outcome)
+          return watch.turnEnded?.(outcome) ?? []
+        },
+      },
+    }
+  }
+  return { adapt, ended, started }
+}
+
+describe('how a turn ends, for the subagents it leaves running', () => {
+  const statusOf = (events: BackendEvent[], key: 'status' | 'background', value: unknown) =>
+    events.findIndex(
+      (event) =>
+        event.event === 'subtask_update' && (event.data as Record<string, unknown>)[key] === value,
+    )
+
+  it('a cancel before the prompt reaches agy (during turnStarting) tells the watch nothing', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const seen = watched({ turnStarting: () => held })
+    const harness = build({}, undefined, { adapt: seen.adapt })
+    await harness.runtime.start()
+    const turn = harness.prompt()
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(1))
+    await harness.runtime.cancel()
+    release()
+    await turn
+    expect(named(harness.events, 'prompt_completed')[0]?.data).toMatchObject({
+      stopReason: 'cancelled',
+    })
+    // No turn ever reached the watch, so no turn of it ended.
+    expect(seen.started).toHaveLength(0)
+    expect(seen.ended).toEqual([])
+    await harness.runtime.stop({ reason: 'disposed' })
+  })
+
+  it('a cancel before dispatch leaves an earlier background subagent alone', async () => {
+    let hold = false
+    let release!: () => void
+    const seen = watched({
+      turnStarting: () =>
+        hold ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve(),
+    })
+    const harness = build({}, undefined, { adapt: seen.adapt })
+    await harness.runtime.start()
+    const first = harness.prompt()
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(1))
+    await harness.agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    harness.end()
+    await first
+    expect(seen.ended).toEqual([{ cancelled: false }])
+    hold = true
+    const second = harness.prompt()
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(2))
+    await harness.runtime.cancel()
+    release()
+    await second
+    expect(seen.ended).toEqual([{ cancelled: false }])
+    expect(statusOf(harness.events, 'status', 'interrupted')).toBe(-1)
+    await harness.runtime.stop({ reason: 'disposed' })
+  })
+
+  it('a cancel while the outcome is read ends the read; the turn ended as agy said, once', async () => {
+    const seen = watched({
+      turnOutcome: (signal) =>
+        new Promise((resolve) => signal.addEventListener('abort', () => resolve(undefined))),
+    })
+    const harness = build({}, undefined, { adapt: seen.adapt })
+    await harness.runtime.start()
+    const turn = harness.prompt()
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(1))
+    await harness.agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    harness.end('end_turn')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await harness.runtime.cancel()
+    await turn
+    // agy answered before the cancel: its subagents run on.
+    expect(seen.ended).toEqual([{ cancelled: false }])
+    const background = statusOf(harness.events, 'background', true)
+    expect(background).toBeGreaterThanOrEqual(0)
+    expect(background).toBeLessThan(
+      harness.events.findIndex((event) => event.event === 'prompt_completed'),
+    )
+    await harness.runtime.stop({ reason: 'disposed' })
+  })
+
+  it('a cancel agy answers as cancelled tells the watch so, once, before the turn ends', async () => {
+    const seen = watched({})
+    const harness = build({}, undefined, { adapt: seen.adapt })
+    await harness.runtime.start()
+    const turn = harness.prompt()
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(1))
+    await harness.agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    await harness.runtime.cancel()
+    await turn
+    expect(seen.ended).toEqual([{ cancelled: true }])
+    await harness.runtime.stop({ reason: 'disposed' })
+  })
+
+  it('the cancel watchdog tells the watch once, as cancelled, before it ends the turn', async () => {
+    const seen = watched({})
+    const harness = build(
+      { prompt: () => new Promise(() => undefined), cancel: async () => ({}) },
+      undefined,
+      { adapt: seen.adapt, awaitPromptMs: 20 },
+    )
+    await harness.runtime.start()
+    void harness.prompt().catch(() => undefined)
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(1))
+    await harness.agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    await harness.runtime.cancel()
+    await vi.waitFor(() => expect(named(harness.events, 'process_exited')).toHaveLength(1))
+    expect(seen.ended).toEqual([{ cancelled: true }])
+    const told = statusOf(harness.events, 'background', true)
+    expect(told).toBeGreaterThanOrEqual(0)
+    expect(told).toBeLessThan(
+      harness.events.findIndex((event) => event.event === 'prompt_completed'),
+    )
+  })
+
+  it("a failure agy's own record reports leaves its subagents running, told before the error", async () => {
+    const seen = watched({
+      turnOutcome: async () => ({
+        failure: {
+          message: 'Quota used up',
+          problem: { code: 'usage_limit', message: 'Quota used up' } as never,
+        },
+      }),
+    })
+    const harness = build({}, undefined, { adapt: seen.adapt })
+    await harness.runtime.start()
+    const turn = harness.prompt()
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(1))
+    await harness.agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    harness.end('end_turn')
+    await expect(turn).rejects.toThrow('Quota used up')
+    expect(seen.ended).toEqual([{ cancelled: false }])
+    const background = statusOf(harness.events, 'background', true)
+    expect(background).toBeGreaterThanOrEqual(0)
+    expect(background).toBeLessThan(
+      harness.events.findIndex((event) => event.event === 'rpc_error'),
+    )
+    await harness.runtime.stop({ reason: 'disposed' })
+  })
+
+  it('stopped for a sign-in change, it follows nothing more against the old sign-in', async () => {
+    const seen = watched({})
+    const harness = build({}, undefined, { adapt: seen.adapt })
+    await harness.runtime.start()
+    const turn = harness.prompt()
+    await vi.waitFor(() => expect(named(harness.events, 'prompt_started')).toHaveLength(1))
+    await harness.agent().sessionUpdate({ sessionId: SESSION, update: INVOKE })
+    harness.end()
+    await turn
+    childStarted('call_1')
+    await vi.waitFor(() =>
+      expect(subtaskUpdates(harness.events)).toContainEqual(
+        expect.objectContaining({ providerTaskId: CHILD }),
+      ),
+    )
+    await harness.runtime.stop({ reason: 'credential_changed' })
+    const after = harness.events.length
+    childReported('after the sign-in changed')
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(harness.events.slice(after)).toEqual([])
   })
 })

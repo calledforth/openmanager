@@ -11,6 +11,7 @@ import {
   SERVER_SHUTDOWN_CLOSE_CODE,
   SERVER_SHUTDOWN_CLOSE_REASON,
   ProviderHealthChangedEventSchema,
+  ProviderAuthChangedEventSchema,
   ProviderLimitsChangedEventSchema,
   FLOW_POLICY,
   FragmentAssembler,
@@ -65,6 +66,7 @@ import {
   applyProviderBootstrap,
   applyProviderCatalog,
   applyProviderHealth,
+  applyProviderAuth,
   applyProviderLimits,
   applyPullRequestDetail,
   applyProviderProbe,
@@ -1046,6 +1048,13 @@ export function createWebSocketEnvironmentClient(
     if (renamed.success) {
       const { environment } = renamed.data.payload
       store.update((state) => applyEnvironment(state, environment))
+      return
+    }
+    // A provider's sign-in: a current reading, built for this connection.
+    const auth = ProviderAuthChangedEventSchema.safeParse(raw)
+    if (auth.success) {
+      const { state: next } = auth.data.payload
+      store.update((state) => applyProviderAuth(state, next))
       return
     }
     // Usage limits travel the same way: a current reading, broadcast.
@@ -2047,6 +2056,38 @@ export function createWebSocketEnvironmentClient(
       })
       store.update((state) => applyProviderLimits(state, payload.providerId, payload.limits))
       return payload.limits
+    },
+    async getProviderAuth(providerId) {
+      const { state: auth } = await request('provider.auth.get', { providerId })
+      store.update((state) => applyProviderAuth(state, auth))
+      return auth
+    },
+    async startProviderSignIn(providerId) {
+      const { state: auth } = await request('provider.auth.start', { providerId })
+      store.update((state) => applyProviderAuth(state, auth))
+      return auth
+    },
+    async submitProviderSignInCode(input) {
+      const { state: auth } = await request('provider.auth.submit', {
+        providerId: input.providerId,
+        flowId: input.flowId,
+        authorizationCode: input.authorizationCode,
+      })
+      store.update((state) => applyProviderAuth(state, auth))
+      return auth
+    },
+    async cancelProviderSignIn(input) {
+      const { state: auth } = await request('provider.auth.cancel', {
+        providerId: input.providerId,
+        flowId: input.flowId,
+      })
+      store.update((state) => applyProviderAuth(state, auth))
+      return auth
+    },
+    async signOutProvider(providerId) {
+      const { state: auth } = await request('provider.auth.sign_out', { providerId })
+      store.update((state) => applyProviderAuth(state, auth))
+      return auth
     },
     setComposerPreference: (input) =>
       composerWrite(

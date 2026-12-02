@@ -49,8 +49,11 @@ check's `agy --version` goes through `cmd.exe` the same way when `agy` is a `.cm
 - `geminiDir` = `<root>/.gemini`, passed as `--gemini-dir` and `GEMINI_HOME`.
 - `ANTIGRAVITY_APP_DATA_DIR` = `antigravity-cli`, passed as `--app-data-dir`: the CLI's own
   default. Under it are `settings.json`, the sign-in, conversations and logs. With this value the
-  ACP server and print mode (`agy -p`, which takes no `--app-data-dir`) read the same sign-in and
-  settings (verified under strace).
+  ACP server and print mode (`agy -p`, which takes no `--app-data-dir`) read the same sign-in file
+  and settings (verified under strace). Their environments are not identical: print mode runs
+  with `HOME` = `root`, so files the CLI keeps under `HOME` outside `.gemini` differ (on macOS its
+  `~/Library/Application Support/antigravity`; Linux keeps `XDG_CONFIG_HOME` and Windows keeps
+  `APPDATA` the user's, as sessions see them). See Usage limits.
 
 `stateDir` is `HostDeps.stateDir`: the environment server passes its data directory; a host that
 passes nothing gets `OPENMANAGER_DATA_DIR` or `~/.openmanager`, the server's own default, so a
@@ -125,9 +128,55 @@ every file the CLI may open.
   --login` with the isolation variables and `AGY_CLI_DISABLE_AUTO_UPDATE`, quoted for sh, or for
   PowerShell with each variable's previous value put back afterwards). Verified: the command prints a Google
   link and waits for the code. The environment server puts that instruction in the failed turn's
-  `detail`, the one place a client shows it (provider health is published without it). The in-app
-  sign-in change replaces this with a button; it should run against
-  `antigravityProfilePaths(stateDir).geminiDir` with `antigravityIsolationVars`.
+  `detail`, the one place a client shows it (provider health is published without it). The
+  instruction leads with the in-app sign-in (Settings → Providers → Antigravity); the command
+  stays for where the app cannot sign in (a device paired without `admin`, the desktop's legacy
+  Convex backend).
+
+## In-app sign-in
+
+Protocol v27 (`provider.auth.start`, `.submit`, `.cancel`, `.get`, `.sign_out`, the per-connection
+event `provider_auth_changed`, and `signIn: { kind: "google" }` on the provider entry). The server
+(`apps/server/src/provider-auth.ts`) runs `AntigravityAuthController` (`providers/antigravity/
+login.ts`, ported from T3 Code): `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-cli
+--login` in a throwaway directory with `antigravityEnvironment` (the sessions' own scrub and
+isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs` and
+`antigravityTokenPath`. There is no BROWSER helper (T3 Code's prints the link from a Python-era
+`webbrowser` call): 1.5.21's `--login` was seen to exec nothing, and the provider's scrub removes
+`BROWSER` anyway; the link the CLI prints on stdout is the one used.
+
+- The link is relayed only after strict validation (`login-url.ts`): `accounts.google.com`,
+  `/o/oauth2/auth`, the Antigravity code redirect, exactly one `state`. Anything else fails the
+  sign-in; nothing unvalidated reaches a client.
+- The pasted reply is the bare code, or the page URL with this sign-in's `state`. 1.5.21 does not
+  check `state` itself, so this is the only check that a reply belongs to this sign-in.
+- Success is exit 0 plus the token file existing; the file is never read. Recorded 1.5.21 output
+  is in `login.fixtures.ts`.
+- Sign-out runs the CLI's own ACP `logout` (advertised as `agentCapabilities.auth.logout`), then
+  removes any token file left. Without a usable CLI it removes them directly; 1.5.21's logout was
+  seen to remove exactly `antigravity-oauth-token` and `cache/acp-auth-state.json`.
+- Changing a sign-in needs `admin`, as linking the environment's account does; reading it needs
+  `read`. Only the client that started a sign-in gets its link and may answer it; any admin may
+  cancel it. One sign-in or sign-out at a time.
+- While the credential changes, Antigravity is held (`AgentRuntime.holdProvider`): from the code
+  being sent until the CLI is done, and for the whole of a sign-out. A session that tries to start
+  meanwhile fails its turn with "sign-in is changing; send again" (`ProviderHeldError`) instead of
+  starting on the account being replaced. Live sessions are stopped once held
+  (`stopProviderRuntimes`, reason `credential_changed`, which ends a turn in flight) and again
+  before the hold lifts; each resumes on its next use. Starting a sign-in stops nothing: until a
+  code goes the stored sign-in is untouched, and the card says that continuing replaces it.
+- When the token file is newly written (its write time moved; contents never read), whatever the
+  flow's outcome, health is marked authenticated, which clears an earlier auth failure, and
+  re-checked at once, and the usage limits are read again (they belong to the account, and a new
+  sign-in may be another one while health reads "signed in" before and after). Sign-out marks it
+  as needing sign-in. Both are told only after the hold is released, since the re-check and the
+  usage read run the CLI and a held provider refuses them.
+- A client re-reads the state on every reconnect, and on a `not_found` answer: the follow that
+  carries `provider_auth_changed` ends with the socket (a phone backgrounded while the user is in
+  the browser), and so does a sign-in when the server restarts.
+- The card says "Sign-in expired" when the token file exists but health says unauthenticated
+  (a revoked or expired sign-in), and offers Sign in.
+- The pasted code is never logged or audited (`authorizationCode` is a redacted key).
 
 ## Sessions
 
@@ -431,6 +480,126 @@ stops following a subagent that has shown no work for 30 minutes. With
 Antigravity as the parent, the "subagents finished" message is queued, never
 steered, and runs after the parent's turn.
 
+## Usage limits
+
+Only what the CLI says, and nothing that calls Google: no token is read and no endpoint is
+asked, from the CLI's files or otherwise. `usageLimits` on the config gives the environment's
+provider limits a route (`ProbeRuntime.readUsageLimits`), and two generic session-adapter hooks
+feed it:
+
+- **Plan (`handshake`).** `authenticate` and every session setup answer with
+  `_meta.antigravity.tier = { name, id, upgradeUri }` (read from the 1.5.21 binary's own type
+  information; `initialize` advertises it as `tier: true`). The name is remembered in
+  `<root>/openmanager-usage.json` and, on `authenticate`, given as the account
+  (`authenticated.accountLabel`), as Codex gives "ChatGPT Plus" without an email; the health
+  check repeats the remembered name, so it does not drop between sessions.
+- **Turn errors (`turnStarting`, `turnOutcome`).** agy reports every upstream failure, a
+  used-up quota among them, as an ordinary reply and `end_turn` (a quota also as `refusal`);
+  only its session log (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error
+  step last) says so. Just before each prompt is sent the log's last step is taken as the
+  turn's baseline (bounded to `TURN_START_TIMEOUT_MS`, 1 s; the prompt still counts as on its
+  way, so a Stop meanwhile keeps it from being sent); after the prompt answers, before
+  the turn is reported complete, the last step is read again (bounded to
+  `TURN_OUTCOME_TIMEOUT_MS`, 2 s). Only a step past the baseline is the turn's own, so an error
+  an earlier turn ended on, in this process or another (a restart, a resume, a cancelled turn),
+  is never reported again; without a baseline only the stop reason counts. A hook that is slow
+  or throws changes nothing about the turn; at its deadline, or when the user cancels while it
+  runs, its signal is aborted, it writes nothing, and the cancel does not reach the agent,
+  which has already answered. A turn the cancel watchdog already ended says nothing more.
+  - A quota error (any 429 or `RESOURCE_EXHAUSTED` that ended the turn, as T3 Code reads it,
+    except Google's own `reason:RATE_LIMIT_EXCEEDED`) ends the turn as `rpc_error` with
+    `problem.code: 'usage_limit'` and the reset the error names (a time with no zone is UTC; a
+    Go stack trace after the error is not read), and sends a `usage_limits_update` marking the
+    window of the model the turn was sent on (`model:<id>`, "Quota · <name>") limited, remembered
+    until that reset. The next turn on that model that adds steps and ends on no error releases
+    it. The turn's token usage is not carried: `rpc_error` has no place for it.
+  - `RATE_LIMIT_EXCEEDED` is `rate_limited` and leaves the limits alone.
+  - Any other error step fails the turn with the CLI's own message, bounded and stripped of
+    control characters (ported from T3 Code): `server_error` or `overloaded` for 5xx, to retry;
+    `unauthorized` asking to verify the Google account for `VALIDATION_REQUIRED` (the link's
+    origin and path only: its query carries a one-time flow token); a conversation
+    whose saved thinking signature the model rejects is said to be unable to go on; anything
+    else is `unknown` with a generic message.
+  - The reads are synchronous (`node:sqlite`), read-only, with a 100 ms busy timeout. The CLI
+    keeps these logs in WAL mode, where a reader never waits on its writes; the read-only open
+    may create the `-wal`/`-shm` files when the CLI has not. A log in rollback-journal mode under
+    a write lock would hold the read up to the busy timeout, then read as unreadable.
+- **Full read (`usageLimits.read`).** The CLI's own `/usage`, with the plan and every quota
+  not yet reset added; what sessions found alone when `/usage` cannot be asked (a CLI too old,
+  one that ran it as a prompt before, print mode not sharing the sign-in). With no sign-in file
+  the read fails, so the last reading stays up with its age. Turned off, it is `unsupported`: no
+  limits shown, rather than an empty reading that looks fresh.
+- **Memory.** The plan and remembered quotas live in `<root>/openmanager-usage.json`, stamped
+  with the token file's identity (inode and birth time: the CLI's in-place refreshes keep them, a
+  sign-out and sign-in does not). Another sign-in, or none, finds nothing remembered, so another
+  account never shows the previous one's plan. Limits: without a file-system birth time Node
+  reports the change time, so each refresh forgets the memory (safe); with a zero inode and no
+  birth time an account switch can go unseen by the stamp. `authenticate` or a session naming
+  another tier (name or id) drops the remembered quotas either way. A `/usage` read that shows quota left everywhere
+  drops quotas a turn hit before it.
+
+**The CLI's own `/usage`.** `agy -p "/usage" --output-format json --mode plan --print-timeout
+30s --settings '{"disableSlashCommands":false}'` answers without a turn (`{ groups: [{ name, buckets: [{ id, name, window,
+remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
+
+- **Same sign-in.** Print mode takes no `--gemini-dir` or `--app-data-dir`: it reads
+  `$HOME/.gemini/antigravity-cli/`, sign-in included (strace, 1.5.21, file token storage). That
+  is why sessions run with `--app-data-dir antigravity-cli`: ACP reads and its `logout` removes
+  `<geminiDir>/antigravity-cli/antigravity-oauth-token`, the file print mode signs in from
+  (strace), and `--login` saves to the app data folder (the binary's only token writer,
+  `fileTokenStorage`). The run is its own process with `HOME`/`USERPROFILE` = `root` and the
+  isolation variables, so it never sees the user's own `~/.gemini`, and runs only while that
+  token file is the sessions' (`printModeSharesSignIn`). The CLI's `~/.config/antigravity`
+  files stay the user's as sessions see them: `XDG_CONFIG_HOME` is kept on Linux and Windows
+  keeps `APPDATA`; on macOS that folder is under `HOME` and differs for the read.
+- **Never a project.** It runs in an empty folder of its own (`<root>/usage-cwd`), so no
+  project's `.agents`, skills or hooks are loaded and no workspace skill named `usage` can stand
+  in for the command. `--mode plan` (print mode honours `--mode` since 1.1.12; headless runs
+  otherwise start in Auto since 1.5.7) and `--print-timeout 30s` bound what a run could do.
+  `--settings '{"disableSlashCommands":false}'` overrides, for this run only, a user setting
+  that would send `/usage` to the model as text; `--disable-slash-commands` is never passed.
+- **Version gate.** Never on a CLI older than 1.5.8 (print-mode commands 1.1.11, `--mode` 1.1.12,
+  `--print-timeout` returning what it has 1.1.28, `--settings` named in the changelog from 1.5.8
+  on), a prerelease of it, or one whose version is unknown. A health check whose output is not a
+  bare version clears the remembered one, so a downgrade is seen. The version is what the health check's `agy
+  --version` printed (a bare `1.5.21`), run the same way (`versionCommand`, a Windows `.cmd`
+  through `cmd.exe`); the read asks again only when the health check has not run.
+- **Never as a prompt twice.** An envelope that reports a turn (`num_turns`, a
+  `conversation_id`, as numbers or strings) is a prompt. So is a run that never answered and left
+  a conversation log behind that none of our sessions owns, while none of our turns ran (a
+  subagent's log during a turn is not counted: any turn that started during the run, however
+  short, makes it not quiet). Either way `/usage` is refused for that CLI version, in the process
+  and in the memory across restarts, and logged as "/usage disabled: this CLI ran it as a
+  prompt". The memory must be writable for print mode to run at all, so a refusal can always
+  stick (fail closed).
+- **Sign-in prompts.** With a token that has expired or been revoked the CLI prints a Google
+  link and waits 60 s for a code. The run watches its output and stops at once, as not signed
+  in.
+- **Reading it.** Both numbers are `omitempty` in the CLI, so a used-up bucket omits them: a
+  bucket with no `remaining_fraction`, and no `remaining_amount` above zero, is used up
+  (limited). `remaining_amount` is accepted as a number or a string. A reset time is kept only
+  within a day back and 400 days ahead (Go's zero time is none). Data of any other shape is a
+  failed read, never "no plan limits"; `unavailable` is only the CLI saying the account has no
+  quota (an API key) or well-formed groups with no bucket that applies.
+- **Processes.** The run is a process group of its own on POSIX and is killed as a group, a
+  tree on Windows (`taskkill /T`), at its 45 s deadline, on a stop, at a sign-in prompt, and
+  after it exits (whatever it left running). It settles half a second after the CLI exits even
+  if a child holds its pipes, and by its deadline plus a grace whatever happens.
+- **Rate.** The provider limits' own: at most one read a minute, five minutes for a passive ask,
+  and only while signed in. `OPENMANAGER_ANTIGRAVITY_USAGE_READ` set to `0`, `false`, `off` or
+  `no` turns it off; it is on by default.
+
+Sharing the folder with live sessions, measured with strace:
+
+- The token is rewritten in place (`os.WriteFile`, no rename, no lock), as concurrent session
+  processes already do to each other; a `/usage` run adds at most one process a minute.
+- At start the CLI opens every conversation log to reconcile its summaries, taking only shared
+  read locks. The CLI keeps those logs in WAL mode with a 5 s busy timeout (`PRAGMA journal_mode =
+  WAL`, `_busy_timeout=5000` in the binary), so a reader does not block a session's writes. The
+  open is the CLI's own and cannot be tuned from here: a known, low risk.
+- `jetski_state.pbtxt` and other small state files are replaced by rename; a concurrent update
+  can lose the other's (onboarding and migration flags).
+
 ## Clients that predate the provider
 
 The wire carries provider ids as free strings, so no protocol change was needed and
@@ -442,9 +611,6 @@ since the server routes by the session's own provider. Updating the client fixes
 
 ## Not done here
 
-- Signing in from the app (a separate change; hook: `antigravityProfilePaths`,
-  `antigravityIsolationVars`, `antigravityAcpArgs` + `--login`, `ANTIGRAVITY_APP_DATA_DIR`).
-- Usage limits (a separate change; it can run print mode with `HOME` = `root`).
 - Title generation: every title would start the CLI; Antigravity is not offered there.
 - Work agy does with no prompt open: a command it kept running past a turn, and its reply when
   that ends or when a subagent reports back. The ACP runtime has no background-turn support yet,

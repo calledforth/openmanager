@@ -51,10 +51,13 @@ import type { RemoteAgentTools } from '../tools/agent-tools.js'
 import { OpenCodeQuestions, type OpenCodeQuestionRequest } from '../providers/opencode-questions.js'
 import {
   requireAcpConfig,
+  type AcpHandshakeMethod,
   type AcpPermissionQuestion,
   type AcpProviderConfig,
   type AcpSessionAdapter,
   type AcpSubtaskReport,
+  type AcpTurn,
+  type AcpTurnOutcome,
   type ProviderConfig,
 } from '../providers/index.js'
 import {
@@ -110,6 +113,13 @@ import {
   string,
   toolContent,
 } from './wire.js'
+
+/** How long a turn waits, after its prompt answered, for the adapter's
+ * `turnOutcome` (a read of the agent's own files). Past this the turn is
+ * reported as the agent answered it. */
+export const TURN_OUTCOME_TIMEOUT_MS = 2_000
+/** How long a prompt waits for the adapter's `turnStarting` before it is sent. */
+export const TURN_START_TIMEOUT_MS = 1_000
 
 /** What an ACP session runtime needs from the outside world.
  *
@@ -246,6 +256,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   private cancelBeforeDispatch = false
   /** The turn the cancel watchdog ended itself before replacing the process. */
   private abandonedTurn: Promise<unknown> | undefined
+  /** Where provider-private state lives (`resolveStateDir`). */
+  private readonly stateDir: string
+  /** The read of a finished turn's outcome in progress (`turnOutcome`). */
+  private outcomeRead: AbortController | undefined
   /** The catalog last handed to `models.remember`, to skip rewriting it. */
   private rememberedCatalog: string | undefined
   /** This process's view of the provider's wire quirks. */
@@ -297,10 +311,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       displayName !== undefined && deps.config.hostToolServerName === 'random'
         ? randomServerName(displayName)
         : displayName
+    // The one place provider-private state lives for this runtime: the
+    // adapter's context, every hook and the launch all use it.
+    this.stateDir = resolveStateDir(deps.host.stateDir)
     this.adapter =
       deps.config.session?.({
         cwd: spec.cwd,
-        stateDir: resolveStateDir(deps.host.stateDir),
+        stateDir: this.stateDir,
         ...(this.hostServerName !== undefined && displayName !== undefined
           ? { hostServerName: this.hostServerName, hostDisplayName: displayName }
           : {}),
@@ -695,12 +712,18 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const methodId = this.pickAuthMethod(methods)
     if (!methodId) return
     try {
-      await this.rpc(
+      const response = await this.rpc(
         'authenticate',
         this.timeouts.authenticateMs,
         this.connection().authenticate({ methodId }),
       )
-      this.emit(routeEvent(this.route(), undefined, 'lifecycle', 'authenticated', { methodId }))
+      const accountLabel = this.handshakeSaid('authenticate', response)?.accountLabel
+      this.emit(
+        routeEvent(this.route(), undefined, 'lifecycle', 'authenticated', {
+          methodId,
+          ...(accountLabel ? { accountLabel } : {}),
+        }),
+      )
     } catch (error) {
       const authError = this.authRequired(methods, errorMessage(error))
       if (!this.config.auth.tolerateAuthenticateFailure) throw authError
@@ -734,6 +757,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
               : this.connection().loadSession(request),
           ),
         )
+        this.handshakeSaid(method, response)
         const state = this.presentState(initialState(response))
         this.appliedCache.refresh(state.configOptions, method)
         this.emit(
@@ -790,6 +814,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       )
       const sessionId = string(response.sessionId)
       if (!sessionId) throw new Error('ACP session/new returned no sessionId')
+      this.handshakeSaid('session/new', response)
       const state = this.presentState(initialState(response))
       this.sessionIdValue = sessionId
       this.resumeCursorValue = this.spec.resumeCursor
@@ -835,7 +860,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
    * `models.remember`, when it has changed. */
   private rememberModels(): void {
     const remember = this.config.models?.remember
-    const stateDir = this.launch?.stateDir
+    const stateDir = this.stateDir
     if (!remember || !stateDir) return
     const listing = modelListingFromConfig(this.configOptions())
     if (!listing?.availableModels?.length) return
@@ -1057,6 +1082,11 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
           attachments: args.prompt.attachments,
         }),
       )
+      // The baseline is read while the prompt still counts as on its way, so
+      // a cancel meanwhile is held for it (`cancelBeforeDispatch`) and never
+      // sent to an agent that has nothing running.
+      const model = this.currentModel()
+      await this.turnStarting(sessionId, model)
       dispatched()
       // Cancelled before it reached the agent: it never does. The turn opens
       // and ends here, so whoever is waiting on it sees it cancelled.
@@ -1093,7 +1123,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       void settled.then(() => {
         if (this.inFlightPrompt === settled) this.inFlightPrompt = undefined
       })
-      return { inFlight, settled }
+      return { inFlight, settled, model }
     })
     if ('cancelled' in turn) {
       this.emit(
@@ -1107,6 +1137,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
       return
     }
+    let failure: AcpTurnOutcome['failure']
     try {
       let result: Record<string, unknown>
       try {
@@ -1119,18 +1150,32 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         throw error
       }
       // Already ended as cancelled by the cancel watchdog, which is replacing
-      // the process: an answer that still arrives must not end it twice.
+      // the process: an answer that still arrives must not end it twice, nor
+      // is its outcome read.
       if (this.abandonedTurn === turn.settled) return
+      const outcome = await this.turnOutcome(sessionId, string(result.stopReason), turn.model)
+      // The watchdog may also have ended it while the outcome was read.
+      if (this.abandonedTurn === turn.settled) return
+      // What the turn's end makes of the subagents still running, before the
+      // host hears it ended: stopped with it, or on in the background (a
+      // failure the agent's record found included: its subagents run on).
       this.subtasksAfterTurn(sessionId, string(result.stopReason) === 'cancelled')
-      const usage = this.adapter.usage
-        ? this.hook('usage', () => this.adapter.usage?.(result.usage))
-        : result.usage
-      this.emit(
-        routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
-          stopReason: string(result.stopReason),
-          ...(usage !== undefined ? { usage } : {}),
-        }),
-      )
+      for (const observation of outcome?.usageLimits ?? [])
+        this.emit(
+          routeEvent(this.route(), sessionId, 'session', 'usage_limits_update', observation),
+        )
+      failure = outcome?.failure
+      if (!failure) {
+        const usage = this.adapter.usage
+          ? this.hook('usage', () => this.adapter.usage?.(result.usage))
+          : result.usage
+        this.emit(
+          routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
+            stopReason: string(result.stopReason),
+            ...(usage !== undefined ? { usage } : {}),
+          }),
+        )
+      }
     } catch (error) {
       // The cancel watchdog already ended this turn as cancelled and is
       // replacing the process; the connection closing under it is that.
@@ -1142,6 +1187,101 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       this.hostToolCallIds.clear()
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
     }
+    if (failure) {
+      // The agent answered the prompt, but its own record says the turn
+      // failed (a used-up quota it reported as a reply): the turn ends as
+      // that failure, after whatever it streamed.
+      this.emit(
+        routeEvent(this.route(), sessionId, 'error', 'rpc_error', {
+          source: 'session/prompt',
+          message: failure.message,
+          problem: failure.problem,
+        }),
+      )
+      throw new Error(failure.message)
+    }
+  }
+
+  /** The model the session is set to, as `turnStarting`/`turnOutcome` name it. */
+  private currentModel(): AcpTurn['model'] {
+    const listing = modelListingFromConfig(this.configOptions())
+    const current = listing?.availableModels?.find((model) => model.id === listing.currentModelId)
+    if (!current) return undefined
+    return { id: current.id, ...(current.displayName ? { name: current.displayName } : {}) }
+  }
+
+  /** The adapter's `turnStarting`, bounded: it reads the agent's own files
+   * before the prompt is sent, and must not hold the turn up. */
+  private async turnStarting(sessionId: string, model: AcpTurn['model']): Promise<void> {
+    const start = this.adapter.turnStarting
+    const stateDir = this.stateDir
+    if (!start || !stateDir) return
+    await this.bounded('turnStarting', TURN_START_TIMEOUT_MS, undefined, (signal) =>
+      start({ sessionId, ...(model ? { model } : {}), stateDir, signal }),
+    )
+  }
+
+  /** The adapter's `turnOutcome`, bounded: it reads the agent's own files
+   * after the turn, and a slow disk or a failing read must cost the turn
+   * nothing but the wait. A cancel while it runs ends the wait instead of
+   * reaching an agent that has already answered (`cancel`). */
+  private async turnOutcome(
+    sessionId: string,
+    stopReason: string | undefined,
+    model: AcpTurn['model'],
+  ): Promise<AcpTurnOutcome | undefined> {
+    const read = this.adapter.turnOutcome
+    const stateDir = this.stateDir
+    if (!read || !stateDir) return undefined
+    const controller = new AbortController()
+    this.outcomeRead = controller
+    try {
+      return await this.bounded('turnOutcome', TURN_OUTCOME_TIMEOUT_MS, controller, (signal) =>
+        read({ sessionId, stopReason, ...(model ? { model } : {}), stateDir, signal }),
+      )
+    } finally {
+      if (this.outcomeRead === controller) this.outcomeRead = undefined
+    }
+  }
+
+  /** Run a hook against a deadline. Its signal aborts at the deadline (or
+   * when `controller` is aborted elsewhere), and an aborted hook's answer is
+   * not taken: the hook is told to leave no side effect after that. */
+  private async bounded<T>(
+    name: string,
+    ms: number,
+    controller: AbortController | undefined,
+    run: (signal: AbortSignal) => Promise<T> | T,
+  ): Promise<T | undefined> {
+    const abort = controller ?? new AbortController()
+    const timer = setTimeout(() => abort.abort(), ms)
+    timer.unref?.()
+    const aborted = new Promise<undefined>((resolve) => {
+      if (abort.signal.aborted) resolve(undefined)
+      abort.signal.addEventListener('abort', () => resolve(undefined), { once: true })
+    })
+    try {
+      const answer = await Promise.race([Promise.resolve().then(() => run(abort.signal)), aborted])
+      return abort.signal.aborted ? undefined : answer
+    } catch (error) {
+      if (!abort.signal.aborted) this.logHookFailure(name, error)
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      abort.abort()
+    }
+  }
+
+  /** A handshake response handed to the adapter's `handshake`. */
+  private handshakeSaid(
+    method: AcpHandshakeMethod,
+    response: unknown,
+  ): { accountLabel?: string } | undefined {
+    const stateDir = this.stateDir
+    if (!this.adapter.handshake || !stateDir) return undefined
+    return this.hook('handshake', () =>
+      this.adapter.handshake?.(method, object(response), { stateDir }),
+    )
   }
 
   async cancel(): Promise<void> {
@@ -1149,6 +1289,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     this.permissions.cancelThread(this.providerId, this.threadIdValue)
     this.interactions.cancelThread(this.providerId, this.threadIdValue)
     const inFlight = this.inFlightPrompt
+    // The agent already answered and the turn is only being read back
+    // (`turnOutcome`): there is nothing to cancel on the wire. The read is
+    // stopped and the turn reports what the agent said.
+    if (this.outcomeRead && !inFlight) {
+      this.outcomeRead.abort()
+      return
+    }
     // A prompt still on its way to the wire (applying config, waiting on the
     // gate) would otherwise reach the agent after this cancel and run to the
     // end. For an agent that waits for its prompt (`config.cancel`), it is

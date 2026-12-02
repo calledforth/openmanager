@@ -65,6 +65,8 @@ export function createProviderService(
   resolveWorkspace: WorkspaceRuntimeResolver = () => undefined,
   /** Usage limits, owned by `provider-limits.ts`; none by default. */
   limitsOf: (providerId: ProviderId) => ProviderLimits = () => NO_LIMITS,
+  /** Whether a client can sign the provider in (`provider-auth.ts`). */
+  signInOf: (providerId: ProviderId) => ProviderBootstrap['signIn'] = () => undefined,
 ) {
   const listeners = new Set<(event: ReturnType<typeof healthEvent>) => void>()
   const previous = new Map<ProviderId, ProviderHealth>()
@@ -87,13 +89,15 @@ export function createProviderService(
 
   const provider = (providerId: ProviderId): ProviderBootstrap => {
     const config = providerConfigs[providerId]
-    return {
+    const entry: ProviderBootstrap = {
       id: config.id,
       displayName: config.displayName,
       capabilities: publicCapabilities(config.capabilities),
       health: publicHealth(runtime.health.report(providerId)),
       limits: limitsOf(providerId),
     }
+    const signIn = signInOf(providerId)
+    return signIn ? { ...entry, signIn } : entry
   }
 
   return {

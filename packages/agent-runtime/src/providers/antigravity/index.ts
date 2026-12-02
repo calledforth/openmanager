@@ -10,6 +10,7 @@ import {
   rememberAntigravityCatalog,
 } from './models.js'
 import {
+  ANTIGRAVITY_SIGN_IN_HINT,
   antigravityAcpArgs,
   antigravityEnvironment,
   antigravityLoginInstruction,
@@ -28,11 +29,18 @@ import {
   normalizeAntigravityToolUpdate,
 } from './protocol.js'
 import { antigravitySubtaskFromTool } from './subagents.js'
+import {
+  antigravityHandshake,
+  createAntigravityTurnTracker,
+  readAntigravityUsage,
+} from './usage.js'
 
 export { ANTIGRAVITY_DEFAULT_MODEL } from './models.js'
 export { sameToolText } from './protocol.js'
+export { ANTIGRAVITY_USAGE_READ_ENV } from './usage.js'
 export {
   ANTIGRAVITY_APP_DATA_DIR,
+  ANTIGRAVITY_SIGN_IN_HINT,
   antigravityAcpArgs,
   antigravityEnvironment,
   antigravityIsolationVars,
@@ -43,6 +51,18 @@ export {
   prepareAntigravityProfile,
   type AntigravityProfilePaths,
 } from './profile.js'
+export {
+  AntigravityAuthController,
+  AntigravityAuthError,
+  readAntigravitySignInStatus,
+  type AntigravityAuthErrorCode,
+  type AntigravityLogin,
+  type AntigravityLoginPhase,
+  type AntigravityLoginResult,
+  type AntigravityLoginSnapshot,
+  type AntigravitySignInStatus,
+  type AntigravitySignOutResult,
+} from './login.js'
 
 /** The client this host introduces itself as to the CLI. */
 const CLIENT_INFO = { name: 'openmanager', title: 'OpenManager', version: '0.1.0' }
@@ -80,6 +100,7 @@ export function antigravitySessionAdapter(
 ): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
+  const turns = createAntigravityTurnTracker()
   const host =
     context.hostServerName !== undefined
       ? {
@@ -117,7 +138,13 @@ export function antigravitySessionAdapter(
         throw error
       }
     },
-    turnEnded: () => reads.reset(),
+    turnEnded: () => {
+      reads.reset()
+      turns.turnEnded()
+    },
+    handshake: antigravityHandshake,
+    turnStarting: turns.turnStarting,
+    turnOutcome: turns.turnOutcome,
     subtaskWatch: createAntigravityChildWatch({
       geminiDir: antigravityProfilePaths(resolveStateDir(context.stateDir)).geminiDir,
       ...options.childWatch,
@@ -166,7 +193,7 @@ export const antigravity: AcpProviderConfig = {
     // eagerly: a profile with no sign-in answers at once, before a session.
     methodHints: ['oauth-personal'],
     tolerateAuthenticateFailure: false,
-    loginInstruction: 'Antigravity is not signed in. Run `agy acp --login` and retry.',
+    loginInstruction: `Antigravity is not signed in. ${ANTIGRAVITY_SIGN_IN_HINT}`,
     isAuthRequired: isAntigravitySignInRequired,
   },
   // agy keeps running a command past its turn and may ask about it then.
@@ -194,6 +221,10 @@ export const antigravity: AcpProviderConfig = {
   },
   cancel: { awaitPromptMs: 10_000 },
   health: { via: 'cli', check: checkAntigravityVersion },
+  // The plan and any used-up quota, as sessions found them; never a
+  // process of its own unless the CLI's `/usage` can be trusted to read the
+  // same sign-in (./usage.ts).
+  usageLimits: { read: (deps) => readAntigravityUsage(deps) },
   session: (context) => antigravitySessionAdapter(context),
   // agy tells MCP servers apart by name only, and reads servers from many
   // places a project or plugin can add one to; a name drawn per process is

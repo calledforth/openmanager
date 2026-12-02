@@ -1,5 +1,11 @@
 import type * as acp from '@agentclientprotocol/sdk'
-import type { AuthMethod, ModelListing, ProviderId, ProviderSessionInfo } from '@agentpack/contract'
+import type {
+  AuthMethod,
+  ModelListing,
+  ProviderId,
+  ProviderSessionInfo,
+  UsageLimitsResult,
+} from '@agentpack/contract'
 import type { BackendEvent, BackendRoute } from '../backends/Backend.js'
 import { AuthRequiredError } from '../core/errors.js'
 import type { HostDeps } from '../host.js'
@@ -81,6 +87,10 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
   private readonly isAuthError: (error: unknown, phase: 'open' | 'turn') => boolean
   /** `auth.loginInstruction` as this process's launch put it. */
   private loginInstruction: string
+  /** The plan's limits, for a provider with a way to report them
+   * (`usageLimits`); absent otherwise, so it reads as unable to. Never
+   * starts the ACP server. */
+  readonly readUsageLimits?: () => Promise<UsageLimitsResult>
 
   constructor(
     private readonly spec: AcpProbeSpec,
@@ -90,6 +100,17 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
     this.timeouts = { ...DEFAULT_RUNTIME_TIMEOUTS, ...deps.config.timeouts, ...deps.timeouts }
     this.isAuthError = authRequiredBy(deps.config.auth.isAuthRequired)
     this.loginInstruction = deps.config.auth.loginInstruction
+    const usageLimits = deps.config.usageLimits
+    if (usageLimits) {
+      this.readUsageLimits = async () => {
+        this.cli.signal.throwIfAborted()
+        const read = usageLimits.read(this.cliDeps(this.spec.cwd))
+        this.cliReads.add(read)
+        const forget = (): void => void this.cliReads.delete(read)
+        read.then(forget, forget)
+        return read
+      }
+    }
   }
 
   /** The health check: the provider's cheap one when it has one (`health`),

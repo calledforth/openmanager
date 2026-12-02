@@ -17,6 +17,7 @@ import type {
   ProviderBootstrap,
   ProviderCatalogEntry,
   ProviderHealth,
+  ProviderAuthState,
   ProviderLimits,
   PullRequestDetail,
   PullRequestSummary,
@@ -1331,6 +1332,17 @@ export function applyProviderLimits(
   const provider = state.providers[providerId]
   if (!provider || sameJson(provider.limits, limits)) return state
   return { ...state, providers: { ...state.providers, [providerId]: { ...provider, limits } } }
+}
+
+/** A provider's sign-in state as the environment stated it: the whole state
+ * each time, so the newest statement simply replaces the held one. */
+export function applyProviderAuth(
+  state: EnvironmentState,
+  auth: ProviderAuthState,
+): EnvironmentState {
+  const held = state.providerAuth?.[auth.providerId]
+  if (held && sameJson(held, auth)) return state
+  return { ...state, providerAuth: { ...state.providerAuth, [auth.providerId]: auth } }
 }
 
 /** Where `state.pullRequestDetails` keeps a pull request. */

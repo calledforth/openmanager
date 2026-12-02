@@ -32,10 +32,27 @@ The profile lives in the environment server's data directory, under
 `--data-dir`, else `OPENMANAGER_DATA_DIR`, else `~/.openmanager`. Deleting the
 `providers/antigravity` folder signs OpenManager out.
 
-Until OpenManager can run the sign-in itself, do it from a terminal on the
-machine running the environment server. When you start a chat with Antigravity
-before signing in, the chat's error shows the exact command for your profile.
-With the default data directory on macOS and Linux it is:
+Sign in from OpenManager: **Settings → Providers → Antigravity → Sign in with
+Google** (web, desktop or phone). OpenManager runs `agy`'s own sign-in on the
+machine with the environment server and shows you its Google link. Open it in
+any browser, sign in, and paste the code the Antigravity page shows (or that
+page's address) back into OpenManager. When the code goes, and when you sign
+out, Antigravity's running chats stop and pick up again on their next message;
+a chat sent while the sign-in is changing asks you to send again in a moment.
+
+Signing in or out needs the **Admin** permission on the device you use. A
+phone paired with the Read only or Standard preset is told so; sign in from
+the computer the environment runs on, or pair the phone with Admin.
+
+**Sign out** in the same place removes OpenManager's sign-in (it runs `agy`'s
+own logout against OpenManager's profile). Your terminal's `agy` sign-in is
+not touched.
+
+Where the app cannot sign in for you (a device paired without Admin, or the
+desktop app on its legacy Convex backend), the same sign-in works from a
+terminal on the machine running the environment server. When you start a chat
+with Antigravity before signing in, the chat's error shows the exact command
+for your profile. With the default data directory on macOS and Linux it is:
 
 ```bash
 GEMINI_HOME=~/.openmanager/providers/antigravity/.gemini \
@@ -85,7 +102,37 @@ start a chat.
 - Your skills and `GEMINI.md`/`AGENTS.md` from `~/.gemini` are linked into the
   profile, so Antigravity sees them here too.
 
+## Usage limits
+
+The usage page and the sidebar show what Antigravity itself says:
+
+- **Your plan** ("Google AI Pro"), as Antigravity names it when it signs in
+  and opens a session. It is also shown as the signed-in account.
+- **A used-up quota.** When a turn stops because the model's quota is used
+  up, the turn ends with a usage-limit error that says when the quota resets,
+  and that model shows as limited (100%) on the usage page until then. The
+  next turn that runs on that model clears it.
+- **How much of each quota is left**, with its reset time, from Antigravity's
+  own `/usage`. OpenManager asks the CLI for it (`agy -p "/usage"`, which runs
+  no turn and leaves no conversation behind) at most once a minute, only when
+  you open the usage page or the sidebar asks, and only while the profile is
+  signed in. It runs in an empty folder of OpenManager's, never in one of your
+  projects. A CLI that ever answers it with a turn instead is not asked again
+  until it is updated.
+
+To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` (or `false`,
+`off`) in the environment server's environment; Antigravity then shows no
+usage limits, and a turn that runs out of quota still ends with that error.
+
+What is remembered (the plan, used-up quotas) belongs to the account that is
+signed in: signing in with another account starts afresh.
+
 ## Good to know
+
+- Antigravity reports a failed turn (a server error, a used-up quota, a request
+  to verify your Google account) as an ordinary reply. OpenManager reads
+  Antigravity's own record of the turn afterwards and ends such a turn with
+  that error, instead of letting it look finished.
 
 - So that only the profile's sign-in is used, Antigravity runs without your
   shell's Google credentials and Antigravity settings: `GEMINI_API_KEY`,
@@ -102,7 +149,6 @@ start a chat.
   so (with several running, on each, since Antigravity does not say which
   one asked).
 
-Not yet: signing in from the app, usage limits, and work Antigravity does on
-its own after its turn ends (a command it kept running, or its reply when a
-subagent reports back): that later reply is not shown, though a subagent's
-answer is on its card.
+Not yet: work Antigravity does on its own after its turn ends (a command it
+kept running, or its reply when a subagent reports back): that later reply is
+not shown, though a subagent's answer is on its card.

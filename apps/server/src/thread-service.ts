@@ -58,6 +58,7 @@ import {
   providers,
   ToolCallTracker,
   AuthRequiredError,
+  ProviderHeldError,
   SessionUnknownError,
   isSpawnAgentCall,
   providerSubtasksDetached,
@@ -4358,6 +4359,10 @@ export function createThreadService(
               action: 'sign_in',
               ...(error.loginHint ? { detail: error.loginHint } : {}),
             })
+          // The provider's sign-in is being changed (`holdProvider`): the
+          // turn did not start, and sending again once it is done works.
+          else if (error instanceof ProviderHeldError)
+            emitFailed(record, turn.turnId, 'provider_error', { detail: error.message })
           else emitFailed(record, turn.turnId)
           turn.state = active.interruptRequested ? 'interrupted' : 'failed'
           record.activeTurn = undefined
