@@ -294,9 +294,18 @@ export type AcpProviderConfig = ProviderConfigBase & {
    * MCP server the host serves its own tools as, when it does. */
   session?: (context: {
     cwd: string
+    /** The name the host's MCP server is served to this agent under, and
+     * the stable name the rest of the app knows it by (they differ under
+     * `hostToolServerName: 'random'`). */
     hostServerName?: string
+    hostDisplayName?: string
     stateDir?: string
   }) => AcpSessionAdapter
+  /** `'random'`: serve the host's MCP server to this agent under its name
+   * with a random suffix drawn per process, for an agent that tells servers
+   * apart only by name: no server configured in advance can then take or
+   * imitate it. Absent: its own name. */
+  hostToolServerName?: 'random'
   /**
    * Environment that lets the host's own MCP tools run without the agent
    * asking, for a provider that asks by configuration rather than for every
