@@ -211,3 +211,30 @@ describe('Antigravity child transcripts', () => {
     ).toEqual({ text: 'see sender=x', sender: 'abc-1' })
   })
 })
+
+describe('what one step keeps', () => {
+  it('bounds its text, its calls and their arguments', () => {
+    const step = parseTranscriptLine(
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        thinking: 't'.repeat(100_000),
+        content: 'c'.repeat(100_000),
+        error: 'e'.repeat(100_000),
+        tool_calls: Array.from({ length: 100 }, (_, index) => ({
+          name: `tool_${index}`,
+          args: Object.fromEntries(
+            Array.from({ length: 100 }, (__, key) => [`k${key}`, 'v'.repeat(50_000)]),
+          ),
+        })),
+      }),
+    )!
+    expect(step.thinking!.length).toBe(16_000)
+    expect(step.content!.length).toBe(32_000)
+    expect(step.error!.length).toBe(4_000)
+    expect(step.calls).toHaveLength(32)
+    const args = step.calls[0]!.args as Record<string, string>
+    expect(Object.keys(args)).toHaveLength(32)
+    expect(args.k0!.length).toBe(8_000)
+  })
+})

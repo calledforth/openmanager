@@ -1077,3 +1077,63 @@ describe('Antigravity child watch, as the re-review found it', () => {
     expect(JSON.stringify(work(revived))).toContain('Two.')
   })
 })
+
+describe('what a child transcript may hold in memory', () => {
+  it('skips a line too long to keep, whole, and reads on after it', async () => {
+    const { appendFileSync } = await import('node:fs')
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [LAUNCH_STEP])
+    const { launch, poll } = watch()
+    launch(launchTool('call_1'))
+    await poll()
+    const file = brain(CHILD, '.system_generated', 'logs', 'transcript.jsonl')
+    const huge = JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: 'X'.repeat(6 * 1024 * 1024),
+    })
+    // Written in pieces, as a long line grows, polled all along.
+    for (let at = 0; at < huge.length; at += 1024 * 1024) {
+      appendFileSync(file, huge.slice(at, at + 1024 * 1024))
+      for (let index = 0; index < 5; index++) await poll()
+    }
+    appendFileSync(
+      file,
+      '\n' +
+        JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: 'After it.' }) +
+        '\n',
+    )
+    const reports: AcpSubtaskReport[] = []
+    for (let index = 0; index < 30; index++) reports.push(...(await poll()))
+    const texts = work(reports).map((update) => JSON.stringify(update))
+    expect(texts.some((text) => text.includes('XXXX'))).toBe(false)
+    expect(texts.some((text) => text.includes('After it.'))).toBe(true)
+  })
+
+  it('assembles a long line under the bound across polls', async () => {
+    const { appendFileSync } = await import('node:fs')
+    child(CHILD, { callId: 'call_1' })
+    transcript(CHILD, [LAUNCH_STEP])
+    const { launch, poll } = watch()
+    launch(launchTool('call_1'))
+    await poll()
+    const file = brain(CHILD, '.system_generated', 'logs', 'transcript.jsonl')
+    appendFileSync(
+      file,
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        content: `${'y'.repeat(600_000)}!`,
+      }) + '\n',
+    )
+    const reports: AcpSubtaskReport[] = []
+    for (let index = 0; index < 6; index++) reports.push(...(await poll()))
+    const text = work(reports)
+      .map((update) => (update.content as { text?: string } | undefined)?.text ?? '')
+      .join('')
+    // Kept to what a chat shows of one message.
+    expect(text.length).toBeGreaterThan(30_000)
+    expect(text.length).toBeLessThan(40_000)
+  })
+})

@@ -352,6 +352,16 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   get exit(): SessionRuntimeExit | undefined {
     return this.exitValue
   }
+  /** Working with no prompt in flight: subagents its agent runs detached
+   * (Antigravity's) still at work in the background, which live in this
+   * process and end with it. Keeps the reaper and LRU eviction off it (an
+   * explicit stop still stops it); bounded by the watch giving up on one that
+   * shows no work. */
+  get busy(): boolean {
+    const watch = this.adapter.subtaskWatch
+    if (!watch?.background || this.exitValue) return false
+    return (this.hook('subtaskWatch.background', () => watch.background?.().length ?? 0) ?? 0) > 0
+  }
 
   rebindThread(threadId: ThreadId, workspaceId: string | undefined): void {
     const previous = this.threadIdValue
@@ -1317,7 +1327,9 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     if (awaitMs === undefined || !inFlight) return
     // Watched, not awaited: whoever cancelled is answered now, as on any
     // other agent, and the watch only acts if the turn never ends.
-    void this.replaceIfTurnOutlives(inFlight, awaitMs)
+    void this.replaceIfTurnOutlives(inFlight, awaitMs).catch((error: unknown) =>
+      this.logHookFailure('cancel.watchdog', error),
+    )
   }
 
   /** `session/cancel` is a notification: nothing says the turn stopped but
@@ -1347,13 +1359,19 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     // message queued behind it reopens the session on a new process.
     this.abandonedTurn = inFlight
     const sessionId = this.sessionIdValue
-    if (sessionId) this.subtasksAfterTurn(sessionId, true)
-    if (sessionId)
-      this.emit(
-        routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
-          stopReason: 'cancelled',
-        }),
-      )
+    // Nobody awaits this: a listener that throws must not keep the process
+    // from being replaced.
+    try {
+      if (sessionId) this.subtasksAfterTurn(sessionId, true)
+      if (sessionId)
+        this.emit(
+          routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
+            stopReason: 'cancelled',
+          }),
+        )
+    } catch (error) {
+      this.logHookFailure('cancel.watchdog', error)
+    }
     await this.stop({ reason: 'restart' }).catch(() => undefined)
   }
 
@@ -2314,11 +2332,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const watch = this.adapter.subtaskWatch
     if (!watch || this.subtaskPoll || this.exitValue) return
     if (this.hook('subtaskWatch.watching', () => watch.watching()) !== true) return
-    this.subtaskPoll = this.pollSubtasks(watch).finally(() => {
-      this.subtaskPoll = undefined
-      // A subagent tracked while the loop was finishing still needs one.
-      this.watchSubtasks()
-    })
+    this.subtaskPoll = this.pollSubtasks(watch)
+      .catch((error: unknown) => this.logHookFailure('subtaskWatch.loop', error))
+      .finally(() => {
+        this.subtaskPoll = undefined
+        // A subagent tracked while the loop was finishing still needs one.
+        this.watchSubtasks()
+      })
   }
 
   private async pollSubtasks(watch: NonNullable<AcpSessionAdapter['subtaskWatch']>) {
@@ -2343,7 +2363,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       // The process may have gone while the watch read: its exit already
       // ended every subagent, and nothing may say otherwise after it.
       if (this.exitValue) return
-      this.emitSubtaskReports(sessionId, reports)
+      // A listener that throws on one report must cost the loop nothing:
+      // it runs outside any caller that could catch it.
+      try {
+        this.emitSubtaskReports(sessionId, reports)
+      } catch (error) {
+        this.logHookFailure('subtaskWatch.emit', error)
+      }
     }
   }
 

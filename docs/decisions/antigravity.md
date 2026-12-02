@@ -429,7 +429,15 @@ stopped or killed.
   idle notice, `KILLED`); one that has done nothing for two minutes since is
   ended `interrupted`. Subagents of earlier turns are not touched. One still
   waiting on its approval never started and is ended. A process that exits
-  takes them with it, and the host ends their records on its exit.
+  takes them with it, and the host ends their records on its exit. While any
+  runs in the background the session's runtime reports itself `busy`, so the
+  registry neither reaps it for idleness nor evicts it for room (which would
+  end them); an explicit stop, a sign-in change and shutdown still stop it,
+  and the watch's own cut-off (no work for 30 minutes) bounds it. A host
+  listener that throws on one of their reports is logged; the follower goes
+  on. What a child's transcript keeps in memory is bounded: each step's text
+  and arguments as a chat shows them, 4 MB of steps a child, and a line longer
+  than 2 MB is skipped whole rather than held while it grows.
 - **More work.** A message the parent sends a settled child
   (`send_message`) shows in its transcript: the record runs again with that
   message as the run's prompt, and the next report settles it again; a

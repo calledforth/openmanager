@@ -93,9 +93,11 @@ start a chat.
   other MCP server whose name looks like it is shown with "(not OpenManager)"
   after the tool. A subagent of any provider (Antigravity included) can be
   started from here.
-- Antigravity's own subagents (`invoke_subagent`) and swarm workers: each is a
-  card in the chat with a page of its own showing what it does, and its
-  answer when it is done. Ones that keep running after Antigravity's turn
+- Antigravity's own subagents (`invoke_subagent`) and swarm workers: each call
+  that starts them is a card in the chat with a page of its own showing what
+  they do, and their answer when they are done. A call that starts several
+  (a batch, or `swarm add` with more workers) is one card, each worker's text
+  headed with its `@name`. Ones that keep running after Antigravity's turn
   ends carry on in the background, also when you stop the turn that started
   them (their records then say how they end). They cannot be stopped from the
   card (Antigravity offers no way to). Antigravity asks for their permissions

@@ -61,6 +61,11 @@ const TRANSCRIPT_TAIL_BYTES = 256 * 1024
 const POLL_TRANSCRIPT_BYTES = 512 * 1024
 /** Steps kept of one transcript; older ones have been shown already. */
 const MAX_STEPS = 4_000
+/** What those steps may hold together (each is itself bounded at parse). */
+const MAX_STEP_BYTES = 4 * 1024 * 1024
+/** The longest line waited for. A longer one is skipped whole, up to its
+ * newline, rather than held while it grows. */
+const MAX_LINE_BYTES = 2 * 1024 * 1024
 const MAX_MESSAGE_FILES = 256
 /** Child records parsed per parent per poll; the rest wait for the next. */
 const RECORDS_PER_POLL = 64
@@ -318,8 +323,13 @@ type Child = {
   /** Where the transcript was read to, and what of it is not a line yet. */
   offset: number
   partial: Buffer
+  /** Inside a line too long to keep: everything up to its newline goes. */
+  skipping: boolean
   file?: { ino: number; dev: number; size: number; mtimeMs: number }
   steps: Map<number, TranscriptStep>
+  /** Roughly what each kept step holds, and all of them together. */
+  stepBytes: Map<number, number>
+  keptBytes: number
   /** Steps up to here belong to a run that settled: shown, and let go of. */
   floor: number
   /** Entries already emitted, with what was said of each. */
@@ -443,7 +453,10 @@ export function createAntigravityChildWatch(
     prompt: launch?.prompt ?? '',
     offset: 0,
     partial: Buffer.alloc(0),
+    skipping: false,
     steps: new Map(),
+    stepBytes: new Map(),
+    keptBytes: 0,
     floor: -1,
     emitted: new Map(),
     activeAt: now(),
@@ -701,6 +714,7 @@ export function createAntigravityChildWatch(
     if (replaced || checked.size < child.offset) {
       from = Math.max(0, checked.size - TRANSCRIPT_TAIL_BYTES)
       partial = Buffer.alloc(0)
+      child.skipping = false
       midLine = from > 0
       if (midLine) from -= 1
     }
@@ -709,7 +723,16 @@ export function createAntigravityChildWatch(
     const read = await readManaged(root, segments, { from, max })
     if (!read) return false
     budget.bytes -= read.bytes.length
-    let bytes = Buffer.concat([partial, read.bytes])
+    let bytes = partial.length > 0 ? Buffer.concat([partial, read.bytes]) : read.bytes
+    if (child.skipping) {
+      // The rest of a line too long to keep: up to its newline, it goes.
+      const newline = bytes.indexOf(0x0a)
+      if (newline === -1) bytes = Buffer.alloc(0)
+      else {
+        bytes = bytes.subarray(newline + 1)
+        child.skipping = false
+      }
+    }
     if (midLine) {
       // Read from one byte before the tail: a newline there means the tail
       // starts on a line; otherwise its first line is cut and left out.
@@ -718,7 +741,11 @@ export function createAntigravityChildWatch(
     }
     const end = bytes.lastIndexOf(0x0a)
     const whole = end === -1 ? Buffer.alloc(0) : bytes.subarray(0, end + 1)
-    child.partial = Buffer.from(end === -1 ? bytes : bytes.subarray(end + 1))
+    const rest = end === -1 ? bytes : bytes.subarray(end + 1)
+    if (rest.length > MAX_LINE_BYTES) {
+      child.partial = Buffer.alloc(0)
+      child.skipping = true
+    } else child.partial = Buffer.from(rest)
     child.offset = read.from + read.bytes.length
     const caughtUp = child.offset >= read.info.size
     child.file = {
@@ -732,12 +759,26 @@ export function createAntigravityChildWatch(
     for (const line of whole.toString('utf8').split('\n')) {
       const step = parseTranscriptLine(line)
       if (!step || step.index <= child.floor) continue
+      const size =
+        (step.thinking?.length ?? 0) +
+        (step.content?.length ?? 0) +
+        (step.error?.length ?? 0) +
+        JSON.stringify(step.calls).length
+      child.keptBytes += size - (child.stepBytes.get(step.index) ?? 0)
+      child.stepBytes.set(step.index, size)
       child.steps.set(step.index, step)
       changed = true
     }
-    if (child.steps.size > MAX_STEPS) {
+    if (child.steps.size > MAX_STEPS || child.keptBytes > MAX_STEP_BYTES) {
+      // The oldest go first: they have been shown already.
       const oldest = [...child.steps.keys()].sort((left, right) => left - right)
-      for (const index of oldest.slice(0, child.steps.size - MAX_STEPS)) child.steps.delete(index)
+      for (const index of oldest) {
+        if (child.steps.size <= MAX_STEPS && child.keptBytes <= MAX_STEP_BYTES) break
+        if (child.steps.size === 1) break
+        child.keptBytes -= child.stepBytes.get(index) ?? 0
+        child.stepBytes.delete(index)
+        child.steps.delete(index)
+      }
     }
     if (changed) child.activeAt = now()
     return changed
@@ -940,6 +981,8 @@ export function createAntigravityChildWatch(
       inboxes.get(task.parentId)?.bySender.delete(child.conversationId)
       child.floor = Math.max(child.floor, ...child.steps.keys())
       child.steps.clear()
+      child.stepBytes.clear()
+      child.keptBytes = 0
       child.emitted.clear()
     }
     const cancelled = task.children.length > 0 && task.children.every((child) => child.killed)
@@ -1153,7 +1196,7 @@ export function createAntigravityChildWatch(
     watching: () => [...tasks.values()].some((task) => live(task) || revivable(task)),
     background: () =>
       [...tasks.values()]
-        .filter((task) => live(task) && task.background && task.children.length > 0)
+        .filter((task) => task.state === 'running' && task.background)
         .map((task) => task.taskId),
     poll,
     turnStarted: () => {

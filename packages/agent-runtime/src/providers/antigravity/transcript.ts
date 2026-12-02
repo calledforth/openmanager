@@ -25,8 +25,23 @@ export type TranscriptStep = {
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
+/** What one step keeps of what agy wrote, so a step held in memory stays
+ * small whatever its line was: text cut to what a chat shows of it. */
+const KEPT = { thinking: 16_000, content: 32_000, error: 4_000, arg: 8_000, args: 32, calls: 32 }
+const kept = (value: string | undefined, limit: number) =>
+  value === undefined || value.length <= limit ? value : value.slice(0, limit)
+
+function keptArgs(args: unknown): unknown {
+  if (!isRecord(args)) return args
+  return Object.fromEntries(
+    Object.entries(args)
+      .slice(0, KEPT.args)
+      .map(([key, value]) => [key, typeof value === 'string' ? kept(value, KEPT.arg) : value]),
+  )
+}
+
 /** A line agy wrote, or undefined for anything else (a torn last line, a
- * line of another shape). Never throws. */
+ * line of another shape). Never throws. What it keeps is bounded (`KEPT`). */
 export function parseTranscriptLine(line: string): TranscriptStep | undefined {
   if (!line.trim()) return undefined
   let raw: unknown
@@ -41,19 +56,25 @@ export function parseTranscriptLine(line: string): TranscriptStep | undefined {
   if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || !type)
     return undefined
   const calls = Array.isArray(raw.tool_calls)
-    ? raw.tool_calls.flatMap((call) =>
-        isRecord(call) && typeof call.name === 'string' && call.name.trim()
-          ? [{ name: call.name.trim(), args: call.args }]
-          : [],
-      )
+    ? raw.tool_calls
+        .slice(0, KEPT.calls)
+        .flatMap((call) =>
+          isRecord(call) && typeof call.name === 'string' && call.name.trim()
+            ? [{ name: call.name.trim().slice(0, 200), args: keptArgs(call.args) }]
+            : [],
+        )
     : []
+  const status = kept(text(raw.status), 64)
+  const thinking = kept(text(raw.thinking), KEPT.thinking)
+  const content = kept(text(raw.content), KEPT.content)
+  const error = kept(text(raw.error), KEPT.error)
   return {
     index,
-    type,
-    ...(text(raw.status) !== undefined ? { status: text(raw.status) } : {}),
-    ...(text(raw.thinking) !== undefined ? { thinking: text(raw.thinking) } : {}),
-    ...(text(raw.content) !== undefined ? { content: text(raw.content) } : {}),
-    ...(text(raw.error) !== undefined ? { error: text(raw.error) } : {}),
+    type: type.slice(0, 64),
+    ...(status !== undefined ? { status } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+    ...(content !== undefined ? { content } : {}),
+    ...(error !== undefined ? { error } : {}),
     calls,
   }
 }
