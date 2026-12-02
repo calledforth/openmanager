@@ -14,7 +14,9 @@ questions and permission prompts, and pick up where you left off, from any devic
  ┌──────────────────┐   WebSocket   ┌─────────────────────────┐
  │  OpenManager UI  │ ────────────▶ │  Environment server     │──▶ OpenCode
  └──────────────────┘               │  (Node, SQLite)         │──▶ Cursor
-                                    └─────────────────────────┘──▶ Claude Code
+                                    │                         │──▶ Claude Code
+                                    │                         │──▶ Codex
+                                    └─────────────────────────┘──▶ Google Antigravity
 ```
 
 - The **environment server** runs on the machine where your code lives. It owns

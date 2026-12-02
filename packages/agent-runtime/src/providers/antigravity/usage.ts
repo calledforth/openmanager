@@ -352,14 +352,11 @@ export function createAntigravityTurnTracker(
       if (turn.signal.aborted) return undefined
       const errorText = step?.errorText
       const error = errorText !== undefined ? antigravityTurnError(errorText, at) : undefined
+      // Only an error step says the quota ran out: a `refusal` stop reason on
+      // its own may be the model declining, and ends the turn as it is.
       const observation =
-        error?.quota?.kind === 'quota' || (!error && turn.stopReason === 'refusal')
-          ? antigravityQuotaObservation({
-              stopReason: 'refusal',
-              ...(errorText ? { errorText } : {}),
-              nowMs: at,
-              window,
-            })
+        error?.quota?.kind === 'quota' && errorText
+          ? antigravityQuotaObservation({ errorText, nowMs: at, window })
           : undefined
       if (observation) {
         updateAntigravityUsageMemory(turn.stateDir, (memory) => ({
@@ -368,12 +365,7 @@ export function createAntigravityTurnTracker(
         }))
         return {
           usageLimits: [observation],
-          failure: error
-            ? { message: error.message, problem: error.problem }
-            : {
-                message: 'You have reached your Antigravity quota for this model.',
-                problem: { code: 'usage_limit' },
-              },
+          failure: { message: error!.message, problem: error!.problem },
         }
       }
       if (error) return { failure: { message: error.message, problem: error.problem } }
@@ -483,6 +475,12 @@ export async function readAntigravityUsage(
     }
   }
   if (!(options.sharesSignIn ?? printModeSharesSignIn)(geminiDir)) return fromMemory()
+  // A Windows `.cmd`/`.bat` shim runs through `cmd.exe`, which cannot carry
+  // the `--settings` JSON's quotes intact (`windowsShellArg` refuses them).
+  // Without that override `/usage` could reach the model as a prompt, so
+  // such an install has no full read: quietly, not a failure every refresh.
+  if (platform === 'win32' && versionCommand(deps.command, platform, env)[2])
+    return { outcome: 'unsupported' }
 
   const run = options.run ?? (deps.execFile ? runnerFromExecFile(deps.execFile) : runPrint)
   const command = (args: readonly string[]) => versionCommand(deps.command, platform, env, args)
@@ -558,10 +556,14 @@ export async function readAntigravityUsage(
         ? 'this CLI ran it as a prompt'
         : 'a run left a conversation behind, as a prompt does'
       refusedVersions.add(version ?? 'unknown')
-      updateAntigravityUsageMemory(stateDir, (current) => ({
-        ...current,
-        printRefused: { version: version ?? 'unknown', reason, at: now() },
-      }))
+      // Only the CLI's own word (a turn in its envelope) is kept across
+      // restarts. A conversation log that appeared may be a detached
+      // subagent's, so it stops `/usage` for this process only.
+      if (prompted)
+        updateAntigravityUsageMemory(stateDir, (current) => ({
+          ...current,
+          printRefused: { version: version ?? 'unknown', reason, at: now() },
+        }))
       deps.log({
         scope: 'acp',
         level: 'warn',

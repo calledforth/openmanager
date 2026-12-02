@@ -78,6 +78,9 @@ const REMOVED_KEYS = new Set([
   'GEMINI_HOME',
   'BROWSER',
   'PYTHONUNBUFFERED',
+  // Endpoint overrides the binary reads: the profile talks to Google's own.
+  'CLOUD_CODE_URL',
+  'GOOGLE_GEMINI_BASE_URL',
 ])
 
 /** The variables that keep the CLI on the isolated profile, whatever the
@@ -367,20 +370,35 @@ export function antigravityLoginCommand(input: {
     ...antigravityIsolationVars(input.geminiDir),
     AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
   })
+  // What a session runs without (`antigravityEnvironment`) is cleared for the
+  // login too, so the shell's own Google credentials and agy settings
+  // (`GEMINI_API_KEY`, `AGY_ADC_AUTH`, ...) cannot sign the profile in
+  // another way than a session would read it.
+  const removed = [...REMOVED_KEYS].filter((key) => !vars.some(([name]) => name === key))
+  const prefixes = REMOVED_PREFIXES.map((prefix) => prefix.replace(/_$/, '')).join('|')
   if (input.platform === 'win32') {
     // PowerShell has no per-command environment: each variable's value is
-    // saved, set for the login, and put back after (a real SSH session's
-    // `SSH_CONNECTION` included), so the window is left as it was.
-    const names = vars.map(([key]) => psQuote(key)).join(',')
+    // saved, cleared or set for the login, and put back after (a real SSH
+    // session's `SSH_CONNECTION` included), so the window is left as it was.
+    const names = [...removed, ...vars.map(([key]) => key)].map(psQuote).join(',')
     const assignments = vars.map(([key, value]) => `$env:${key}=${psQuote(value)}`).join('; ')
     return (
-      `$omSaved = @{}; foreach ($k in ${names}) { $omSaved[$k] = [Environment]::GetEnvironmentVariable($k) }; ` +
+      `$omSaved = @{}; ` +
+      `foreach ($k in @(${names}) + @(Get-ChildItem env: | Where-Object { $_.Name -match '^(${prefixes})_' } | ForEach-Object { $_.Name })) ` +
+      `{ if (-not $omSaved.ContainsKey($k)) { $omSaved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null) } }; ` +
       `${assignments}; try { & ${psQuote(input.command)} ${args.map(psQuote).join(' ')} } ` +
       `finally { foreach ($k in $omSaved.Keys) { [Environment]::SetEnvironmentVariable($k, $omSaved[$k]) } }`
     )
   }
+  // A subshell, so the terminal keeps its variables: the removed ones unset
+  // (by name, and every `AGY_*`/`GOOGLE_CLOUD_*` the shell exports), then
+  // the profile's set for the one command.
   const assignments = vars.map(([key, value]) => `${key}=${shQuote(value)}`).join(' ')
-  return `${assignments} ${shQuote(input.command)} ${args.map(shQuote).join(' ')}`
+  return (
+    `(unset ${removed.join(' ')}; ` +
+    `for v in $(env | awk -F= '/^(${prefixes})_/ { print $1 }'); do unset "$v"; done; ` +
+    `${assignments} exec ${shQuote(input.command)} ${args.map(shQuote).join(' ')})`
+  )
 }
 
 /** What the user is told when the profile is not signed in (a failed turn's

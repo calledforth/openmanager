@@ -78,7 +78,9 @@ links need elevation). Linking is best effort and logged.
 replace the environment outright, so variables can be taken away). It drops, in any letter case,
 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_*`,
 `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_GENAI_USE_ENTERPRISE`, `GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`, `CLOUDSDK_CONFIG`,
-`GEMINI_HOME`, `BROWSER` and **every `AGY_*`**. That last one is not tidiness: verified with
+`GEMINI_HOME`, `BROWSER`, the endpoint overrides `CLOUD_CODE_URL` and `GOOGLE_GEMINI_BASE_URL`
+(both named in the 1.5.21 binary's strings; the profile talks to Google's own endpoints), and
+**every `AGY_*`**. That last one is not tidiness: verified with
 1.5.21, `AGY_ADC_AUTH=1` runs the CLI on the user's gcloud Application Default Credentials (their
 own billing), and the `AGY_LLM_GATEWAY_*` family runs it through a gateway with no Google sign-in
 at all. Then it adds `antigravityIsolationVars(geminiDir)`:
@@ -125,8 +127,14 @@ every file the CLI may open.
   method; -32000 alone is JSON-RPC's generic server error), or, while the session opens, -32603 starting "No browser is available here". Both become
   `AuthRequiredError`, whose `loginHint` is the exact command that signs the profile in
   (`antigravityLoginCommand`: `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-cli
---login` with the isolation variables and `AGY_CLI_DISABLE_AUTO_UPDATE`, quoted for sh, or for
-  PowerShell with each variable's previous value put back afterwards). Verified: the command prints a Google
+--login` with the isolation variables and `AGY_CLI_DISABLE_AUTO_UPDATE`). It also clears what a
+  session runs without, so a shell's `GEMINI_API_KEY` or `AGY_ADC_AUTH` cannot sign the profile in
+  another way: for sh, a subshell that `unset`s the fixed names and every exported
+  `AGY_*`/`GOOGLE_CLOUD_*` (found with `env | awk`), then sets the variables and `exec`s the CLI,
+  leaving the terminal as it was (checked with sh, dash and bash, and by a unit test that runs it in
+  `/bin/sh`); for PowerShell, each of those variables (fixed names, and `Get-ChildItem env:`
+  matches) is saved and cleared, the isolation ones set, and every one put back in a `finally`.
+  The PowerShell form is checked by its text only: no PowerShell was available to run it. Verified: the command prints a Google
   link and waits for the code. The environment server puts that instruction in the failed turn's
   `detail`, the one place a client shows it (provider health is published without it). The
   instruction leads with the in-app sign-in (Settings → Providers → Antigravity); the command
@@ -195,7 +203,13 @@ isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs`
   and agy decides what stays in the workspace. agy has nothing that allows everything, so **Full
   access** (`yolo`) is an `emulatedModes` entry: agy runs `default`, the composer shows Full
   access, and the runtime allows every permission request agy raises. Never a question agy asks
-  the user (below), and an agent-initiated switch to another mode (plan) ends the emulation. An
+  the user (below), and an agent-initiated switch to another mode (plan) ends the emulation,
+  whichever way agy reports it: `current_mode_update`, a `config_option_update` whose mode
+  option has moved, or a current-value change noted on the mode option (one helper,
+  `noteAgentMode`). When the runtime answers a request itself (Full access, host tools) it selects
+  `allow_once` only; with none offered the user is asked, so nothing it approves outlives the call.
+  Picking `allow_always` instead is a per-provider opt-in (`quirks.autoAllowAlways`), which only
+  Cursor sets, keeping its host-tool approvals as they were. An
   earlier draft also emulated "accept edits" over `default`, approving any edit kind; it is gone,
   because it approved edits outside the workspace and duplicated agy's own mode.
 - **Permissions.** A request whose tool call id starts with `interaction_` is agy asking a
@@ -205,7 +219,9 @@ isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs`
   `_meta["agy.security.warning"]` text is added to the request's title. A request raised while
   no turn runs (agy working on after its turn) is declined at once, since there is no turn to show
   it in, instead of waiting five minutes for an answer nobody can give
-  (`quirks.cancelPermissionsOutsideTurn`). `ask_question` forms (`qN` choices with a `qN_other`
+  (`quirks.cancelPermissionsOutsideTurn`). That check comes first: outside a turn, host tools and
+  Full access are declined too. A cancelled turn is still a turn until its prompt answers (at most
+  `cancel.awaitPromptMs`, then the process is replaced), so in that window they are still allowed. `ask_question` forms (`qN` choices with a `qN_other`
   text field, keys in lexical order) are read as one question per `qN` that also takes typed text,
   in numeric order.
 - **Host tools.** The host's MCP server reaches agy as the stdio bridge (agy advertises no HTTP
@@ -286,11 +302,20 @@ mcp_openmanager_spawn_agent?`.
   (`quirks.hostToolMark`), read from what the agent sent before any adapter rewrite, and also
   forgotten at the end of each turn; Antigravity does not use it.
 
-- **Cancel.** A cancel that arrives while the prompt is still on its way to the wire (opening the
-  session, applying config) stops it from being sent at all; the turn ends as cancelled. Otherwise
+- **Cancel.** A cancel that arrives while the prompt is still on its way to the wire stops it from
+  being sent at all; the turn ends as cancelled. While the session is still opening (a cold start
+  or resume can take a minute) the prompt has not reached the session runtime yet, so
+  `AgentRuntime` counts each prompt from the moment it is accepted: a cancel with no turn on the
+  process marks the first prompt not yet handed over, which then opens and ends as cancelled
+  without being sent, for every provider (Claude and the ACP providers are tested; Codex goes
+  through the same `AgentRuntime` path). Prompts queued behind it still run. Once the session
+  runtime holds the prompt, agy's own pre-dispatch cancel (`config.cancel`) applies. Otherwise
   `session/cancel`, then up to 10 s for the prompt to answer (`cancel.awaitPromptMs`). If it does
   not, the turn is ended as cancelled and the process replaced; a message queued behind it reopens
   the session on a new process (`AgentRuntime` respawns a thread whose process is gone).
+- **Deleting.** `canDeleteSession: false`: OpenManager asks agy to delete nothing (no delete method of
+  agy's is relied on), so deleting a chat in OpenManager leaves agy's own conversation in the profile (`<geminiDir>/antigravity-cli`). It goes
+  with the profile.
 - **Steering.** agy 1.5 treats a prompt sent during a running turn as steering. OpenManager keeps
   `canSteer: false`: ACP cannot say which reply belongs to which prompt, and the runtime's queue
   never dispatches a second prompt while one is running, so nothing is steered by accident.
@@ -350,10 +375,12 @@ feed it:
   information; `initialize` advertises it as `tier: true`). The name is remembered in
   `<root>/openmanager-usage.json` and, on `authenticate`, given as the account
   (`authenticated.accountLabel`), as Codex gives "ChatGPT Plus" without an email; the health
-  check repeats the remembered name, so it does not drop between sessions.
+  check repeats the remembered name, so it does not drop between sessions. The label is the
+  runtime's: only the legacy desktop shows it; the wire to web and phone clients does not carry
+  it.
 - **Turn errors (`turnStarting`, `turnOutcome`).** agy reports every upstream failure, a
-  used-up quota among them, as an ordinary reply and `end_turn` (a quota also as `refusal`);
-  only its session log (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error
+  used-up quota among them, as an ordinary reply and `end_turn` (a quota sometimes as
+  `refusal`); only its session log (`<geminiDir>/antigravity-cli/conversations/<sessionId>.db`, an error
   step last) says so. Just before each prompt is sent the log's last step is taken as the
   turn's baseline (bounded to `TURN_START_TIMEOUT_MS`, 1 s; the prompt still counts as on its
   way, so a Stop meanwhile keeps it from being sent); after the prompt answers, before
@@ -364,6 +391,8 @@ feed it:
   or throws changes nothing about the turn; at its deadline, or when the user cancels while it
   runs, its signal is aborted, it writes nothing, and the cancel does not reach the agent,
   which has already answered. A turn the cancel watchdog already ended says nothing more.
+  - Only an error step claims the quota: a `refusal` stop reason alone may be the model
+    declining, and the turn ends as the agent answered it, with no limits update.
   - A quota error (any 429 or `RESOURCE_EXHAUSTED` that ended the turn, as T3 Code reads it,
     except Google's own `reason:RATE_LIMIT_EXCEEDED`) ends the turn as `rpc_error` with
     `problem.code: 'usage_limit'` and the reset the error names (a time with no zone is UTC; a
@@ -416,6 +445,10 @@ remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
   otherwise start in Auto since 1.5.7) and `--print-timeout 30s` bound what a run could do.
   `--settings '{"disableSlashCommands":false}'` overrides, for this run only, a user setting
   that would send `/usage` to the model as text; `--disable-slash-commands` is never passed.
+- **Windows shims.** On Windows a `.cmd`/`.bat` install runs through `cmd.exe`, which cannot
+  carry the `--settings` JSON's quotes (`windowsShellArg` refuses them), and without that
+  override `/usage` could reach the model as text. Such an install has no full read
+  (`unsupported`, quietly); an `.exe` install is read as usual.
 - **Version gate.** Never on a CLI older than 1.5.8 (print-mode commands 1.1.11, `--mode` 1.1.12,
   `--print-timeout` returning what it has 1.1.28, `--settings` named in the changelog from 1.5.8
   on), a prerelease of it, or one whose version is unknown. A health check whose output is not a
@@ -426,10 +459,11 @@ remaining_fraction, remaining_amount, reset_time }] }] }` under `command.data`).
   `conversation_id`, as numbers or strings) is a prompt. So is a run that never answered and left
   a conversation log behind that none of our sessions owns, while none of our turns ran (a
   subagent's log during a turn is not counted: any turn that started during the run, however
-  short, makes it not quiet). Either way `/usage` is refused for that CLI version, in the process
-  and in the memory across restarts, and logged as "/usage disabled: this CLI ran it as a
-  prompt". The memory must be writable for print mode to run at all, so a refusal can always
-  stick (fail closed).
+  short, makes it not quiet). Either way `/usage` is refused for that CLI version in this
+  process, and logged. Only the envelope's word is kept in the memory across restarts ("/usage
+  disabled: this CLI ran it as a prompt"): a log that appeared may be a detached background
+  subagent's, so it stops `/usage` for this process only. The memory must be writable for print
+  mode to run at all, so a refusal can always stick (fail closed).
 - **Sign-in prompts.** With a token that has expired or been revoked the CLI prints a Google
   link and waits 60 s for a code. The run watches its output and stops at once, as not signed
   in.

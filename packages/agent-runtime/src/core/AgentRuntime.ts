@@ -254,6 +254,9 @@ export type AgentRuntimeOptions = {
  * There is no longer one backend per provider: a thread gets its own child
  * process, so two threads on the same provider cannot see each other's model,
  * config or extension traffic. */
+/** A prompt accepted and not yet handed to its process; a cancel marks it. */
+type UndispatchedPrompt = { cancelled: boolean }
+
 export class AgentRuntime {
   /** Continuously-refreshed provider health. Public so the desktop host can
    * read snapshots, subscribe, hydrate the boot cache and force a refresh. */
@@ -1224,10 +1227,26 @@ export class AgentRuntime {
     const operation = args.operation
     if (operation && !this.configs[args.providerId].capabilities.operations?.includes(operation.kind))
       this.missing(args, 'operations', `run ${operation.kind}`)
-    const session = await this.openSession(args, false)
+    // Counted before anything is awaited: a Stop pressed while the session is
+    // still opening (a cold start or resume can take a minute) finds it, and
+    // it is never sent (`cancel`).
+    const pending: UndispatchedPrompt = { cancelled: false }
     const key = args.threadId
+    const waiting = this.undispatched.get(key) ?? new Set<UndispatchedPrompt>()
+    waiting.add(pending)
+    this.undispatched.set(key, waiting)
+    let session: SessionResult
+    try {
+      session = await this.openSession(args, false)
+    } catch (error) {
+      this.dispatchedPrompt(key, pending)
+      throw error
+    }
     const previous = this.promptQueues.get(key) ?? Promise.resolve()
-    const run = previous.catch(() => undefined).then(() => this.runPrompt(args))
+    const run = previous
+      .catch(() => undefined)
+      .then(() => this.runPrompt(args, pending))
+      .finally(() => this.dispatchedPrompt(key, pending))
     const queued = run.finally(() => {
       if (this.promptQueues.get(key) === queued) this.promptQueues.delete(key)
     })
@@ -1241,7 +1260,12 @@ export class AgentRuntime {
     return session
   }
 
-  private async runPrompt(args: RuntimeSessionArgs & PromptArgs): Promise<void> {
+  private async runPrompt(
+    args: RuntimeSessionArgs & PromptArgs,
+    pending: UndispatchedPrompt,
+  ): Promise<void> {
+    const userMessageId = args.userMessageId ?? `agent_usr_${crypto.randomUUID()}`
+    if (pending.cancelled) return this.endUndispatched(args, userMessageId)
     // The process this prompt was queued behind may be gone by now (a
     // cancelled turn whose process was replaced, a crash): reopen the
     // session the way any other use of a dead thread does.
@@ -1250,12 +1274,16 @@ export class AgentRuntime {
       existing && isRuntimeAlive(existing.runtime.phase)
         ? this.entry(args)
         : await this.liveEntry(args)
-    const userMessageId = args.userMessageId ?? `agent_usr_${crypto.randomUUID()}`
+    if (pending.cancelled)
+      return this.endUndispatched(args, userMessageId, entry.runtime.sessionId)
     // Re-resolved here rather than reused from `openSession`: this runs when
     // the turn ahead of it has finished, which may be minutes later, and the
     // answer that matters is the one that is current at dispatch.
     const desired = this.desiredFor(args)
     this.registry.beginTurn(args.threadId, { userMessageId, startedAt: Date.now() })
+    // Handed to the process from here: a cancel now goes to it, which stops
+    // the prompt itself where the provider can (`config.cancel`).
+    this.dispatchedPrompt(args.threadId, pending)
     try {
       await entry.runtime.prompt({
         prompt: args.prompt,
@@ -1266,6 +1294,39 @@ export class AgentRuntime {
     } finally {
       this.registry.endTurn(args.threadId)
     }
+  }
+
+  /** Prompts accepted for each thread and not yet handed to its process, in
+   * the order they were accepted. */
+  private readonly undispatched = new Map<string, Set<UndispatchedPrompt>>()
+
+  private dispatchedPrompt(threadId: string, pending: UndispatchedPrompt): void {
+    const waiting = this.undispatched.get(threadId)
+    if (!waiting) return
+    waiting.delete(pending)
+    if (waiting.size === 0) this.undispatched.delete(threadId)
+  }
+
+  /** A prompt cancelled before it reached the agent: its turn opens and ends
+   * here, as cancelled, so whoever waits on it sees it end; nothing is sent. */
+  private endUndispatched(
+    args: RuntimeSessionArgs & PromptArgs,
+    userMessageId: string,
+    sessionId: string | undefined = args.sessionId,
+  ): void {
+    const route = { threadId: args.threadId, workspaceId: args.workspaceId, sessionId }
+    this.forward(args.providerId, {
+      ...route,
+      category: 'lifecycle',
+      event: 'prompt_started',
+      data: { prompt: args.prompt.text, userMessageId, attachments: args.prompt.attachments },
+    } as BackendEvent)
+    this.forward(args.providerId, {
+      ...route,
+      category: 'lifecycle',
+      event: 'prompt_completed',
+      data: { stopReason: 'cancelled' },
+    } as BackendEvent)
   }
 
   sendPrompt(args: RuntimeSessionArgs & PromptArgs): Promise<SessionResult> {
@@ -1292,6 +1353,18 @@ export class AgentRuntime {
   async cancel(args: RuntimeRoute & { sessionId: string }): Promise<void> {
     this.require(args, 'canCancelPrompt', 'cancel prompt')
     const entry = this.registry.get(args.threadId)
+    // No turn on the process: the turn being stopped is the first prompt not
+    // yet handed to it (its session still opening, a cold start or resume,
+    // or its process being reopened). It is stopped here, for every
+    // provider, and ends as cancelled without being sent. Prompts queued
+    // behind it are not this turn and still run, as they do behind a turn
+    // the agent cancels.
+    const first = this.undispatched.get(args.threadId)?.values().next().value
+    if (first && (!entry || entry.activeTurn === null)) {
+      first.cancelled = true
+      // An idle agent has nothing more to cancel.
+      if (!entry || entry.runtime.busy !== true) return
+    }
     if (!entry || !isRuntimeAlive(entry.runtime.phase)) {
       this.host.log({
         scope: 'agent-runtime',
