@@ -11,7 +11,8 @@ Where Antigravity needs something the ACP layer did not do, the layer gained a g
 config-driven hook rather than a provider check; the Antigravity config is the first user of each.
 
 Much of the wire handling is ported from T3 Code (MIT), whose Antigravity provider is the most
-complete account of how `agy acp` behaves; files that port it say so.
+complete account of how `agy acp` behaves; files that port it say so. Where this record says
+"verified", it was checked against the real 1.5.21 binary without a Google account.
 
 ## Terms of service
 
@@ -28,9 +29,15 @@ The one thing read from disk is whether the sign-in file exists (see Health), ne
 for the user: `AGY_CLI_DISABLE_AUTO_UPDATE=true` keeps the CLI from updating itself under a
 running environment.
 
-On Windows ACP children are spawned through `cmd.exe`; arguments containing spaces or shell
-characters are now double-quoted (`windowsCommandLine`), which matters because the profile lives
-under the user's home (`C:\Users\Jane Doe\...`).
+On Windows ACP children are spawned through `cmd.exe /d /s /c`, which expands `%VAR%` even inside
+quotes and acts on `& | < > ^ ( )` outside them, before the program splits its arguments by the
+MSVCRT rules (and a `.cmd` shim passes them through cmd again). `windowsCommandLine` therefore
+double-quotes an argument that needs it, doubles the backslashes before its closing quote, takes
+every `%` outside the quotes as `^%`, and refuses an argument containing `"` or a line break (no
+path holds one, and nothing quotes it safely for both parsers). Plain arguments are unchanged, so
+Cursor's and OpenCode's command lines are byte-for-byte what they were. This matters because the
+profile lives under the user's home (`C:\Users\Jane Doe`, or a name with `&` or `%`). The health
+check's `agy --version` goes through `cmd.exe` the same way when `agy` is a `.cmd` shim.
 
 ## The profile
 
@@ -38,19 +45,23 @@ under the user's home (`C:\Users\Jane Doe\...`).
 
 - `root` = `<stateDir>/providers/antigravity`
 - `geminiDir` = `<root>/.gemini`, passed as `--gemini-dir` and `GEMINI_HOME`.
+- `ANTIGRAVITY_APP_DATA_DIR` = `antigravity-cli`, passed as `--app-data-dir`: the CLI's own
+  default. Under it are `settings.json`, the sign-in, conversations and logs. With this value the
+  ACP server and print mode (`agy -p`, which takes no `--app-data-dir`) read the same sign-in and
+  settings (verified under strace).
 
 `stateDir` is `HostDeps.stateDir`: the environment server passes its data directory; a host that
 passes nothing gets `OPENMANAGER_DATA_DIR` or `~/.openmanager`, the server's own default, so a
 desktop and a server on one machine share one sign-in.
 
 The profile is laid out as a home of its own (`<root>/.gemini`) so that a short-lived CLI run that
-only reads `$HOME/.gemini` (print mode takes no `--gemini-dir`; the usage-limits change needs it)
-can be run with `HOME`/`USERPROFILE` set to `root` and see the same profile. The ACP session
-process itself never gets a different `HOME`: its tools run the user's own commands, which need
-the user's git identity, ssh keys and package credentials.
+only reads `$HOME/.gemini` (print mode; the usage-limits change needs it) can be run with
+`HOME`/`USERPROFILE` set to `root` and see the same profile. The ACP session process itself never
+gets a different `HOME`: its tools run the user's own commands, which need the user's git identity,
+ssh keys and package credentials.
 
 `prepareAntigravityProfile` runs before every launch: it creates `root`, `geminiDir` and
-`geminiDir/antigravity-acp` with mode 0700, writes `antigravity-acp/settings.json` as
+`geminiDir/antigravity-cli` with mode 0700, writes `antigravity-cli/settings.json` as
 `{"auth":{"type":"oauth-personal"}}` (the method only, never a credential), and links the user's
 `~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`, `AGENTS.md`, `GEMINI.md` and
 `config/skills.json` into it (directories as junctions and files copied on Windows, where file
@@ -61,13 +72,16 @@ links need elevation). Linking is best effort and logged.
 `antigravityEnvironment(base, { geminiDir })` is the CLI's whole environment (the launch hook may
 replace the environment outright, so variables can be taken away). It drops, in any letter case,
 `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_*`,
-`GOOGLE_GENAI_USE_VERTEXAI`, `GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`, `AGY_ACP_*`,
-`GEMINI_HOME` and `BROWSER`, then adds `antigravityIsolationVars(geminiDir)`:
+`GOOGLE_GENAI_USE_VERTEXAI`, `GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`, `CLOUDSDK_CONFIG`,
+`GEMINI_HOME`, `BROWSER` and **every `AGY_*`**. That last one is not tidiness: verified with
+1.5.21, `AGY_ADC_AUTH=1` runs the CLI on the user's gcloud Application Default Credentials (their
+own billing), and the `AGY_LLM_GATEWAY_*` family runs it through a gateway with no Google sign-in
+at all. Then it adds `antigravityIsolationVars(geminiDir)`:
 
-- `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`: keep the sign-in in a file in the profile. Verified with
-  1.5.21 (it logs "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is
-  set"). Without it, on a desktop with a keyring, the CLI uses one OS keyring entry shared with
-  the user's terminal `agy`, so sessions would miss the profile's sign-in or act on the user's own.
+- `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`: keep the sign-in in a file in the profile. Verified (the
+  CLI logs "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set").
+  Without it, on a desktop with a keyring, the CLI uses one OS keyring entry shared with the
+  user's terminal `agy`, so sessions would miss the profile's sign-in or act on the user's own.
 - `AGY_ACP_FORCE_FILE_STORAGE=1`: the older CLIs' spelling; 1.5.21 ignores it.
 - `SSH_CONNECTION` (kept when the user really is on SSH): the CLI believes it runs remotely, keeps
   file storage, and never opens a browser. `authenticate` with no sign-in then answers -32603 "No
@@ -76,9 +90,13 @@ replace the environment outright, so variables can be taken away). It drops, in 
 `SSL_CERT_FILE` is not set: T3 pointed an older bundled TLS stack at a Linux CA bundle, but the
 1.5.21 binary reaches Google without it.
 
-The sign-in lands at `<geminiDir>/antigravity-acp/antigravity-oauth-token`
+**Known effect on the agent's own commands.** Shell commands agy runs for the user inherit this
+environment: they do not see the stripped Google and `AGY_*` variables, and they see the made-up
+`SSH_CONNECTION`. `HOME`, git, ssh and package credentials are untouched.
+
+The sign-in lands at `<geminiDir>/antigravity-cli/antigravity-oauth-token`
 (`antigravityTokenPath`); ACP `logout` deletes it with `cache/acp-auth-state.json`. (T3's notes
-name `acp_token.json`; that is not where 1.5.21 writes.)
+name `acp_token.json` under `antigravity-acp`; that is not where 1.5.21 writes.)
 
 **Isolation caveat.** The ACP server still touches files outside the profile:
 `~/.config/antigravity/credential-user-scope` (read) and `~/.config/antigravity/plugin-secrets.json`
@@ -88,7 +106,8 @@ every file the CLI may open.
 
 ## Handshake and sign-in
 
-- `clientInfo` is `{ name: "openmanager", title: "OpenManager", version }` (`client.info`).
+- `clientInfo` is `{ name: "openmanager", title: "OpenManager", version }`, the version being the
+  environment server's (`HostDeps.clientVersion`).
 - `clientCapabilities`: `fs.readTextFile: true`, `writeTextFile: false`, `terminal: false`.
   Advertising writes makes agy replace its diff edits with whole-file client edits. Reads are
   served confined to the session folder (links resolved first), UTF-8 under 8 MB, with ACP's
@@ -96,14 +115,17 @@ every file the CLI may open.
   served is reported completed (`createClientReadRepair`).
 - `authenticate { methodId: "oauth-personal" }` is sent eagerly, as T3 does: with a sign-in it
   is cheap, without one it fails at once.
-- Not signed in is ACP -32000 ("Authentication required", from every session method) or -32603
-  starting "No browser is available here" (`auth.isAuthRequired`, `isAntigravitySignInRequired`).
-  Both become `AuthRequiredError`, whose `loginHint` is the exact command that signs the profile
-  in (`antigravityLoginCommand`: `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-acp
-  --login` with the isolation variables, quoted for sh or PowerShell). Verified against 1.5.21:
-  that command prints a Google link and waits for the code. The in-app sign-in change replaces the
-  instruction with a button; it should run against `antigravityProfilePaths(stateDir).geminiDir`
-  with `antigravityIsolationVars`.
+- Not signed in (`auth.isAuthRequired`, `isAntigravitySignInRequired`) is -32000 **with** the words
+  "Authentication required" (from any session method; -32000 alone is JSON-RPC's generic server
+  error), or, while the session opens, -32603 starting "No browser is available here". Both become
+  `AuthRequiredError`, whose `loginHint` is the exact command that signs the profile in
+  (`antigravityLoginCommand`: `agy acp --gemini-dir <geminiDir> --app-data-dir antigravity-cli
+  --login` with the isolation variables and `AGY_CLI_DISABLE_AUTO_UPDATE`, quoted for sh, or for
+  PowerShell with the variables removed again afterwards). Verified: the command prints a Google
+  link and waits for the code. The environment server puts that instruction in the failed turn's
+  `detail`, the one place a client shows it (provider health is published without it). The in-app
+  sign-in change replaces this with a button; it should run against
+  `antigravityProfilePaths(stateDir).geminiDir` with `antigravityIsolationVars`.
 
 ## Sessions
 
@@ -116,22 +138,38 @@ every file the CLI may open.
   that replay anyway, so it is only time spent. Resume reopens silently. `reopen: 'resume'` is used
   only when `sessionCapabilities.resume` is advertised, else load. A resume answered "session not
   found" falls back to a new session exactly as load did.
-- **Modes.** agy lists `yolo` and `auto_edit` but refuses them over ACP. They are
-  `emulatedModes`: the agent runs `default`, the composer shows the chosen mode, and the runtime
-  answers permission requests itself (everything for Full access; edit, delete and move for
-  Accept edits). An agent-initiated switch to another mode (plan) ends the emulation.
+- **Modes.** agy's own modes over ACP are `default`, `accept-edits` ("Approve file edits in the
+  workspace without asking") and `plan`, plus `auto` where its CLI offers Auto, listed as session
+  modes and as a `mode` config option. They are offered as they are: accept-edits is agy's own,
+  and agy decides what stays in the workspace. agy has nothing that allows everything, so **Full
+  access** (`yolo`) is an `emulatedModes` entry: agy runs `default`, the composer shows Full
+  access, and the runtime allows every permission request agy raises. Never a question agy asks
+  the user (below), and an agent-initiated switch to another mode (plan) ends the emulation. An
+  earlier draft also emulated "accept edits" over `default`, approving any edit kind; it is gone,
+  because it approved edits outside the workspace and duplicated agy's own mode.
 - **Permissions.** A request whose tool call id starts with `interaction_` is agy asking a
-  question: it goes to the user as a question, never through any approval rule. `allow_always`
-  is named "Allow for this session" (that is how long agy keeps it), and agy's
-  `_meta["agy.security.warning"]` text is added to the request's title. `ask_question` forms
-  (`qN` choices with a `qN_other` text field, keys in lexical order) are read as one question per
-  `qN` that also takes typed text, in numeric order.
+  question: it goes to the user as a question, and no approval rule (Full access, host tools)
+  ever answers it; one whose options cannot be read is shown as a plain request, still unanswered.
+  `allow_always` is named "Allow for this session" (that is how long agy keeps it), and agy's
+  `_meta["agy.security.warning"]` text is added to the request's title. A request raised while
+  no turn runs (agy working on after its turn) is declined at once, since there is no turn to show
+  it in, instead of waiting five minutes for an answer nobody can give
+  (`quirks.cancelPermissionsOutsideTurn`). `ask_question` forms (`qN` choices with a `qN_other`
+  text field, keys in lexical order) are read as one question per `qN` that also takes typed text,
+  in numeric order.
 - **Host tools.** The host's MCP server reaches agy as the stdio bridge (agy advertises no HTTP
-  MCP). Its permission requests are answered without asking when agy's own title names the host
-  server: `Run mcp_<server>_<tool>?`, or `MCP Tool <tool>?` with `ServerName`/`ToolName` (the
-  `call_mcp_tool` proxy); never when the request carries a shell `CommandLine`.
-- **Cancel.** `session/cancel`, then wait up to 10 s for the prompt to answer; if it does not, the
-  process is replaced and the next use reopens the session (`cancel.awaitPromptMs`).
+  MCP). A permission request for one of its tools is answered without asking only when agy names
+  the host's server **in its own fields**: the `call_mcp_tool` proxy's `ServerName`/`ToolName`, or
+  `_meta.is_mcp_tool_call` with `server`/`tool`, on the request or on the tool call it names; all
+  such fields must agree, and a title, where there is one, must name the same tool. A title alone
+  never passes: `Run mcp_openmanager_share_file` is also what a server named `openmanager_share`
+  with a tool `file` is titled. Anything uncertain is asked; a request carrying a shell command
+  never passes.
+- **Cancel.** A cancel that arrives while the prompt is still on its way to the wire (opening the
+  session, applying config) stops it from being sent at all; the turn ends as cancelled. Otherwise
+  `session/cancel`, then up to 10 s for the prompt to answer (`cancel.awaitPromptMs`). If it does
+  not, the turn is ended as cancelled and the process replaced; a message queued behind it reopens
+  the session on a new process (`AgentRuntime` respawns a thread whose process is gone).
 - **Steering.** agy 1.5 treats a prompt sent during a running turn as steering. OpenManager keeps
   `canSteer: false`: ACP cannot say which reply belongs to which prompt, and the runtime's queue
   never dispatches a second prompt while one is running, so nothing is steered by accident.
@@ -142,12 +180,15 @@ every file the CLI may open.
 output and the head of a command line, 64 000 in all, no inline image bytes, no
 `formatted_output` duplicate); a command's line, folder, output and exit code are lifted from
 agy's native fields (`CommandLine`/`Cwd`, `combinedOutput`/`exitCode` and their aliases) into
-`rawInput.command`/`cwd` and `rawOutput.output`/`exitCode`; MCP calls are named
-`mcp__<server>__<tool>` with their own arguments (unwrapping `call_mcp_tool`, dropping agy's
-`toolSummary`); edits are located at `TargetFile` and their first `StartLine`; and the edit
-bodies agy sends (`CodeContent`, `TargetContent`, `ReplacementContent`) are stripped from chat
-like every other provider's. agy reports its checklist only as `update_steps` tool calls; they
-become plan updates.
+`rawInput.command`/`cwd` and `rawOutput.output`/`exitCode`, and the native copies are dropped so
+the output travels once; MCP calls are named `mcp__<server>__<tool>` only from agy's own fields
+(as above) with their own arguments (unwrapping `call_mcp_tool`, dropping agy's `toolSummary`);
+edits are located at `TargetFile` and their first `StartLine`; and the edit bodies agy sends
+(`CodeContent`, `TargetContent`, `ReplacementContent`) are stripped from chat like every other
+provider's. A diff is kept whole or replaced by a note that it was too large (its file kept as a
+location), never cut, so a cut diff can never read as the file's content. A tool's content keeps
+up to four images (8 MB of base64 each), which the environment moves into the reply. agy reports
+its checklist only as `update_steps` tool calls; they become plan updates.
 
 Usage: agy's `inputTokens` leaves cache reads out and its `outputTokens` already includes thought
 tokens. The contract counts cache reads in input and thought within output, so input gains
@@ -161,18 +202,20 @@ prompted or not, so `session/new` in a probe would leave conversations behind. I
 the last session listed is remembered in `<root>/openmanager-models.json` (`models.remember`), with
 the current model's settings, and read back by the catalog route. Before any session it is a
 placeholder `antigravity-default` ("Default"); a session asked for it keeps the model it opened on
-and reports it, which replaces the placeholder in the composer (`models.placeholderId`).
+and reports it, which replaces the placeholder in the composer (`models.placeholderId`). A model
+the session does not list (`models.unlisted`) is sent anyway when it extends a listed id (agy 1.4
+put the thinking level in the id, `gemini-x-flash-high`, and still takes those), and otherwise
+refused as "unavailable for this Google account", not as a failed config write.
 
 ## Health
 
 The health monitor never starts the ACP server for Antigravity (`health`). Its check runs
 `agy --version` (well under a second) for the install axis, and reads whether the sign-in file
-exists: absent is certainly not signed in, reported with the login command; present is left to
-sessions to confirm (`ProbeResult.authUnchecked`). A sign-in a session found missing turns back to
-unknown on the next check, so a sign-in made since is found by the next try rather than refused.
-An explicit `provider.probe` (a client checking a provider it does not know works) still runs the
-full handshake. Handshake budgets are generous (`timeouts`): a cold first start of the bundle can
-take a minute.
+exists. Absent is certainly not signed in, reported with the login command. Present is taken as
+signed in; a session that finds the sign-in expired or revoked marks the provider unauthenticated
+until the next check. (Reporting "unknown" instead left the provider unavailable to every composer
+after each restart.) An explicit `provider.probe` still runs the full handshake. Handshake budgets
+are generous (`timeouts`): a cold first start of the bundle can take a minute.
 
 ## Clients that predate the provider
 
@@ -186,11 +229,12 @@ since the server routes by the session's own provider. Updating the client fixes
 ## Not done here
 
 - Signing in from the app (a separate change; hook: `antigravityProfilePaths`,
-  `antigravityIsolationVars`, `antigravityAcpArgs` + `--login`).
+  `antigravityIsolationVars`, `antigravityAcpArgs` + `--login`, `ANTIGRAVITY_APP_DATA_DIR`).
 - Antigravity's own subagents and swarm (a separate change; hook: `AcpProviderConfig.subtasks`,
   and `antigravitySessionAdapter` for any wire rewriting they need).
 - Usage limits (a separate change; it can run print mode with `HOME` = `root`).
 - Title generation: every title would start the CLI; Antigravity is not offered there.
 - Commands agy keeps running after a turn, and its own reply when they end: the ACP runtime has
-  no background-turn support yet, so that reply is not shown.
+  no background-turn support yet, so that reply is not shown, and a permission agy asks for then
+  is declined.
 - Gemini API key, Gemini Enterprise and Agent Platform sign-in methods.
