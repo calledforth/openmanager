@@ -85,10 +85,13 @@ start a chat.
 - Questions Antigravity asks you, plans (its step list), tool calls with their
   commands and output, and token usage.
 - OpenManager's own tools, such as `spawn_agent`, run without a prompt when
-  Antigravity's call is unmistakably OpenManager's. Antigravity sees them under
-  a name with a random suffix (`openmanager_…`), drawn each time it starts, so
-  no other MCP server can pass for them; OpenManager shows them as
-  `openmanager`.
+  Antigravity routes the call to OpenManager's server by its exact name (its
+  `call_mcp_tool`). When Antigravity calls one of them directly, you are asked,
+  because that call's title could also be spelled by another server's tool.
+  Antigravity sees them under a name with a random suffix (`openmanager_…`),
+  drawn each time it starts; OpenManager shows them as `openmanager`, and any
+  other MCP server whose name looks like it is shown with "(not OpenManager)"
+  after the tool.
 - Your skills and `GEMINI.md`/`AGENTS.md` from `~/.gemini` are linked into the
   profile, so Antigravity sees them here too.
 

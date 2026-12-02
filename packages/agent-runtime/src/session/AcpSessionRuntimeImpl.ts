@@ -2645,7 +2645,14 @@ export class AcpSessionRuntimeFactory implements ManagedSessionRuntimeFactory {
  * that rewrites server names to `[A-Za-z0-9_-]` (as long as `name` is). */
 export function randomServerName(name: string): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  // Bytes from 252 up are drawn again: 252 = 7 * 36, so each of the 36
+  // characters is equally likely (about 51.7 bits for the ten of them).
+  const limit = 256 - (256 % alphabet.length)
   let suffix = ''
-  for (const byte of randomBytes(10)) suffix += alphabet[byte % alphabet.length]
+  while (suffix.length < 10) {
+    for (const byte of randomBytes(16)) {
+      if (byte < limit && suffix.length < 10) suffix += alphabet[byte % alphabet.length]
+    }
+  }
   return `${name}_${suffix}`
 }
