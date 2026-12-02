@@ -192,7 +192,8 @@ describe('spawn_agent called from an Antigravity session', () => {
   it('claims the call agy named mcp_openmanager_spawn_agent, and wakes the parent after its turn', async () => {
     const t = setup()
     const parentArgs = await t.parentTurn()
-    // As the Antigravity runtime emits `Run mcp_openmanager_spawn_agent`.
+    // As the Antigravity runtime emits `Run mcp_openmanager_spawn_agent`: agy's title
+    // kept (a title names no server for sure), no MCP name.
     t.emit(
       t.parent.threadId,
       {
@@ -200,8 +201,7 @@ describe('spawn_agent called from an Antigravity session', () => {
         event: 'tool_call',
         data: {
           toolCallId: 'call_16976942396429577770',
-          title: 'spawn_agent (openmanager)',
-          toolName: 'mcp__openmanager__spawn_agent',
+          title: 'Run mcp_openmanager_spawn_agent',
           kind: 'other',
           status: 'in_progress',
           rawInput: { provider: 'claude', prompt: 'Review', title: 'Review' },

@@ -5,6 +5,7 @@ import type { SubtaskUpdate, ToolCall } from '@agentpack/contract'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AcpSubtaskReport } from '../index.js'
 import { createAntigravityChildWatch } from './children.js'
+import { ANTIGRAVITY_APP_DATA_DIR } from './profile.js'
 import { antigravitySubtaskFromTool } from './subagents.js'
 
 /** The session's own conversation, and the children it starts. Shapes as
@@ -22,7 +23,8 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(geminiDir, { recursive: true, force: true }))
 
-const brain = (...segments: string[]) => join(geminiDir, 'antigravity-acp', 'brain', ...segments)
+const brain = (...segments: string[]) =>
+  join(geminiDir, ANTIGRAVITY_APP_DATA_DIR, 'brain', ...segments)
 function write(path: string, body: string) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, body)

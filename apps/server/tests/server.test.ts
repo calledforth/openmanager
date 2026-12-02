@@ -100,6 +100,7 @@ describe('headless listener', () => {
         'opencode',
         'claude',
         'codex',
+        'antigravity',
       ])
       expect(firstBootstrap.providers).toEqual(
         expect.arrayContaining([

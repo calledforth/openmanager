@@ -12,9 +12,7 @@ import {
 
 /** A tool call as the runtime reads it after the session adapter's rewrite. */
 function call(update: Record<string, unknown>): ToolCall {
-  const normalized = normalizeAntigravityToolUpdate({ sessionUpdate: 'tool_call', ...update }, [
-    'openmanager',
-  ])
+  const normalized = normalizeAntigravityToolUpdate({ sessionUpdate: 'tool_call', ...update })
   return {
     toolCallId: String(normalized.toolCallId),
     title: String(normalized.title ?? ''),
@@ -257,11 +255,16 @@ describe('swarm and board tools', () => {
       normalizeAntigravityToolUpdate({ title: 'Run post_message', rawInput: { channel: 'x' } })
         .title,
     ).toBe('Post to #x')
-    const mcp = normalizeAntigravityToolUpdate(
-      { title: 'Run mcp_board_post_message', rawInput: {} },
-      ['board'],
-    )
+    // Named by agy's own fields: a server's tool, titled as such.
+    const mcp = normalizeAntigravityToolUpdate({
+      title: 'MCP Tool post_message',
+      rawInput: { ServerName: 'board', ToolName: 'post_message', Arguments: {} },
+    })
     expect(mcp.title).toBe('post_message (board)')
     expect(mcp.toolName).toBe('mcp__board__post_message')
+    // Titled only, it is not agy's board tool either: the title names another tool.
+    expect(
+      normalizeAntigravityToolUpdate({ title: 'Run mcp_board_post_message', rawInput: {} }).title,
+    ).toBe('Run mcp_board_post_message')
   })
 })

@@ -49,7 +49,7 @@ export type AcpProbeSpec = {
 
 export type AcpProbeDeps = {
   config: AcpProviderConfig
-  host: Pick<HostDeps, 'log' | 'stateDir'>
+  host: Pick<HostDeps, 'log' | 'stateDir' | 'clientVersion'>
   connections: AcpConnectionFactory
   timeouts?: Partial<RuntimeTimeouts>
   /** How a provider asked through its own CLI is run; tests inject a fake. */
@@ -78,7 +78,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
   /** CLI reads still running. `dispose()` waits for them to be gone. */
   private readonly cliReads = new Set<Promise<unknown>>()
   private readonly timeouts: RuntimeTimeouts
-  private readonly isAuthError: (error: unknown) => boolean
+  private readonly isAuthError: (error: unknown, phase: 'open' | 'turn') => boolean
   /** `auth.loginInstruction` as this process's launch put it. */
   private loginInstruction: string
 
@@ -144,11 +144,13 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
         await this.rpc(
           'initialize',
           this.timeouts.initializeMs,
-          this.connection().initialize(initializeRequest(this.deps.config.client)),
+          this.connection().initialize(
+            initializeRequest(this.deps.config.client, this.deps.host.clientVersion),
+          ),
         ),
       )
     } catch (error) {
-      if (this.isAuthError(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       throw error
     }
     const advertised = sessionListAdvertised(
@@ -205,7 +207,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
         listSessionsPaged(this.connection(), cwd),
       )
     } catch (error) {
-      if (this.isAuthError(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       throw error
     }
   }
@@ -262,7 +264,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
       listing = await ask()
       if (!listing.availableModels?.length && !source.sessionFallback) return listing
     } catch (error) {
-      if (this.isAuthError(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       if (!source.sessionFallback) throw error
     }
     if (listing.availableModels?.length) {
@@ -273,7 +275,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
         const { modes } = await openSession()
         return { ...listing, ...(modes?.availableModes?.length ? { modes } : {}) }
       } catch (error) {
-        if (this.isAuthError(error)) throw this.authRequired(undefined, errorMessage(error))
+        if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
         return listing
       }
     }
@@ -315,7 +317,8 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
       extMethod: async () => ({}),
       extNotification: async () => undefined,
     }
-    this.transport = await this.deps.connections.connect({
+    if (this.cli.signal.aborted) throw new Error(`${this.providerId} probe was disposed`)
+    const transport = await this.deps.connections.connect({
       providerId: this.providerId,
       command: bin,
       args: launch.args,
@@ -325,6 +328,12 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
       spawnTimeoutMs: this.timeouts.spawnMs,
       terminateGraceMs: this.timeouts.terminateGraceMs,
     })
+    // Disposed while it was starting: `dispose()` had no process to end.
+    if (this.cli.signal.aborted) {
+      await transport.terminate({ reason: 'disposed' })
+      throw new Error(`${this.providerId} probe was disposed`)
+    }
+    this.transport = transport
     this.emit(
       routeEvent(this.route(), undefined, 'lifecycle', 'process_spawned', {
         cwd: this.spec.cwd,
@@ -382,7 +391,7 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
 
 export type AcpProbeRuntimeFactoryDeps = {
   configs: Readonly<Record<ProviderId, ProviderConfig>>
-  host: Pick<HostDeps, 'log' | 'stateDir'>
+  host: Pick<HostDeps, 'log' | 'stateDir' | 'clientVersion'>
   connections: AcpConnectionFactory
   timeouts?: Partial<RuntimeTimeouts>
   execFile?: ExecFile

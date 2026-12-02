@@ -1,18 +1,20 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthRequiredError } from '../../core/errors.js'
 import { windowsCommandLine } from '../../session/ChildProcessConnection.js'
-import { findOnPath } from '../acp-launch.js'
+import { findOnPath, resolveStateDir } from '../acp-launch.js'
 import { acpCommandBin } from '../index.js'
 import { isAntigravitySignInRequired } from './index.js'
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  antigravityUnlistedModel,
   checkAntigravityVersion,
   readAntigravityCatalog,
   rememberAntigravityCatalog,
+  versionCommand,
 } from './models.js'
 import {
   antigravityEnvironment,
@@ -44,6 +46,9 @@ describe('antigravityEnvironment', () => {
         GCLOUD_PROJECT: 'p',
         CLOUDSDK_CORE_PROJECT: 'p',
         AGY_ACP_ENABLE_OAUTH: '1',
+        AGY_ADC_AUTH: '1',
+        agy_llm_gateway_url: 'https://gateway.example',
+        CLOUDSDK_CONFIG: '/home/me/.config/gcloud',
         GEMINI_HOME: '/home/me/.gemini',
         BROWSER: 'firefox',
         UNSET: undefined,
@@ -76,7 +81,7 @@ describe('antigravityProfilePaths', () => {
     expect(paths.root).toBe(join('/data', 'providers', 'antigravity'))
     expect(paths.geminiDir).toBe(join(paths.root, '.gemini'))
     expect(antigravityTokenPath(paths.geminiDir)).toBe(
-      join(paths.geminiDir, 'antigravity-acp', 'antigravity-oauth-token'),
+      join(paths.geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
     )
   })
 })
@@ -92,26 +97,29 @@ describe('antigravityLoginCommand', () => {
     ).toBe(
       "GEMINI_HOME='/home/j o'\"'\"'n/.openmanager/providers/antigravity/.gemini' " +
         "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_ACP_FORCE_FILE_STORAGE=1 SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' " +
+        'AGY_CLI_DISABLE_AUTO_UPDATE=true ' +
         "agy acp --gemini-dir '/home/j o'\"'\"'n/.openmanager/providers/antigravity/.gemini' " +
-        '--app-data-dir antigravity-acp --login',
+        '--app-data-dir antigravity-cli --login',
     )
   })
 
-  it('quotes for PowerShell on Windows', () => {
+  it('quotes for PowerShell, and leaves the window as it was', () => {
     const command = antigravityLoginCommand({
       command: 'agy',
-      geminiDir: 'C:\\Users\\Jane Doe\\.openmanager\\providers\\antigravity\\.gemini',
+      geminiDir: 'C:\\Users\\Jane O\u2019Doe\\.openmanager\\providers\\antigravity\\.gemini',
       platform: 'win32',
     })
-    expect(command).toContain("$env:GEMINI_HOME='C:\\Users\\Jane Doe\\.openmanager")
+    // PowerShell ends a single-quoted string at a typographic quote too.
+    expect(command).toContain("$env:GEMINI_HOME='C:\\Users\\Jane O\u2019\u2019Doe\\.openmanager")
     expect(command).toContain("$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'")
-    expect(command).toContain("& 'agy' 'acp' '--gemini-dir' 'C:\\Users\\Jane Doe")
-    expect(command.endsWith("'--login'")).toBe(true)
+    expect(command).toContain("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'")
+    expect(command).toContain("try { & 'agy' 'acp' '--gemini-dir' 'C:\\Users\\Jane O")
+    expect(command).toContain("'--login' } finally { Remove-Item Env:GEMINI_HOME, ")
   })
 })
 
 describe('isAntigravitySignInRequired', () => {
-  it('reads only the CLI’s sign-in errors', () => {
+  it('reads only the CLI’s sign-in errors, by code and words', () => {
     expect(isAntigravitySignInRequired({ code: -32000, message: 'Authentication required' })).toBe(
       true,
     )
@@ -120,6 +128,22 @@ describe('isAntigravitySignInRequired', () => {
     ).toBe(true)
     expect(isAntigravitySignInRequired({ code: -32603, message: 'Internal error' })).toBe(false)
     expect(isAntigravitySignInRequired({ message: 'No browser is available here' })).toBe(false)
+  })
+
+  it('does not read JSON-RPC’s generic server error as a sign-in', () => {
+    expect(isAntigravitySignInRequired({ code: -32000, message: 'Server error' }, 'turn')).toBe(
+      false,
+    )
+    expect(isAntigravitySignInRequired({ code: -32000, message: 'database is locked' })).toBe(false)
+  })
+
+  it('reads "no browser" only while the session opens', () => {
+    expect(
+      isAntigravitySignInRequired(
+        { code: -32603, message: 'No browser is available here' },
+        'turn',
+      ),
+    ).toBe(false)
   })
 })
 
@@ -243,16 +267,65 @@ describe('normalizeAntigravityToolUpdate', () => {
     expect(next.rawInput).toEqual({ prompt: 'go' })
   })
 
-  it('names a Run mcp_<server>_<tool> call only at a known server', () => {
-    const update = { toolCallId: 'm', title: 'Run mcp_open_manager_list_agents', rawInput: {} }
-    expect(antigravityMcpIdentity(update, ['open_manager'])).toEqual({
-      server: 'open_manager',
-      tool: 'list_agents',
+  it('never names an MCP call from its title alone', () => {
+    // `openmanager_share`'s `file` and `openmanager`'s `share_file` read alike.
+    const update = { toolCallId: 'm', title: 'Run mcp_openmanager_share_file', rawInput: {} }
+    expect(antigravityMcpIdentity(update)).toBeUndefined()
+    expect(normalizeAntigravityToolUpdate(update).toolName).toBeUndefined()
+    expect(
+      antigravityMcpIdentity({
+        toolCallId: 'm',
+        _meta: { is_mcp_tool_call: true },
+        rawInput: { server: 'openmanager', tool: 'share_file', arguments: { a: 1 } },
+      }),
+    ).toEqual({ server: 'openmanager', tool: 'share_file', input: { a: 1 } })
+  })
+
+  it('omits a diff too large to carry whole, naming its file, never as an empty file', () => {
+    const next = normalizeAntigravityToolUpdate({
+      toolCallId: 'e',
+      kind: 'edit',
+      content: [{ type: 'diff', path: '/w/big.ts', oldText: 'x', newText: 'y'.repeat(40_000) }],
     })
-    expect(antigravityMcpIdentity(update, [])).toBeUndefined()
-    expect(normalizeAntigravityToolUpdate(update, ['open_manager']).toolName).toBe(
-      'mcp__open_manager__list_agents',
+    expect(next.content).toEqual([
+      {
+        type: 'content',
+        content: { type: 'text', text: '[Diff of /w/big.ts omitted: too large]' },
+      },
+    ])
+    expect(next.locations).toEqual([{ path: '/w/big.ts' }])
+    const small = normalizeAntigravityToolUpdate({
+      toolCallId: 'e',
+      kind: 'edit',
+      content: [{ type: 'diff', path: '/w/a.ts', oldText: 'a', newText: 'b' }],
+    })
+    expect(small.content).toEqual([{ type: 'diff', path: '/w/a.ts', oldText: 'a', newText: 'b' }])
+  })
+
+  it('sends a command’s output once, under the name the chat reads', () => {
+    const next = normalizeAntigravityToolUpdate({
+      toolCallId: 'c',
+      rawInput: { CommandLine: 'ls' },
+      rawOutput: { combined_output: 'a\n', exit_code: 2 },
+    })
+    expect(next.rawOutput).toEqual({ output: 'a\n', exitCode: 2 })
+  })
+
+  it('keeps a few images in a tool’s content, never in its raw payloads', () => {
+    const image = {
+      type: 'content',
+      content: { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+    }
+    const next = normalizeAntigravityToolUpdate({
+      toolCallId: 's',
+      content: Array.from({ length: 6 }, () => image),
+      rawOutput: { type: 'image', data: 'AAAA' },
+    })
+    const kept = (next.content as Array<{ content: { data?: string } }>).filter(
+      (entry) => entry.content.data === 'AAAA',
     )
+    expect(kept).toHaveLength(4)
+    expect(next.rawOutput).toEqual({ type: 'image' })
   })
 
   it('locates an edit at its file and first line', () => {
@@ -269,15 +342,24 @@ describe('normalizeAntigravityToolUpdate', () => {
 })
 
 describe('isAntigravityHostToolRequest', () => {
-  const host = { serverName: 'openmanager', toolNames: ['spawn_agent'] }
+  const host = { serverName: 'openmanager', toolNames: ['spawn_agent', 'share_file'] }
   const request = (title: string, rawInput: Record<string, unknown> = {}) => ({
     toolCall: { toolCallId: 't', title, rawInput },
   })
+  const mcpCall = (server: string, tool: string) => ({
+    title: `Run mcp_${server}_${tool}`,
+    _meta: { is_mcp_tool_call: true },
+    rawInput: { server, tool, arguments: {} },
+  })
 
-  it('accepts agy’s titles for the host’s own tools', () => {
-    expect(isAntigravityHostToolRequest(request('Run mcp_openmanager_spawn_agent?'), host)).toBe(
-      true,
-    )
+  it('accepts a request agy marks, in its own fields, as the host server’s', () => {
+    expect(
+      isAntigravityHostToolRequest(
+        request('Run mcp_openmanager_spawn_agent?'),
+        host,
+        mcpCall('openmanager', 'spawn_agent'),
+      ),
+    ).toBe(true)
     expect(
       isAntigravityHostToolRequest(
         request('MCP Tool spawn_agent?', { ServerName: 'openmanager', ToolName: 'spawn_agent' }),
@@ -286,15 +368,37 @@ describe('isAntigravityHostToolRequest', () => {
     ).toBe(true)
   })
 
+  it('refuses a title alone, which another server’s tool can spell the same', () => {
+    expect(isAntigravityHostToolRequest(request('Run mcp_openmanager_share_file?'), host)).toBe(
+      false,
+    )
+    // Server `openmanager_share`, tool `file`.
+    expect(
+      isAntigravityHostToolRequest(
+        request('Run mcp_openmanager_share_file?'),
+        host,
+        mcpCall('openmanager_share', 'file'),
+      ),
+    ).toBe(false)
+  })
+
   it('refuses anything else', () => {
-    for (const candidate of [
-      request('Running spawn_agent'),
-      request('Run mcp_openmanager_delete_everything?'),
-      request('Run mcp_other_spawn_agent?'),
-      request('Run mcp_openmanager_spawn_agent?', { CommandLine: 'rm -rf /' }),
-      request('MCP Tool spawn_agent?', { ServerName: 'other', ToolName: 'spawn_agent' }),
-    ]) {
-      expect(isAntigravityHostToolRequest(candidate, host)).toBe(false)
+    for (const [candidate, tracked] of [
+      [request('Running spawn_agent'), undefined],
+      [request('Run mcp_other_spawn_agent?'), mcpCall('other', 'spawn_agent')],
+      [request('Run mcp_openmanager_delete?'), mcpCall('openmanager', 'delete')],
+      [
+        request('Run mcp_openmanager_spawn_agent?', { CommandLine: 'rm -rf /' }),
+        mcpCall('openmanager', 'spawn_agent'),
+      ],
+      [
+        request('MCP Tool spawn_agent?', { ServerName: 'other', ToolName: 'spawn_agent' }),
+        undefined,
+      ],
+      // The fields disagree with the title.
+      [request('Run mcp_openmanager_share_file?'), mcpCall('openmanager', 'spawn_agent')],
+    ] as const) {
+      expect(isAntigravityHostToolRequest(candidate, host, tracked)).toBe(false)
     }
   })
 })
@@ -425,7 +529,7 @@ describe('checkAntigravityVersion', () => {
     expect(execFile).toHaveBeenCalledWith('agy', ['--version'], expect.any(Object))
   })
 
-  it('answers the version, leaving sign-in to the sessions, when it does', async () => {
+  it('takes a sign-in file as signed in, and answers the version', async () => {
     const token = antigravityTokenPath(antigravityProfilePaths(stateDir).geminiDir)
     mkdirSync(join(token, '..'), { recursive: true })
     writeFileSync(token, '{}')
@@ -433,7 +537,80 @@ describe('checkAntigravityVersion', () => {
       checkAntigravityVersion({ command: 'agy', log: vi.fn(), stateDir, execFile }),
     ).resolves.toMatchObject({
       agentInfo: { name: 'Antigravity CLI', version: '1.5.21' },
-      authUnchecked: true,
+      authenticated: true,
     })
+  })
+})
+
+describe('versionCommand', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'om-agy-win-'))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('runs the binary directly, and a Windows .cmd shim through cmd.exe', () => {
+    expect(versionCommand('agy', 'linux')).toEqual(['agy', ['--version'], false])
+    writeFileSync(join(dir, 'agy.exe'), '')
+    expect(versionCommand('agy', 'win32', { Path: dir, PATHEXT: '.EXE;.CMD' })).toEqual([
+      join(dir, 'agy.exe'),
+      ['--version'],
+      false,
+    ])
+    rmSync(join(dir, 'agy.exe'))
+    writeFileSync(join(dir, 'agy.cmd'), '')
+    const [file, args, verbatim] = versionCommand('agy', 'win32', {
+      Path: dir,
+      PATHEXT: '.EXE;.CMD',
+      ComSpec: 'C:\\Windows\\system32\\cmd.exe',
+    })
+    expect(file).toBe('C:\\Windows\\system32\\cmd.exe')
+    expect(args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
+    expect(args[3]).toContain('--version')
+    expect(verbatim).toBe(true)
+  })
+})
+
+describe('antigravityUnlistedModel', () => {
+  it('sends an older id that extends a listed one, and refuses anything else plainly', () => {
+    expect(antigravityUnlistedModel('gemini-flash-high', ['gemini-flash', 'gemini-pro'])).toEqual({
+      send: true,
+    })
+    expect(antigravityUnlistedModel('gemini-ultra', ['gemini-flash'])).toEqual({
+      refuse:
+        "Antigravity model 'gemini-ultra' is unavailable for this Google account. Select an available model.",
+    })
+  })
+})
+
+describe('rememberAntigravityCatalog when the write fails', () => {
+  it('throws and leaves no temporary file behind', () => {
+    const stateDir = mkdtempSync(join(tmpdir(), 'om-agy-tmp-'))
+    try {
+      const root = antigravityProfilePaths(stateDir).root
+      mkdirSync(root, { recursive: true })
+      // The catalog's path is a directory: the rename fails after the write.
+      mkdirSync(join(root, 'openmanager-models.json'))
+      writeFileSync(join(root, 'openmanager-models.json', 'x'), '')
+      expect(() =>
+        rememberAntigravityCatalog(
+          { availableModels: [{ id: 'a', displayName: 'A' }] },
+          { stateDir },
+        ),
+      ).toThrow()
+      expect(readdirSync(root).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('resolveStateDir', () => {
+  it('takes the host’s directory, else OPENMANAGER_DATA_DIR, else ~/.openmanager', () => {
+    expect(resolveStateDir('/srv/om', {})).toBe(resolve('/srv/om'))
+    expect(resolveStateDir(undefined, { OPENMANAGER_DATA_DIR: '/data/om' })).toBe(
+      resolve('/data/om'),
+    )
+    expect(resolveStateDir('  ', {})).toBe(join(homedir(), '.openmanager'))
   })
 })

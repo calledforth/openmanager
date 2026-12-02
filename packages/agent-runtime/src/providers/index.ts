@@ -16,6 +16,7 @@ import type { ExtensionHandlers, SubtaskAdapter } from '../backends/acp/extensio
 import type { HostDeps } from '../host.js'
 import type { ProbeResult } from '../session/ProbeRuntime.js'
 import type { RuntimeTimeouts } from '../session/constants.js'
+import type { AuthRequiredPredicate } from '../session/wire.js'
 import { findOnPath } from './acp-launch.js'
 import { antigravity } from './antigravity/index.js'
 import { claude } from './claude.js'
@@ -155,6 +156,10 @@ export type AcpSessionAdapter = {
   /** A permission request that is really a question; `undefined` lets it
    * through as a permission. */
   permissionQuestion?: (request: Record<string, unknown>) => AcpPermissionQuestion | undefined
+  /** Whether a request is a question by its shape alone, whether or not
+   * `permissionQuestion` could read it. A question no approval rule may
+   * answer: one that cannot be read is shown as a plain request. */
+  isQuestionRequest?: (request: Record<string, unknown>) => boolean
   /** The options a permission request offers, as the user should see them
    * (a provider's "allow always" may only last the session). */
   permissionOptions?: (
@@ -165,10 +170,13 @@ export type AcpSessionAdapter = {
   permissionTitle?: (title: string, request: Record<string, unknown>) => string
   /** Whether a permission request is for one of the host's own MCP tools,
    * by a mark the agent puts there and no tool input can forge. Answered
-   * without asking. Consulted only while the session holds a grant to them. */
+   * without asking, so it must be certain: when in doubt, ask. `tracked` is
+   * what the agent reported for the same tool call id before, as it sent
+   * it. Consulted only while the session holds a grant to them. */
   isHostToolRequest?: (
     request: Record<string, unknown>,
     host: { serverName: string; toolNames: readonly string[] },
+    tracked: Record<string, unknown> | undefined,
   ) => boolean
   /** An ACP form elicitation in the provider's own shape; `undefined` falls
    * back to the generic reading. */
@@ -218,9 +226,9 @@ export type AcpSubtaskWatch = {
 }
 
 /** How a provider's health is checked without starting its ACP server, for a
- * CLI whose server costs too much to start every few minutes. It answers the
- * install axis only: whether the user is signed in is left to the sessions
- * that find out (`ProbeResult.authUnchecked`). */
+ * CLI whose server costs too much to start every few minutes. What it says
+ * about sign-in can only be what it reads from disk; a session that finds
+ * otherwise corrects it (`observeAuthRequired`). */
 export type AcpHealthCheck = {
   via: 'cli'
   check: (deps: ProviderCliDeps) => Promise<ProbeResult>
@@ -261,11 +269,16 @@ export type AcpProviderConfig = ProviderConfigBase & {
     loginInstruction: string
     /** Whether an error means "not signed in", for an agent that does not
      * use ACP's own code for it (-32002, which is always honoured). */
-    isAuthRequired?: (error: { code?: number; message: string }) => boolean
+    isAuthRequired?: AuthRequiredPredicate
   }
   quirks: {
     suppressPlanUpdates?: boolean
     nativeQuestions?: 'opencode'
+    /** Answer `cancelled` at once to a permission request raised while no
+     * turn is running (an agent working on after its turn ended): the host
+     * has no turn to show it in, and the agent would otherwise wait out the
+     * broker's five minutes for an answer nobody can give. */
+    cancelPermissionsOutsideTurn?: boolean
   }
   extensions: ExtensionHandlers
   /** Native child-agent work, mapped to subtasks. The hook a provider's own
@@ -294,12 +307,14 @@ export type AcpProviderConfig = ProviderConfigBase & {
     initialize: Record<string, unknown>,
     instructions: string,
   ) => Record<string, unknown> | undefined
-  /** Modes the host offers that the agent itself refuses: each runs the
-   * agent in `agentMode`, and the runtime answers the agent's permission
-   * requests as `approve` says. Listed beside the agent's own modes. */
+  /** Modes the host offers that the agent itself does not: each runs the
+   * agent in `agentMode`, and the runtime allows every permission request
+   * the agent raises (never a question it asks). Listed beside the agent's
+   * own modes. Anything narrower than "allow all" is left to the agent's own
+   * modes, which know what they touch. */
   emulatedModes?: Record<
     string,
-    { displayName: string; description?: string; agentMode: string; approve: 'all' | 'edits' }
+    { displayName: string; description?: string; agentMode: string; approve: 'all' }
   >
   /** How cancelling a turn behaves. `awaitPromptMs`: after `session/cancel`,
    * wait this long for the prompt to answer, then replace the process, for
@@ -360,6 +375,13 @@ export type AcpProviderConfig = ProviderConfigBase & {
     /** Told the catalog a session listed, for a provider whose catalog
      * outside a session is what its last session saw. Never throws. */
     remember?: (listing: ModelListing, deps: { stateDir: string }) => void
+    /** What to do with a model id the session does not list (a remembered
+     * pick from an older CLI, or one the account lost): `send` it anyway, or
+     * `refuse` it with these words. `undefined`: the usual refusal. */
+    unlisted?: (
+      modelId: string,
+      listed: readonly string[],
+    ) => { send: true; refuse?: never } | { send?: never; refuse: string } | undefined
     /** A model id that stands for "the agent's own default" before any
      * session has listed the real ones. Asked for, it is not sent: the
      * session keeps the model it opened on, and reports it. */

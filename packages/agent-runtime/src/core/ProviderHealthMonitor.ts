@@ -460,7 +460,8 @@ export class ProviderHealthMonitor {
     }
     return {
       ok: (result) => settle(() => this.applyProbeResult(providerId, record, result, startedAt)),
-      failed: (error) => settle(() => this.applyProbeFailure(providerId, record, error, startedAt)),
+      failed: (error) =>
+        settle(() => this.applyProbeFailure(providerId, record, error, startedAt)),
     }
   }
 
@@ -550,9 +551,7 @@ export class ProviderHealthMonitor {
 
     this.awaitingCwd.delete(providerId)
     const work = () => this.probe(providerId, record, cwd)
-    const run = (
-      this.deps.probeInParallel?.(providerId) ? this.unqueuedRun(work) : this.enqueue(work)
-    ).finally(() => {
+    const run = (this.deps.probeInParallel?.(providerId) ? this.unqueuedRun(work) : this.enqueue(work)).finally(() => {
       if (this.inFlight.get(providerId) === run) this.inFlight.delete(providerId)
       this.publish(providerId)
     })
@@ -624,6 +623,8 @@ export class ProviderHealthMonitor {
     this.active.add(runtime)
     try {
       const result = await withTimeout(
+        // The provider's cheaper check where it has one (a CLI whose ACP
+        // server costs too much to start every few minutes).
         runtime.check ? runtime.check() : runtime.probe(),
         this.probeTimeoutMs,
         () => new ProbeTimeoutError(providerId, this.probeTimeoutMs),
@@ -663,9 +664,7 @@ export class ProviderHealthMonitor {
     cwd: string,
     result: ProbeResult,
   ): Promise<void> {
-    if (this.stopped) return
-    if (!result.authenticated && !(result.authUnchecked && record.auth.state !== 'unauthenticated'))
-      return
+    if (this.stopped || !result.authenticated) return
     // Some providers answer at the handshake, at no extra cost.
     if (result.models?.availableModels?.length) {
       this.observeModels(providerId, result.models)
@@ -722,22 +721,8 @@ export class ProviderHealthMonitor {
   ): void {
     record.install = { state: 'installed', ...versionFields(result.agentInfo?.version) }
     if (result.update) record.update = result.update
-    if (result.authUnchecked) {
-      // Only the install was checked (a provider that rules a missing
-      // sign-in out cheaply throws `AuthRequiredError` instead). A sign-in
-      // the last session found missing may have been made since, and that
-      // is now unknown rather than refused: the next session or full probe
-      // finds out, where holding the refusal would refuse them both.
-      if (record.auth.state === 'unauthenticated') record.auth = { state: 'unknown' }
-      record.healthySeq = this.tick()
-      this.settleProbe(record, 'ok', startedAt)
-      return
-    }
     record.auth = result.authenticated
-      ? {
-          state: 'authenticated',
-          ...(result.accountLabel ? { accountLabel: result.accountLabel } : {}),
-        }
+      ? { state: 'authenticated', ...(result.accountLabel ? { accountLabel: result.accountLabel } : {}) }
       : {
           state: 'unauthenticated',
           ...(result.authError ? { message: result.authError } : {}),

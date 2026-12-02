@@ -8,7 +8,7 @@ const isRecord = (value: unknown): value is RecordValue =>
 
 /**
  * One line of a child conversation's `transcript.jsonl`, as agy 1.5 writes
- * it under `<geminiDir>/antigravity-acp/brain/<conversation>/.system_generated/logs/`.
+ * it under `<geminiDir>/<app data dir>/brain/<conversation>/.system_generated/logs/`.
  * A planner step carries the model's thinking, its text and the tool calls it
  * made (each argument value JSON text); the steps after it are those calls'
  * results, in order.

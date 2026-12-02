@@ -13,7 +13,12 @@ import {
 } from '../../session/test-connection.js'
 import type { AgentToolsHost } from '../../tools/agent-tools.js'
 import type { AcpProviderConfig } from '../index.js'
-import { antigravity, antigravityProfilePaths, antigravitySessionAdapter } from './index.js'
+import {
+  ANTIGRAVITY_APP_DATA_DIR,
+  antigravity,
+  antigravityProfilePaths,
+  antigravitySessionAdapter,
+} from './index.js'
 
 /**
  * Antigravity's own subagents end to end through the ACP runtime, against a
@@ -50,7 +55,7 @@ const config: AcpProviderConfig = {
 }
 
 const brain = (...segments: string[]) =>
-  join(antigravityProfilePaths(stateDir).geminiDir, 'antigravity-acp', 'brain', ...segments)
+  join(antigravityProfilePaths(stateDir).geminiDir, ANTIGRAVITY_APP_DATA_DIR, 'brain', ...segments)
 function writeJson(path: string, value: unknown) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, JSON.stringify(value))
@@ -345,12 +350,13 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
       },
     })
     const calls = named(events, 'tool_call').map((event) => event.data as Record<string, unknown>)
-    // The host claims a spawn call by this name (`mcp__<server>__spawn_agent`).
+    // A title alone names no server (it could be `openmanager_spawn`'s tool
+    // `agent`), so the call keeps agy's title and gets no MCP name; the
+    // proxied one, which names its server in agy's own fields, does.
     expect(calls).toEqual([
       expect.objectContaining({
         toolCallId: 'call_spawn',
-        toolName: 'mcp__openmanager__spawn_agent',
-        rawInput: { provider: 'claude', prompt: 'Review', title: 'Review' },
+        title: 'Run mcp_openmanager_spawn_agent',
       }),
       expect.objectContaining({
         toolCallId: 'call_proxied',
@@ -358,13 +364,31 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
         rawInput: { provider: 'codex', prompt: 'Second', title: 'Second' },
       }),
     ])
+    expect(calls[0]).not.toHaveProperty('toolName')
+    // Either way the host finds the pending spawn_agent call for its card, by
+    // the name or the title it is given (thread-service `spawnCalls`).
+    const claims = /(^|[^a-z])spawn_agent$/
+    for (const call of calls) expect(claims.test(String(call.toolName ?? call.title))).toBe(true)
     expect(named(events, 'subtask_update')).toHaveLength(0)
     await runtime.stop({ reason: 'disposed' })
   })
 
   it('runs the spawn tools without asking, by the server agy names structurally', async () => {
-    const { runtime, events, agent } = build({}, agentTools)
+    const { runtime, events, agent, prompt } = build({}, agentTools)
     await runtime.start()
+    // In a turn: a request with none to show it in is declined at once.
+    void prompt()
+    await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
+    // A title alone asks, even one naming the host's server.
+    void agent().requestPermission({
+      sessionId: SESSION,
+      toolCall: {
+        toolCallId: 'ask-titled',
+        title: 'Run mcp_openmanager_spawn_agent?',
+        rawInput: {},
+      },
+      options: COMMAND_OPTIONS,
+    })
     for (const tool of tools) {
       const answer = await agent().requestPermission({
         sessionId: SESSION,
@@ -387,13 +411,13 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
       },
       options: COMMAND_OPTIONS,
     })
-    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(1))
+    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(2))
     await runtime.stop({ reason: 'disposed' })
   })
 
   it('opens a session it was given no mode for in the agent default, where it asks', async () => {
     const setSessionMode = vi.fn(async () => ({}))
-    const { runtime, events, agent } = build(
+    const { runtime, events, agent, prompt } = build(
       {
         setSessionMode,
         newSession: async () => ({
@@ -411,6 +435,8 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
     )
     await runtime.start()
     expect(setSessionMode).not.toHaveBeenCalled()
+    void prompt()
+    await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
     void agent().requestPermission({
       sessionId: SESSION,
       toolCall: { toolCallId: 'cmd', kind: 'execute', title: 'Run command?' },

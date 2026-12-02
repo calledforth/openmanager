@@ -27,7 +27,7 @@ import {
  * `action: "add"`), which completes at once; the child runs on as a
  * conversation of its own, written under the profile:
  *
- *   <geminiDir>/antigravity-acp/brain/<conversation>/.system_generated/
+ *   <geminiDir>/<app data dir>/brain/<conversation>/.system_generated/
  *     logs/transcript.jsonl     what the conversation did, one step a line
  *     messages/<id>.json        its inbox: {sender, content, sourceMetadata}
  *     subagents/<child>.json    a child it started: {conversationId, state,

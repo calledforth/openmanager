@@ -65,6 +65,7 @@ import type { AcpConnection, AcpConnectionFactory } from './AcpConnection.js'
 import type { SessionRuntime, SessionRuntimeFactory, SessionRuntimeSpec } from './SessionRuntime.js'
 import {
   AppliedConfigCache,
+  configValueAdvertised,
   configValueMatches,
   type AppliedSessionState,
   type ConfigApplyDecision,
@@ -118,7 +119,7 @@ import {
  * settles only its own thread's requests when it exits. */
 export type SessionRuntimeDeps = {
   config: AcpProviderConfig
-  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'stateDir'>
+  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'stateDir' | 'clientVersion'>
   permissions: PermissionBroker
   interactions: InteractionBroker
   /** Overrides for DEFAULT_RUNTIME_TIMEOUTS. */
@@ -150,11 +151,9 @@ type QuestionContext =
   | { plan: PlanAdapter; params: unknown }
   | { permission: AcpPermissionQuestion }
 
-/** Tool kinds an "accept edits" mode allows without asking. */
-const EDIT_KINDS = new Set(['edit', 'delete', 'move'])
-
-/** A `tool_call` update as the contract's tool call. */
-function toolCallOf(update: Record<string, unknown>): ToolCall {
+/** A `tool_call` update as the contract's tool call. `toolName` only from
+ * a provider's adapter (see `sessionUpdate`). */
+function toolCallOf(update: Record<string, unknown>, toolName?: string): ToolCall {
   return {
     toolCallId: string(update.toolCallId) ?? '',
     title: string(update.title) ?? '',
@@ -165,12 +164,12 @@ function toolCallOf(update: Record<string, unknown>): ToolCall {
     content: Array.isArray(update.content) ? update.content.map(toolContent) : undefined,
     locations: update.locations as ToolCall['locations'],
     metadata: update._meta as ToolCall['metadata'],
-    ...(string(update.toolName) ? { toolName: string(update.toolName) } : {}),
+    ...(toolName ? { toolName } : {}),
   }
 }
 
 /** A `tool_call_update` update as the contract's tool call update. */
-function toolCallUpdateOf(update: Record<string, unknown>): ToolCallUpdate {
+function toolCallUpdateOf(update: Record<string, unknown>, toolName?: string): ToolCallUpdate {
   return {
     toolCallId: string(update.toolCallId) ?? '',
     title: string(update.title),
@@ -181,7 +180,7 @@ function toolCallUpdateOf(update: Record<string, unknown>): ToolCallUpdate {
     content: Array.isArray(update.content) ? update.content.map(toolContent) : [],
     locations: update.locations as ToolCallUpdate['locations'],
     metadata: update._meta as ToolCallUpdate['metadata'],
-    ...(string(update.toolName) ? { toolName: string(update.toolName) } : {}),
+    ...(toolName ? { toolName } : {}),
   }
 }
 
@@ -240,14 +239,23 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   private emulatedMode: string | undefined
   /** The turn in flight, settled however it ends. */
   private inFlightPrompt: Promise<unknown> | undefined
+  /** Prompts called but not yet written to the wire. */
+  private promptsDispatching = 0
+  /** A cancel arrived while a prompt was still on its way to the wire. */
+  private cancelBeforeDispatch = false
+  /** The turn the cancel watchdog ended itself before replacing the process. */
+  private abandonedTurn: Promise<unknown> | undefined
   /** The catalog last handed to `models.remember`, to skip rewriting it. */
   private rememberedCatalog: string | undefined
   /** This process's view of the provider's wire quirks. */
   private readonly adapter: AcpSessionAdapter
-  private readonly isAuthError: (error: unknown) => boolean
+  private readonly isAuthError: (error: unknown, phase: 'open' | 'turn') => boolean
 
   private readonly config: AcpProviderConfig
-  private readonly host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'stateDir'>
+  private readonly host: Pick<
+    HostDeps,
+    'log' | 'onSessionTitle' | 'agentTools' | 'stateDir' | 'clientVersion'
+  >
   private readonly permissions: PermissionBroker
   private readonly interactions: InteractionBroker
   private readonly connections: AcpConnectionFactory
@@ -548,6 +556,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       throw error
     }
     this.launch = launch
+    if (this.stopRequest || this.exitValue)
+      throw new Error(`ACP runtime for ${this.providerId} was stopped while starting`)
     const command = launch.command
     this.nativeQuestions =
       this.config.quirks.nativeQuestions === 'opencode' ? await OpenCodeQuestions.create() : null
@@ -587,6 +597,15 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       )
       throw error
     }
+    // Stopped while the launch was being prepared or the CLI was starting:
+    // `stop()` found no process to end, so this one is ended here, or it
+    // would outlive the runtime that owns it.
+    if (this.stopRequest || this.exitValue) {
+      const orphan = this.transport
+      this.transport = null
+      await orphan.terminate(this.stopRequest ?? { reason: 'disposed' })
+      throw new Error(`ACP runtime for ${this.providerId} was stopped while starting`)
+    }
     this.emit(
       routeEvent(this.route(), undefined, 'lifecycle', 'process_spawned', {
         cwd: this.cwd,
@@ -605,11 +624,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         await this.rpc(
           'initialize',
           this.timeouts.initializeMs,
-          this.connection().initialize(initializeRequest(this.config.client)),
+          this.connection().initialize(
+            initializeRequest(this.config.client, this.host.clientVersion),
+          ),
         ),
       )
     } catch (error) {
-      if (this.isAuthError(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       throw error
     }
     this.initializeResponse = response
@@ -706,7 +727,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
           resumeCursor: this.resumeCursorValue,
         }
       } catch (error) {
-        if (this.isAuthError(error)) throw this.authRequired(undefined, errorMessage(error))
+        if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
         // Only "that session id is unknown" may fall through to `session/new`.
         // That case is real and common — `session/load` answers it for a
         // session that was created but never prompted — and creating a fresh
@@ -764,7 +785,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       this.rememberModels()
       return { sessionId, state: 'created', resumeCursor: this.spec.resumeCursor }
     } catch (error) {
-      if (this.isAuthError(error)) throw this.authRequired(undefined, errorMessage(error))
+      if (this.isAuthError(error, 'open')) throw this.authRequired(undefined, errorMessage(error))
       throw error
     }
   }
@@ -813,9 +834,10 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     }
     const key = JSON.stringify(withSettings)
     if (key === this.rememberedCatalog) return
-    this.rememberedCatalog = key
     try {
       remember(withSettings, { stateDir })
+      // Only once it is written: a failed write is tried again next time.
+      this.rememberedCatalog = key
     } catch (error) {
       this.logHookFailure('models.remember', error)
     }
@@ -977,6 +999,29 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     userMessageId?: string
     desiredConfig?: DesiredSessionConfig
   }): Promise<void> {
+    // Counted from the first moment, before anything is awaited, so a cancel
+    // that arrives while this prompt is still on its way to the wire knows
+    // there is a turn to cancel (`config.cancel`).
+    this.promptsDispatching += 1
+    let dispatching = true
+    const dispatched = () => {
+      if (dispatching) this.promptsDispatching -= 1
+      dispatching = false
+    }
+    try {
+      await this.runTurn(args, dispatched)
+    } finally {
+      dispatched()
+      // A cancel meant for a prompt that failed before it was sent must not
+      // cancel the next one.
+      if (this.promptsDispatching === 0) this.cancelBeforeDispatch = false
+    }
+  }
+
+  private async runTurn(
+    args: { prompt: PromptInput; userMessageId?: string; desiredConfig?: DesiredSessionConfig },
+    dispatched: () => void,
+  ): Promise<void> {
     const sessionId = await this.ready()
     const userMessageId = args.userMessageId ?? `agent_usr_${crypto.randomUUID()}`
     // The gate closes over apply-then-dispatch and reopens at dispatch; the
@@ -984,7 +1029,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     // because returning a bare promise from an async callback would await it,
     // which would hold the gate for the whole turn and serialise the thread's
     // config writes behind a task that can run for minutes.
-    const dispatched = await this.withDispatchGate(async () => {
+    const turn = await this.withDispatchGate(async () => {
       if (args.desiredConfig) await this.reconcile(sessionId, args.desiredConfig)
       this.emit(
         routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_started', {
@@ -993,6 +1038,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
           attachments: args.prompt.attachments,
         }),
       )
+      dispatched()
+      // Cancelled before it reached the agent: it never does. The turn opens
+      // and ends here, so whoever is waiting on it sees it cancelled.
+      if (this.cancelBeforeDispatch) {
+        this.cancelBeforeDispatch = false
+        return { cancelled: true as const }
+      }
       // Deliberately the one RPC with no timeout. A turn legitimately runs for
       // many minutes — a long agent task is indistinguishable from a wedge
       // from out here, and cutting one off would destroy the user's work,
@@ -1022,16 +1074,28 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       void settled.then(() => {
         if (this.inFlightPrompt === settled) this.inFlightPrompt = undefined
       })
-      return { inFlight }
+      return { inFlight, settled }
     })
+    if ('cancelled' in turn) {
+      this.emit(
+        routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
+          stopReason: 'cancelled',
+        }),
+      )
+      this.subtaskToolIds.clear()
+      this.trackedTools.clear()
+      this.hook('turnEnded', () => this.adapter.turnEnded?.())
+      return
+    }
     try {
       let result: Record<string, unknown>
       try {
-        result = object(await dispatched.inFlight)
+        result = object(await turn.inFlight)
       } catch (error) {
         // Failed, not stopped: subagents still running carry on (a process
         // that died takes them with it, and its exit says so).
-        if (!this.exitValue) this.subtasksAfterTurn(sessionId, false)
+        if (!this.exitValue && this.abandonedTurn !== turn.settled)
+          this.subtasksAfterTurn(sessionId, false)
         throw error
       }
       this.subtasksAfterTurn(sessionId, string(result.stopReason) === 'cancelled')
@@ -1045,10 +1109,13 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         }),
       )
     } catch (error) {
+      // The cancel watchdog already ended this turn as cancelled and is
+      // replacing the process; the connection closing under it is that.
+      if (this.abandonedTurn === turn.settled) return
       throw this.rpcError(sessionId, 'session/prompt', error)
     } finally {
       this.subtaskToolIds.clear()
-      this.toolKinds.clear()
+      this.trackedTools.clear()
       this.hook('turnEnded', () => this.adapter.turnEnded?.())
     }
   }
@@ -1058,6 +1125,14 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     this.permissions.cancelThread(this.providerId, this.threadIdValue)
     this.interactions.cancelThread(this.providerId, this.threadIdValue)
     const inFlight = this.inFlightPrompt
+    // A prompt still on its way to the wire (applying config, waiting on the
+    // gate) would otherwise reach the agent after this cancel and run to the
+    // end. For an agent that waits for its prompt (`config.cancel`), it is
+    // stopped before it is sent instead.
+    if (this.config.cancel && !inFlight && this.promptsDispatching > 0) {
+      this.cancelBeforeDispatch = true
+      return
+    }
     try {
       await this.rpc(
         'session/cancel',
@@ -1096,6 +1171,18 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       message: 'Cancelled turn did not end in time; replacing the agent process',
       data: { providerId: this.providerId, awaitMs },
     })
+    // The turn is over for the user: it ends here as cancelled, not as the
+    // connection error its prompt fails with once the process is gone. A
+    // message queued behind it reopens the session on a new process.
+    this.abandonedTurn = inFlight
+    const sessionId = this.sessionIdValue
+    if (sessionId) this.subtasksAfterTurn(sessionId, true)
+    if (sessionId)
+      this.emit(
+        routeEvent(this.route(), sessionId, 'lifecycle', 'prompt_completed', {
+          stopReason: 'cancelled',
+        }),
+      )
     await this.stop({ reason: 'restart' }).catch(() => undefined)
   }
 
@@ -1167,17 +1254,45 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       await this.legacySetModel(sessionId, modelId)
       return
     }
+    if (await this.unlistedModel(sessionId, configId, modelId)) return
     await this.applyOption(sessionId, configId, modelId)
     this.emitModel(sessionId, modelId)
+  }
+
+  /** A model the session does not list, for a provider that says what to do
+   * with one (`models.unlisted`): sent anyway (an id the agent still takes),
+   * or refused in the provider's words. True when it was sent. A listed
+   * model, or a provider with no opinion, is left to the usual path. */
+  private async unlistedModel(
+    sessionId: string,
+    configId: string,
+    modelId: string,
+  ): Promise<boolean> {
+    const decide = this.config.models?.unlisted
+    const option = this.appliedCache.state?.options.get(configId)
+    if (!decide || !option || option.type !== 'select' || configValueAdvertised(option, modelId))
+      return false
+    const listed = option.options.map((candidate) => candidate.value)
+    const answer = this.hook('models.unlisted', () => decide(modelId, listed))
+    if (answer === undefined) return false
+    if (answer.send) {
+      await this.writeConfigOption(sessionId, configId, modelId)
+      this.emitModel(sessionId, modelId)
+      return true
+    }
+    throw this.rpcError(sessionId, 'session/set_config_option', new Error(answer.refuse))
   }
 
   private async writeMode(sessionId: string, modeId: string): Promise<void> {
     const agentMode = this.agentModeFor(modeId)
     const configId = this.appliedCache.modeConfigId
     if (!configId) {
+      const before = this.emulatedMode
       await this.legacySetMode(sessionId, agentMode)
       this.noteModeApplied(modeId)
-      if (agentMode !== modeId) this.reportMode(modeId)
+      // Nothing is reported for a plain legacy write, as before; only a
+      // change of emulation, which the composer cannot infer.
+      if (before !== this.emulatedMode) this.reportMode(modeId)
       return
     }
     await this.applyOption(sessionId, configId, agentMode)
@@ -1207,8 +1322,15 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       desired.modeId === undefined
         ? desired
         : { ...desired, modeId: this.agentModeFor(desired.modeId) }
+    const modelConfigId = this.appliedCache.modelConfigId
     let plan = this.appliedCache.plan(agentDesired)
-    if (desired.modelId !== undefined) {
+    if (
+      desired.modelId !== undefined &&
+      modelConfigId !== undefined &&
+      (await this.unlistedModel(sessionId, modelConfigId, desired.modelId))
+    ) {
+      plan = this.appliedCache.plan({ ...agentDesired, modelId: undefined })
+    } else if (desired.modelId !== undefined) {
       if (plan.legacySetModel) await this.legacySetModel(sessionId, desired.modelId)
       else if (await this.applyPlanned(sessionId, plan.model, desired.modelId, 'model'))
         this.emitModel(sessionId, desired.modelId)
@@ -1219,17 +1341,15 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
 
     if (desired.modeId !== undefined && agentDesired.modeId !== undefined) {
       const before = this.emulatedMode
-      let sent = false
-      if (plan.legacySetMode) {
-        await this.legacySetMode(sessionId, agentDesired.modeId)
-        sent = true
-      } else {
-        sent = await this.applyPlanned(sessionId, plan.mode, agentDesired.modeId, 'mode')
-      }
+      // As before emulation: a mode option written is reported, a legacy
+      // `session/set_mode` (which reads nothing back) is not.
+      const reported = plan.legacySetMode
+        ? (await this.legacySetMode(sessionId, agentDesired.modeId), false)
+        : await this.applyPlanned(sessionId, plan.mode, agentDesired.modeId, 'mode')
       this.noteModeApplied(desired.modeId)
       // An emulated mode over a mode the agent was already in changes nothing
       // on the wire, but it does change what the composer must show.
-      if (sent || before !== this.emulatedMode) this.emitMode(sessionId, desired.modeId)
+      if (reported || before !== this.emulatedMode) this.emitMode(sessionId, desired.modeId)
     }
     for (const decision of plan.values) {
       const value = desired.values?.[decision.configId]
@@ -1537,11 +1657,24 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     const p = object(params)
     const requestId = crypto.randomUUID()
     const tool = object(p.toolCall)
+    if (this.config.quirks.cancelPermissionsOutsideTurn && !this.inFlightPrompt) {
+      this.host.log({
+        scope: 'acp',
+        level: 'warn',
+        message: 'Declining a permission request raised outside any turn',
+        data: { providerId: this.providerId, title: string(tool.title) },
+      })
+      return { outcome: { outcome: 'cancelled' } }
+    }
     // A question the agent asks through the permission method is put to the
-    // user as a question, never answered by any approval rule below.
+    // user as a question, never answered by any approval rule below. One
+    // that cannot be read as a question is still never answered for the
+    // user: it is shown as a plain request.
     const question = this.hook('permissionQuestion', () => this.adapter.permissionQuestion?.(p))
     if (question)
       return this.permissionAsQuestion(requestId, sessionId, question, string(tool.toolCallId))
+    const asksUser =
+      this.hook('isQuestionRequest', () => this.adapter.isQuestionRequest?.(p)) === true
     const offered: PermissionOption[] = (Array.isArray(p.options) ? p.options : []).map((v) => {
       const o = object(v)
       return {
@@ -1560,26 +1693,24 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     // to run one is answered here, never put to the user (Cursor asks for
     // every MCP tool).
     const toolCallId = string(tool.toolCallId)
+    const tracked = toolCallId !== undefined ? this.trackedTools.get(toolCallId) : undefined
     if (
-      (toolCallId !== undefined && this.hostToolCallIds.has(toolCallId)) ||
-      this.isHostToolCall(tool) ||
-      this.isHostToolRequest(p)
+      !asksUser &&
+      ((toolCallId !== undefined && this.hostToolCallIds.has(toolCallId)) ||
+        this.isHostToolCall(tool) ||
+        this.isHostToolRequest(p, tracked))
     ) {
       const allowed = allowOnce()
       if (allowed) return allowed
     }
     // A mode the agent cannot run itself is the host answering for it.
     const approve =
-      this.emulatedMode !== undefined
+      this.emulatedMode !== undefined && !asksUser
         ? this.config.emulatedModes?.[this.emulatedMode]?.approve
         : undefined
-    if (approve !== undefined) {
-      const kind =
-        string(tool.kind) ?? (toolCallId !== undefined ? this.toolKinds.get(toolCallId) : undefined)
-      if (approve === 'all' || (kind !== undefined && EDIT_KINDS.has(kind))) {
-        const allowed = allowOnce()
-        if (allowed) return allowed
-      }
+    if (approve === 'all') {
+      const allowed = allowOnce()
+      if (allowed) return allowed
     }
     const options =
       this.hook('permissionOptions', () => this.adapter.permissionOptions?.(offered, p)) ?? offered
@@ -1644,13 +1775,17 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
 
   /** Whether the provider's adapter recognises this request as one for the
    * host's own tools. Only while this runtime holds a grant to them. */
-  private isHostToolRequest(request: Record<string, unknown>): boolean {
+  private isHostToolRequest(
+    request: Record<string, unknown>,
+    tracked: Record<string, unknown> | undefined,
+  ): boolean {
     const host = this.host.agentTools
     if (!host || !this.remoteTools || !this.adapter.isHostToolRequest) return false
     const tools = { serverName: host.serverName, toolNames: host.tools.map((tool) => tool.name) }
     return (
-      this.hook('isHostToolRequest', () => this.adapter.isHostToolRequest?.(request, tools)) ===
-      true
+      this.hook('isHostToolRequest', () =>
+        this.adapter.isHostToolRequest?.(request, tools, tracked),
+      ) === true
     )
   }
 
@@ -1667,9 +1802,21 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
 
   /** Tool calls the agent made to the host's own tools, by provider id. */
   private readonly hostToolCallIds = new Set<string>()
-  /** The kind each of this turn's tool calls announced, for a permission
-   * request that names its call by id alone. */
-  private readonly toolKinds = new Map<string, string>()
+  /** What each of this turn's tool calls reported, as the agent sent it
+   * (before the adapter rewrote it), for a permission request that names its
+   * call by id alone: its kind, title, input, locations, content, `_meta`. */
+  private readonly trackedTools = new Map<string, Record<string, unknown>>()
+
+  private trackTool(raw: Record<string, unknown>): void {
+    const id = string(raw.toolCallId)
+    if (!id) return
+    const previous = this.trackedTools.get(id) ?? {}
+    const next: Record<string, unknown> = { ...previous }
+    for (const key of ['kind', 'title', 'rawInput', 'locations', 'content', '_meta'] as const) {
+      if (raw[key] !== undefined && raw[key] !== null) next[key] = raw[key]
+    }
+    this.trackedTools.set(id, next)
+  }
 
   /** Whether the agent names this call as one of the host's tools, by a field
    * its MCP client fills in and no tool input can: Cursor's
@@ -1720,8 +1867,14 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
           }
         })()
       : raw
+    const rawKind = string(raw.sessionUpdate)
+    if (rawKind === 'tool_call' || rawKind === 'tool_call_update') this.trackTool(raw)
     if (rewritten === undefined) return
     const update = object(rewritten)
+    // A tool's own name only from a provider's adapter, which sets it on
+    // purpose; a field an agent happened to send must not change how any
+    // other provider's tools read.
+    const toolName = this.adapter.update ? string(update.toolName) : undefined
     const cursor = string(update.resumeCursor) ?? string(object(update._meta).cursor)
     if (cursor) this.resumeCursorValue = cursor
     const kind = string(update.sessionUpdate)
@@ -1754,8 +1907,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       return
     }
     if (kind === 'tool_call') {
-      const tool = toolCallOf(update)
-      if (tool.kind && tool.toolCallId) this.toolKinds.set(tool.toolCallId, tool.kind)
+      const tool = toolCallOf(update, toolName)
       this.noteHostToolCall(tool)
       const subtask = this.subtaskFromTool(tool, 'call')
       this.emit(
@@ -1766,8 +1918,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       return
     }
     if (kind === 'tool_call_update') {
-      const tool = toolCallUpdateOf(update)
-      if (tool.kind && tool.toolCallId) this.toolKinds.set(tool.toolCallId, tool.kind)
+      const tool = toolCallUpdateOf(update, toolName)
       this.noteHostToolCall(tool)
       const subtask = this.subtaskFromTool(tool, 'update')
       this.emit(
@@ -2357,7 +2508,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     return new AuthRequiredError(this.providerId, message, loginHint)
   }
   private rpcError(sessionId: string | undefined, source: string, error: unknown): Error {
-    if (this.isAuthError(error)) return this.authRequired(undefined, errorMessage(error))
+    if (this.isAuthError(error, 'turn')) return this.authRequired(undefined, errorMessage(error))
     const problem = problemFromMessage(errorMessage(error))
     this.emit(
       routeEvent(this.route(), sessionId, 'error', 'rpc_error', {
@@ -2418,7 +2569,7 @@ export function writeInstructionsFile(instructions: string): { dir: string; file
 
 export type AcpSessionRuntimeFactoryDeps = {
   configs: Readonly<Record<ProviderId, ProviderConfig>>
-  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'stateDir'>
+  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'stateDir' | 'clientVersion'>
   permissions: PermissionBroker
   interactions: InteractionBroker
   connections: AcpConnectionFactory
