@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import type {
   ProviderProblem,
@@ -29,17 +36,26 @@ import { antigravityEnvironment, antigravityProfilePaths, antigravityTokenPath }
  *   (`turnOutcome`); a turn that ended on the quota is reported as such, its
  *   window marked limited until the reset the error names, and remembered so
  *   a full read keeps it until then.
- * - A full read (`readAntigravityUsage`) answers from that memory. The CLI's
- *   own `/usage` (print mode) is asked only where it is sure to read the
- *   same sign-in as the sessions, and that is not the case with 1.5.21: print
- *   mode reads its sign-in from `$HOME/.gemini/antigravity-cli/
- *   antigravity-oauth-token` (seen with strace on 2026-12-02, with
- *   `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and `HOME` the profile's root),
- *   while sessions sign in to `antigravity-acp/`. It takes neither
- *   `--gemini-dir` nor `--app-data-dir`, nor any variable that moves it. So
- *   it would find no sign-in, or one that is not the sessions'; it is not
- *   run, and the route stays ready for a CLI or a profile where the two meet.
- *   `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` turns that route off for good.
+ * - A full read (`readAntigravityUsage`) is the CLI's own `/usage` in print
+ *   mode (`agy -p "/usage" --output-format json`), with the remembered
+ *   quotas and plan added. Print mode takes neither `--gemini-dir` nor
+ *   `--app-data-dir`: it reads `$HOME/.gemini/antigravity-cli/`, sign-in
+ *   included (strace, 1.5.21, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`). It runs
+ *   with `HOME` the profile's root, and only while sessions keep their data
+ *   in that same folder (`--app-data-dir antigravity-cli`), so the token file
+ *   it signs in from is theirs (`printModeSharesSignIn`). Anywhere else it
+ *   is not run and the read answers from memory alone.
+ *   `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` turns it off.
+ *
+ * A `/usage` run shares the folder with live sessions. The CLI rewrites its
+ * token in place, as concurrent session processes already do. At start it
+ * opens every conversation log to reconcile its summaries, read-only in
+ * effect (shared locks only, seen with strace); the CLI keeps those logs in
+ * WAL mode with a 5 s busy timeout (`PRAGMA journal_mode = WAL`,
+ * `_busy_timeout=5000` in the binary), so a reader does not block a
+ * session's writes. That open is the CLI's own and cannot be tuned from
+ * here: a known, low risk. A run that leaves a conversation behind is
+ * refused (`guardConversations`).
  */
 
 /** Where print mode keeps its sign-in under file token storage, below
@@ -271,8 +287,9 @@ export type AntigravityUsageReadOptions = {
   sharesSignIn?: (geminiDir: string) => boolean
 }
 
-/** Whether print mode would sign in with the very file sessions use. Not with
- * 1.5.21's layout; see the comment at the top. */
+/** Whether print mode would sign in with the very file sessions use: only
+ * while sessions keep their data in print mode's own folder
+ * (`ANTIGRAVITY_APP_DATA_DIR` = `antigravity-cli`). */
 export function printModeSharesSignIn(geminiDir: string): boolean {
   return (
     join(geminiDir, ANTIGRAVITY_PRINT_APP_DATA_DIR, 'antigravity-oauth-token') ===
@@ -283,7 +300,7 @@ export function printModeSharesSignIn(geminiDir: string): boolean {
 /**
  * The config's `usageLimits.read`: the plan and any quota still used up, as
  * sessions found them, with print mode's `/usage` numbers where that route
- * can be trusted (never today). Not signed in rejects, so the last reading
+ * can be trusted. Not signed in rejects, so the last reading
  * stays up with its age; nothing known is an empty reading with the plan,
  * not "no plan limits", which would be wrong.
  */
@@ -303,9 +320,12 @@ export async function readAntigravityUsage(
 
   if (
     env[ANTIGRAVITY_USAGE_READ_ENV] !== '0' &&
+    !printModeRefused.has(geminiDir) &&
     (options.sharesSignIn ?? printModeSharesSignIn)(geminiDir)
   ) {
     const platform = options.platform ?? process.platform
+    const conversations = join(geminiDir, ANTIGRAVITY_PRINT_APP_DATA_DIR, 'conversations')
+    const before = conversationLogs(conversations)
     const result = await readAntigravityUsageLimits({
       command: deps.command,
       cliVersion: await cliVersion(deps),
@@ -321,6 +341,7 @@ export async function readAntigravityUsage(
       ...(deps.signal ? { signal: deps.signal } : {}),
       ...(deps.execFile ? { execFile: deps.execFile } : {}),
     })
+    guardConversations(deps, conversations, before)
     if (result.outcome === 'ok') {
       const ids = new Set(result.reading.windows.map((window) => window.id))
       return {
@@ -346,6 +367,54 @@ export async function readAntigravityUsage(
       ...(memory.plan ? { plan: memory.plan.slice(0, 64) } : {}),
     },
   }
+}
+
+/** Profiles whose `/usage` runs left conversations behind twice in a row:
+ * not asked again while this process lives. Twice, because a session
+ * opened at the same moment adds one too. */
+const printModeRefused = new Set<string>()
+const conversationsLeft = new Map<string, number>()
+
+function conversationLogs(folder: string): Set<string> | undefined {
+  try {
+    return new Set(readdirSync(folder).filter((name) => name.endsWith('.db')))
+  } catch {
+    return undefined
+  }
+}
+
+/** `/usage` answers without a conversation (1.1.11's word, and the
+ * envelope's `num_turns`/`conversation_id` are checked too). A run that
+ * added a conversation log anyway fails, and twice in a row turns the route
+ * off, so a CLI that changed its mind cannot fill the history every minute. */
+function guardConversations(
+  deps: ProviderCliDeps,
+  folder: string,
+  before: Set<string> | undefined,
+): void {
+  const after = conversationLogs(folder)
+  const added = [...(after ?? [])].filter((name) => !before?.has(name))
+  const key = antigravityProfilePaths(deps.stateDir!).geminiDir
+  if (added.length === 0) {
+    conversationsLeft.delete(key)
+    return
+  }
+  const times = (conversationsLeft.get(key) ?? 0) + 1
+  conversationsLeft.set(key, times)
+  if (times >= 2) printModeRefused.add(key)
+  deps.log({
+    scope: 'acp',
+    level: 'warn',
+    message: 'Antigravity /usage left a conversation behind',
+    data: { added: added.length, disabled: times >= 2 },
+  })
+  throw new Error('Antigravity /usage left a conversation behind')
+}
+
+/** Tests only: forget refusals. */
+export function resetAntigravityUsageGuards(): void {
+  printModeRefused.clear()
+  conversationsLeft.clear()
 }
 
 async function cliVersion(deps: ProviderCliDeps): Promise<string | undefined> {

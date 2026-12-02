@@ -1,11 +1,12 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
+import { ANTIGRAVITY_APP_DATA_DIR } from '../../providers/antigravity/profile.js'
 
 /**
  * Read-only access to an Antigravity session's own log: the SQLite file the
  * CLI keeps per conversation at
- * `<profile>/antigravity-acp/conversations/<sessionId>.db` (`--gemini-dir
- * <profile> --app-data-dir antigravity-acp`; a fresh 1.5.21 profile has the
+ * `<profile>/<app data dir>/conversations/<sessionId>.db` (`--gemini-dir
+ * <profile> --app-data-dir <ANTIGRAVITY_APP_DATA_DIR>`; a fresh 1.5.21 profile has the
  * `conversations` folder, empty, from its first `session/new`).
  *
  * Antigravity reports an upstream failure, a used-up quota among them, as an
@@ -30,7 +31,9 @@ export const ANTIGRAVITY_PLANNER_RESPONSE_STEP = 15
 const MAX_PAYLOAD_BYTES = 16_384
 /** A session id names a file: nothing that could leave the folder. */
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/
-const SEGMENTS = ['antigravity-acp', 'conversations'] as const
+/** Where the CLI keeps a session's log under the profile: wherever the
+ * provider points `--app-data-dir`, so the two cannot drift apart. */
+const SEGMENTS = [ANTIGRAVITY_APP_DATA_DIR, 'conversations'] as const
 
 /** The slice of `node:sqlite`'s `DatabaseSync` this needs, so a host without
  * it (or a test) can hand in its own. */

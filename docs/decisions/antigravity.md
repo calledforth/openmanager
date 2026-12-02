@@ -197,23 +197,40 @@ feed it:
   is remembered until that reset. A short rate limit is `rate_limited` and leaves the limits
   alone. The next clean turn on that model releases the window. Each error step is reported
   once per process.
-- **Full read (`usageLimits.read`).** Answers from that memory: the plan and every quota not
-  yet reset, as an `ok` reading (an empty one, with the plan, when nothing is used up). Not
-  `unavailable`: that reads as "this account has no plan limits", which is wrong. With no
-  sign-in file the read fails, so the last reading stays up with its age.
+- **Full read (`usageLimits.read`).** The CLI's own `/usage`, with the plan and every quota
+  not yet reset added; from that memory alone when `/usage` is off or cannot run (an `ok`
+  reading, empty with the plan when nothing is used up; not `unavailable`, which reads as "this
+  account has no plan limits"). With no sign-in file the read fails, so the last reading stays
+  up with its age.
 
-**The CLI's own `/usage` is not run.** `agy -p "/usage" --output-format json` answers without a
-turn since 1.1.11 (`{ groups: [{ name, buckets: [{ id, name, window, remaining_fraction,
-reset_time }] }] }` under `command.data`). But print mode takes no `--gemini-dir` or
-`--app-data-dir`: with `HOME` = `root` and file token storage it signs in from
-`<root>/.gemini/antigravity-cli/antigravity-oauth-token` (strace, 1.5.21), not the sessions'
-`antigravity-acp/` file, and no variable moves it. It would find no sign-in, or one that is not
-the sessions'. The route (`readAntigravityUsageLimits`, its own process with `HOME`/`USERPROFILE`
-= `root` and the isolation variables, never on a CLI older than 1.1.11, which would take the
-command as a prompt) runs only where print mode signs in from the very file sessions use
-(`printModeSharesSignIn`), which today it never does. `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0`
-turns it off for good. Its rate is the provider limits' own: at most one read a minute, five
-minutes for a passive ask.
+**The CLI's own `/usage`.** `agy -p "/usage" --output-format json` answers without a turn since
+1.1.11 (`{ groups: [{ name, buckets: [{ id, name, window, remaining_fraction, reset_time }] }] }`
+under `command.data`). Print mode takes no `--gemini-dir` or `--app-data-dir`: it reads
+`$HOME/.gemini/antigravity-cli/`, sign-in included (strace, 1.5.21, file token storage). That is
+why sessions run with `--app-data-dir antigravity-cli`: ACP reads and its `logout` removes
+`<geminiDir>/antigravity-cli/antigravity-oauth-token`, the file print mode signs in from
+(strace), and `--login` saves to the app data folder (the binary's only token writer,
+`fileTokenStorage`). The read is its own process, `HOME`/`USERPROFILE` = `root` with the
+isolation variables, so it never sees the user's own `~/.gemini`; it runs only while that token
+file is the sessions' (`printModeSharesSignIn`), never on a CLI older than 1.1.11 (which takes
+the command as a prompt), and at the provider limits' own rate: at most once a minute, five
+minutes for a passive ask, and only while signed in. `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` turns
+it off; it is on by default.
+
+It leaves nothing behind: an envelope that reports a turn (`num_turns`, `conversation_id`) is
+refused, and a run after which a new conversation log exists fails; two in a row turn the route
+off for the process.
+
+Sharing the folder with live sessions, measured with strace:
+
+- The token is rewritten in place (`os.WriteFile`, no rename, no lock), as concurrent session
+  processes already do to each other; a `/usage` run adds at most one process a minute.
+- At start the CLI opens every conversation log to reconcile its summaries, taking only shared
+  read locks. The CLI keeps those logs in WAL mode with a 5 s busy timeout (`PRAGMA journal_mode =
+  WAL`, `_busy_timeout=5000` in the binary), so a reader does not block a session's writes. The
+  open is the CLI's own and cannot be tuned from here: a known, low risk.
+- `jetski_state.pbtxt` and other small state files are replaced by rename; a concurrent update
+  can lose the other's (onboarding and migration flags).
 
 ## Clients that predate the provider
 

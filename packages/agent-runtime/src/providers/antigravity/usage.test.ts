@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExecFile } from '../opencode-models.js'
-import { antigravityProfilePaths, antigravityTokenPath } from './profile.js'
+import {
+  ANTIGRAVITY_APP_DATA_DIR,
+  antigravityProfilePaths,
+  antigravityTokenPath,
+} from './profile.js'
 import {
   activeQuotaWindows,
   antigravityHandshake,
@@ -12,18 +16,22 @@ import {
   printModeSharesSignIn,
   readAntigravityUsage,
   readAntigravityUsageMemory,
+  resetAntigravityUsageGuards,
 } from './usage.js'
 
 let stateDir: string
 beforeEach(() => {
   stateDir = mkdtempSync(join(tmpdir(), 'om-agy-usage-'))
 })
-afterEach(() => rmSync(stateDir, { recursive: true, force: true }))
+afterEach(() => {
+  resetAntigravityUsageGuards()
+  rmSync(stateDir, { recursive: true, force: true })
+})
 
 const NOW = Date.parse('2026-12-02T10:00:00Z')
 const signIn = () => {
   const { geminiDir } = antigravityProfilePaths(stateDir)
-  mkdirSync(join(geminiDir, 'antigravity-acp'), { recursive: true })
+  mkdirSync(join(geminiDir, ANTIGRAVITY_APP_DATA_DIR), { recursive: true })
   writeFileSync(antigravityTokenPath(geminiDir), 'opaque')
 }
 const deps = (execFile?: ExecFile) => ({
@@ -141,7 +149,9 @@ describe('readAntigravityUsage', () => {
       'Google AI Pro',
     )
     const execFile = vi.fn<ExecFile>()
-    expect(await readAntigravityUsage(deps(execFile), { now: () => NOW })).toEqual({
+    expect(
+      await readAntigravityUsage(deps(execFile), { now: () => NOW, sharesSignIn: () => false }),
+    ).toEqual({
       outcome: 'ok',
       reading: {
         windows: [
@@ -161,8 +171,73 @@ describe('readAntigravityUsage', () => {
     expect(execFile).not.toHaveBeenCalled()
   })
 
-  it("never runs print mode with 1.5.21's layout: it signs in from another file", () => {
-    expect(printModeSharesSignIn(antigravityProfilePaths(stateDir).geminiDir)).toBe(false)
+  it('runs print mode: sessions keep their sign-in where print mode reads it', async () => {
+    const { geminiDir } = antigravityProfilePaths(stateDir)
+    expect(ANTIGRAVITY_APP_DATA_DIR).toBe('antigravity-cli')
+    expect(printModeSharesSignIn(geminiDir)).toBe(true)
+    signIn()
+    const execFile = vi.fn<ExecFile>(async (_command, args) => ({
+      stdout: args[0] === '--version' ? 'antigravity 1.5.21\n' : USAGE,
+    }))
+    // No injection: the real layout decides.
+    const result = await readAntigravityUsage(deps(execFile), { now: () => NOW, env: {} })
+    expect(result).toMatchObject({ outcome: 'ok', reading: { windows: [{ id: 'bucket:pro-5h' }] } })
+    expect(execFile.mock.calls.map(([, args]) => args.join(' '))).toEqual([
+      '--version',
+      '-p /usage --output-format json',
+    ])
+    // Still off when the environment says so.
+    execFile.mockClear()
+    await readAntigravityUsage(deps(execFile), {
+      now: () => NOW,
+      env: { OPENMANAGER_ANTIGRAVITY_USAGE_READ: '0' },
+    })
+    expect(execFile).not.toHaveBeenCalled()
+  })
+
+  it('refuses a run that left a conversation behind, and stops asking after two', async () => {
+    signIn()
+    const { geminiDir } = antigravityProfilePaths(stateDir)
+    const conversations = join(geminiDir, 'antigravity-cli', 'conversations')
+    mkdirSync(conversations, { recursive: true })
+    writeFileSync(join(conversations, 'existing.db'), '')
+    let runs = 0
+    const execFile = vi.fn<ExecFile>(async (_command, args) => {
+      if (args[0] === '--version') return { stdout: 'antigravity 1.5.21\n' }
+      runs += 1
+      writeFileSync(join(conversations, `left-${runs}.db`), '')
+      return { stdout: USAGE }
+    })
+    const read = () =>
+      readAntigravityUsage(deps(execFile), { now: () => NOW, sharesSignIn: () => true, env: {} })
+    await expect(read()).rejects.toThrow('left a conversation behind')
+    await expect(read()).rejects.toThrow('left a conversation behind')
+    // Refused from now on: what sessions said answers, with no process.
+    execFile.mockClear()
+    expect(await read()).toEqual({ outcome: 'ok', reading: { windows: [], extraUsage: null } })
+    expect(execFile).not.toHaveBeenCalled()
+  })
+
+  it('forgives one stray conversation (a session opened meanwhile)', async () => {
+    signIn()
+    const conversations = join(
+      antigravityProfilePaths(stateDir).geminiDir,
+      'antigravity-cli',
+      'conversations',
+    )
+    mkdirSync(conversations, { recursive: true })
+    let runs = 0
+    const execFile = vi.fn<ExecFile>(async (_command, args) => {
+      if (args[0] === '--version') return { stdout: 'antigravity 1.5.21\n' }
+      runs += 1
+      if (runs === 1) writeFileSync(join(conversations, 'session.db'), '')
+      return { stdout: USAGE }
+    })
+    const read = () =>
+      readAntigravityUsage(deps(execFile), { now: () => NOW, sharesSignIn: () => true, env: {} })
+    await expect(read()).rejects.toThrow()
+    expect((await read()).outcome).toBe('ok')
+    await expect(read()).resolves.toMatchObject({ outcome: 'ok' })
   })
 
   it('asks print mode, as the profile and nothing else, where it shares the sign-in', async () => {

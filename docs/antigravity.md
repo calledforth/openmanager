@@ -65,8 +65,7 @@ The profile lives in the environment server's data directory
 
 ## Usage limits
 
-The usage page and the sidebar show what Antigravity itself has said, without
-starting anything of their own:
+The usage page and the sidebar show what Antigravity itself says:
 
 - **Your plan** ("Google AI Pro"), as Antigravity names it when it signs in
   and opens a session. It is also shown as the signed-in account.
@@ -74,16 +73,13 @@ starting anything of their own:
   up, the turn ends with a usage-limit error that says when the quota resets,
   and that model shows as limited (100%) on the usage page until then. The
   next turn that runs on that model clears it.
+- **How much of each quota is left**, with its reset time, from Antigravity's
+  own `/usage`. OpenManager asks the CLI for it (`agy -p "/usage"`, which runs
+  no turn and leaves no conversation behind) at most once a minute, only when
+  you open the usage page or the sidebar asks, and only while the profile is
+  signed in. To never run it, set `OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` in the
+  environment server's environment; the plan and used-up quotas above still
+  show.
 
-Antigravity's own `/usage` numbers (how much of each quota is left) are not
-shown yet. The CLI only gives them in print mode (`agy -p "/usage"`), and in
-the current CLI print mode signs in from a different file than the ACP sessions
-OpenManager runs, so it would not read OpenManager's sign-in. OpenManager does
-not run it then. Should a later CLI share the sign-in, OpenManager reads
-`/usage` that way, at most once a minute and only while signed in; set
-`OPENMANAGER_ANTIGRAVITY_USAGE_READ=0` in the environment server's environment
-to never do so.
-
-Not yet: signing in from the app, Antigravity's own subagents, Antigravity's
-`/usage` numbers, and commands Antigravity keeps running after its turn ends
-(its later reply is not shown).
+Not yet: signing in from the app, Antigravity's own subagents, and commands
+Antigravity keeps running after its turn ends (its later reply is not shown).

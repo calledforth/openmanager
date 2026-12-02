@@ -10,6 +10,7 @@ import {
   antigravityTurnErrorStep,
   sessionLogFile,
 } from './antigravity-session-log.js'
+import { ANTIGRAVITY_APP_DATA_DIR } from '../../providers/antigravity/profile.js'
 import { antigravityQuotaObservation } from './antigravity-usage-limits.js'
 
 const USER_INPUT_STEP = 14
@@ -29,7 +30,7 @@ let conversations: string
 
 beforeEach(async () => {
   profileDir = await mkdtemp(join(tmpdir(), 'agy-session-log-'))
-  conversations = join(profileDir, 'antigravity-acp', 'conversations')
+  conversations = join(profileDir, ANTIGRAVITY_APP_DATA_DIR, 'conversations')
   await mkdir(conversations, { recursive: true })
 })
 afterEach(async () => {
@@ -112,7 +113,10 @@ describe('antigravity session log', () => {
     try {
       const linked = join(elsewhere, 'profile')
       await mkdir(linked)
-      await symlink(join(profileDir, 'antigravity-acp'), join(linked, 'antigravity-acp'))
+      await symlink(
+        join(profileDir, ANTIGRAVITY_APP_DATA_DIR),
+        join(linked, ANTIGRAVITY_APP_DATA_DIR),
+      )
       expect(await sessionLogFile({ profileDir: linked, sessionId: 'other' })).toBeUndefined()
     } finally {
       await rm(elsewhere, { recursive: true, force: true })
@@ -146,7 +150,7 @@ describe('antigravity session log', () => {
     expect(await antigravityLastStepIndex({ profileDir: missing, sessionId: SESSION })).toBe(
       undefined,
     )
-    await rm(join(profileDir, 'antigravity-acp'), { recursive: true })
+    await rm(join(profileDir, ANTIGRAVITY_APP_DATA_DIR), { recursive: true })
     expect(await antigravityLastStepIndex({ profileDir, sessionId: SESSION })).toBe(-1)
     expect(
       await antigravityTurnErrorStep({ profileDir, sessionId: SESSION, afterIndex: -1 }),

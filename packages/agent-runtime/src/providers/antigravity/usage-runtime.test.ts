@@ -12,6 +12,7 @@ import { FakeConnectionFactory, type FakeWire } from '../../session/test-connect
 import { cursor } from '../cursor.js'
 import type { AcpProviderConfig } from '../index.js'
 import { antigravity, antigravityProfilePaths, antigravityTokenPath } from './index.js'
+import { ANTIGRAVITY_APP_DATA_DIR } from './profile.js'
 import { readAntigravityUsageMemory } from './usage.js'
 
 /** agy 1.5.21's `initialize`, trimmed. */
@@ -79,7 +80,7 @@ afterEach(() => {
 function appendSteps(sessionId: string, steps: ReadonlyArray<readonly [number, Uint8Array]>) {
   const conversations = join(
     antigravityProfilePaths(stateDir).geminiDir,
-    'antigravity-acp',
+    ANTIGRAVITY_APP_DATA_DIR,
     'conversations',
   )
   mkdirSync(conversations, { recursive: true })
@@ -240,7 +241,7 @@ describe('Antigravity turn quota', () => {
     expect(of(events, 'prompt_completed')).toHaveLength(1)
     const conversations = join(
       antigravityProfilePaths(stateDir).geminiDir,
-      'antigravity-acp',
+      ANTIGRAVITY_APP_DATA_DIR,
       'conversations',
     )
     mkdirSync(conversations, { recursive: true })
@@ -293,7 +294,8 @@ describe('Antigravity limits outside a session', () => {
       { config, host: { log: vi.fn(), stateDir }, connections: new FakeConnectionFactory({}) },
     )
 
-  it('reads what sessions said, never starting a process', async () => {
+  it('reads what sessions said, never starting a process, with /usage turned off', async () => {
+    vi.stubEnv('OPENMANAGER_ANTIGRAVITY_USAGE_READ', '0')
     const connections = new FakeConnectionFactory({})
     const execFile = vi.fn()
     const reader = new AcpProbeRuntimeImpl(
@@ -330,6 +332,46 @@ describe('Antigravity limits outside a session', () => {
     })
     expect(connections.connections).toHaveLength(0)
     expect(execFile).not.toHaveBeenCalled()
+    await reader.dispose()
+  })
+
+  it("adds the CLI's own /usage numbers, never starting the ACP server", async () => {
+    const { geminiDir } = antigravityProfilePaths(stateDir)
+    mkdirSync(join(geminiDir, ANTIGRAVITY_APP_DATA_DIR), { recursive: true })
+    writeFileSync(antigravityTokenPath(geminiDir), 'opaque')
+    const connections = new FakeConnectionFactory({})
+    const execFile = vi.fn(async (_command: string, args: readonly string[]) => ({
+      stdout:
+        args[0] === '--version'
+          ? 'antigravity 1.5.21\n'
+          : JSON.stringify({
+              conversation_id: '',
+              status: 'SUCCESS',
+              num_turns: 0,
+              command: {
+                name: 'usage',
+                data: {
+                  groups: [
+                    {
+                      name: 'Pro',
+                      buckets: [{ id: 'pro', name: '5-hour', remaining_fraction: 0.9 }],
+                    },
+                  ],
+                },
+              },
+            }),
+    }))
+    const reader = new AcpProbeRuntimeImpl(
+      { providerId: 'antigravity', cwd },
+      { config: antigravity, host: { log: vi.fn(), stateDir }, connections, execFile },
+    )
+    expect(await reader.readUsageLimits!()).toMatchObject({
+      outcome: 'ok',
+      reading: { windows: [{ id: 'bucket:pro', usedPercent: 10 }] },
+    })
+    expect(connections.connections).toHaveLength(0)
+    const usageCall = execFile.mock.calls.find(([, args]) => args[1] === '/usage')
+    expect(usageCall?.[0]).toBe('agy-under-test')
     await reader.dispose()
   })
 
