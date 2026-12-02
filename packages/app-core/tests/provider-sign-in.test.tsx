@@ -118,6 +118,20 @@ describe('describeProviderSignIn', () => {
     ).toMatchObject({ headline: 'Signed in with Google', canStart: false })
   })
 
+  it('offers no sign-in while the CLI is not installed, and says how to fix that', () => {
+    const view = describeProviderSignIn(IDLE, 'Antigravity', { healthInstall: 'missing' })
+    expect(view).toMatchObject({
+      headline: 'Antigravity CLI not installed',
+      tone: 'error',
+      canStart: false,
+    })
+    expect(view.detail).toContain('agy')
+    // A sign-in already running is still shown as it is.
+    expect(
+      describeProviderSignIn(WAITING, 'Antigravity', { healthInstall: 'missing' }).askForCode,
+    ).toBe(true)
+  })
+
   it('offers a retry when the state could not be read', () => {
     expect(
       describeProviderSignIn(undefined, 'Antigravity', { readError: 'Not connected.' }),
@@ -208,7 +222,7 @@ describe('describeProviderSignIn', () => {
   it('explains a refusal for want of admin', () => {
     expect(
       signInErrorText(new EnvironmentClientError('capability_missing', 'admin needed')),
-    ).toContain('Admin permission')
+    ).toContain('Manage access')
     expect(signInErrorText(new EnvironmentClientError('validation', 'Paste the code.'))).toBe(
       'Paste the code.',
     )

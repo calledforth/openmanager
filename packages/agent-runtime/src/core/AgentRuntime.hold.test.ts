@@ -120,6 +120,40 @@ describe('holding a provider', () => {
     release()
   })
 
+  it('ends a usage read already running, and waits until it has', async () => {
+    const order: string[] = []
+    const config = {
+      ...cursor,
+      usageLimits: {
+        // A `/usage` print that runs until its signal ends it.
+        read: (deps: { signal?: AbortSignal }) =>
+          new Promise<never>((_, reject) => {
+            deps.signal?.addEventListener('abort', () => {
+              order.push('read ended')
+              reject(new Error('aborted'))
+            })
+          }),
+      },
+    }
+    const runtime = new AgentRuntime(
+      { emitEvent: vi.fn(), log: vi.fn() },
+      { ...configs, cursor: config },
+      {
+        connections: new FakeConnectionFactory(() => ({})),
+        reaper: { idleMs: 60_000, schedule: () => ({ cancel: vi.fn() }) },
+      },
+    )
+    const reading = runtime.readUsageLimits({ ...A, threadId: 'usage-limits:cursor' })
+    reading.catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const release = runtime.holdProvider('cursor', 'held')
+    await runtime.stopProviderRuntimes('cursor')
+    order.push('stopped')
+    expect(order).toEqual(['read ended', 'stopped'])
+    await expect(reading).rejects.toThrow()
+    release()
+  })
+
   it('does not hold other providers', async () => {
     let n = 0
     const { runtime } = setup(() => ({ newSession: async () => ({ sessionId: `s-${++n}` }) }))

@@ -856,10 +856,14 @@ export class AgentRuntime {
     // A usage read starts the provider's CLI on the stored sign-in too.
     this.assertNotHeld(args.providerId)
     const probe = this.probeRuntime(args, false)
+    const reads = this.usageReads.get(args.providerId) ?? new Set<ProbeRuntime>()
+    reads.add(probe)
+    this.usageReads.set(args.providerId, reads)
     try {
       if (!probe.readUsageLimits) return { outcome: 'unsupported' }
       return await probe.readUsageLimits()
     } finally {
+      reads.delete(probe)
       await probe.dispose()
     }
   }
@@ -1381,6 +1385,14 @@ export class AgentRuntime {
       this.threadProviders.get(threadId) === providerId ? [opening] : [],
     )
     await Promise.all(openings.map((opening) => opening.catch(() => undefined)))
+    // A usage read already running (Antigravity's `/usage` print) runs the
+    // CLI on the stored sign-in too: end it, and wait until its process is
+    // gone, so a sign-out never runs beside it.
+    await Promise.all(
+      [...(this.usageReads.get(providerId) ?? [])].map((probe) =>
+        probe.dispose().catch(() => undefined),
+      ),
+    )
     const entries = this.registry.forProvider(providerId)
     await Promise.all(
       entries.map((entry) =>
@@ -1506,6 +1518,8 @@ export class AgentRuntime {
 
   /** Opens in flight per thread, from before they reach the registry. */
   private readonly opening = new Map<string, Promise<unknown>>()
+  /** Usage reads in progress, by provider: `stopProviderRuntimes` ends them. */
+  private readonly usageReads = new Map<ProviderId, Set<ProbeRuntime>>()
   /** `holdProvider`'s holds, by provider, newest last. */
   private readonly holds = new Map<ProviderId, Array<{ message: string }>>()
 

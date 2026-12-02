@@ -14,7 +14,7 @@ import { SettingsRow } from './SettingsRow'
  * the code Google's page shows is pasted back here. Renders nothing for a
  * provider the environment cannot sign in this way.
  *
- * Changing a sign-in needs the Admin permission. A phone paired without it is
+ * Changing a sign-in needs the Manage access permission. A phone paired without it is
  * told so when it tries, rather than offered nothing, so the owner learns
  * where to go.
  */
@@ -48,6 +48,7 @@ export function ProviderSignInRows({
   const setCode = (next: string) => setTyped({ flowId, code: next })
   const view = describeProviderSignIn(signIn.state, displayName, {
     healthAuth: signIn.healthAuth,
+    healthInstall: signIn.healthInstall,
     readError: signIn.readError,
   })
   const icon = <ProviderMark providerId={providerId} size={17} />
@@ -61,8 +62,9 @@ export function ProviderSignInRows({
     <>
       <SettingsRow
         icon={icon}
-        // A mark, never a name, as the providers above (the name is spoken).
-        title={view.headline}
+        // Named: these rows come after the whole provider list, so the mark
+        // alone would not say which provider they sign in.
+        title={`${displayName}: ${view.headline}`}
         {...(view.detail ? { sub: view.detail } : {})}
         accessibilityLabel={`${displayName} sign-in: ${view.headline}${view.detail ? `, ${view.detail}` : ''}`}
       />

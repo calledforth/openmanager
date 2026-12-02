@@ -522,3 +522,80 @@ describe('provider limits', () => {
     second.close()
   })
 })
+
+/** An in-app sign-in to another account (Antigravity) reads "signed in"
+ * before and after, so health cannot tell the accounts apart; the sign-in
+ * itself says so with `accountChanged`. From the final review of #366. */
+describe('provider limits after a sign-in to another account', () => {
+  const plan = (name: string): UsageLimitsResult => ({
+    outcome: 'ok',
+    reading: { windows: [], extraUsage: { enabled: false, usedPercent: null }, plan: name },
+  })
+  const signedIn = (accountLabel?: string): LimitsHealth =>
+    ({
+      install: { state: 'installed' },
+      auth: { state: 'authenticated', ...(accountLabel ? { accountLabel } : {}) },
+    }) as LimitsHealth
+  const memoryStore = { load: () => new Map(), save: () => undefined, close: () => undefined }
+
+  it('reads the new account at once, though the last read is under a minute old', async () => {
+    let now = START
+    let account = 'A'
+    const reads: string[] = []
+    const service = createProviderLimits({
+      providerIds: ['antigravity'],
+      supports: () => true,
+      read: async () => {
+        reads.push(account)
+        return plan(`plan of ${account}`)
+      },
+      store: memoryStore,
+      clock: () => now,
+    })
+    service.observeHealth('antigravity', signedIn('Google AI Pro'))
+    service.refresh('antigravity', 0)
+    await service.idle()
+    now += 40_000
+    account = 'B'
+    service.observeHealth('antigravity', signedIn())
+    // What a plain refresh does: held, the old account's plan stays up.
+    service.refresh('antigravity', 0)
+    await service.idle()
+    expect(service.get('antigravity').reading?.plan).toBe('plan of A')
+    // What the sign-in does.
+    service.accountChanged('antigravity')
+    expect(service.get('antigravity').reading).toBeNull()
+    await service.idle()
+    expect(reads).toEqual(['A', 'B'])
+    expect(service.get('antigravity').reading?.plan).toBe('plan of B')
+  })
+
+  it("never keeps the old account's read still running as the new one's", async () => {
+    let account = 'A'
+    const finishes: Array<() => void> = []
+    const reads: string[] = []
+    const service = createProviderLimits({
+      providerIds: ['antigravity'],
+      supports: () => true,
+      read: async () => {
+        const who = account
+        reads.push(who)
+        await new Promise<void>((resolve) => finishes.push(resolve))
+        return plan(`plan of ${who}`)
+      },
+      store: memoryStore,
+      clock: () => START,
+    })
+    service.observeHealth('antigravity', signedIn('Google AI Pro'))
+    service.refresh('antigravity', 0)
+    account = 'B'
+    service.observeHealth('antigravity', signedIn())
+    service.accountChanged('antigravity')
+    finishes.shift()!()
+    await vi.waitFor(() => expect(reads).toEqual(['A', 'B']))
+    // A's answer landed and was dropped: nothing shown is A's.
+    expect(service.get('antigravity').reading).toBeNull()
+    finishes.shift()!()
+    await vi.waitFor(() => expect(service.get('antigravity').reading?.plan).toBe('plan of B'))
+  })
+})

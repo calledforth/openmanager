@@ -29,6 +29,9 @@ const TONE_CLASS: Record<ProviderSignInTone, string> = {
 export function ProviderSignInCard(props: {
   providerId: string
   displayName: string
+  /** Lead the headline with the provider's name, where the card does not sit
+   * under a row that already names it (the desktop menu lists it apart). */
+  named?: boolean
   className?: string
 }) {
   // Settings also renders with no environment connected.
@@ -39,10 +42,12 @@ export function ProviderSignInCard(props: {
 function ProviderSignInCardBody({
   providerId,
   displayName,
+  named = false,
   className,
 }: {
   providerId: string
   displayName: string
+  named?: boolean
   className?: string
 }) {
   const signIn = useProviderSignIn(providerId)
@@ -61,6 +66,7 @@ function ProviderSignInCardBody({
   if (!signIn.available) return null
   const view = describeProviderSignIn(signIn.state, displayName, {
     healthAuth: signIn.healthAuth,
+    healthInstall: signIn.healthInstall,
     readError: signIn.readError,
   })
   const moment = `${signIn.state?.flowId ?? ''}|${signIn.state?.phase ?? ''}|${String(signIn.state?.signedIn)}|${String(view.canSignOut)}`
@@ -89,7 +95,9 @@ function ProviderSignInCardBody({
           className={cn('h-1.5 w-1.5 shrink-0 rounded-full', TONE_CLASS[view.tone])}
         />
         <div className="min-w-0 flex-1" role="status" aria-live="polite">
-          <div className="text-[13px] text-foreground">{view.headline}</div>
+          <div className="text-[13px] text-foreground">
+            {named ? `${displayName}: ${view.headline}` : view.headline}
+          </div>
           {view.detail ? <div className="text-muted-foreground">{view.detail}</div> : null}
         </div>
         {view.canRetry ? (

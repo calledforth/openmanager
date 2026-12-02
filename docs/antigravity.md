@@ -40,15 +40,16 @@ page's address) back into OpenManager. When the code goes, and when you sign
 out, Antigravity's running chats stop and pick up again on their next message;
 a chat sent while the sign-in is changing asks you to send again in a moment.
 
-Signing in or out needs the **Admin** permission on the device you use. A
-phone paired with the Read only or Standard preset is told so; sign in from
-the computer the environment runs on, or pair the phone with Admin.
+Signing in or out needs the **Manage access** permission on the device you
+use. Neither preset (**View only**, **Full access**) includes it; a device
+paired without it is told so when it tries. Sign in from the computer the
+environment runs on, or pair the device again with **Manage access** ticked.
 
 **Sign out** in the same place removes OpenManager's sign-in (it runs `agy`'s
 own logout against OpenManager's profile). Your terminal's `agy` sign-in is
 not touched.
 
-Where the app cannot sign in for you (a device paired without Admin, or the
+Where the app cannot sign in for you (a device paired without Manage access, or the
 desktop app on its legacy Convex backend), the same sign-in works from a
 terminal on the machine running the environment server. When you start a chat
 with Antigravity before signing in, the chat's error shows the exact command
