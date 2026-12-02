@@ -19,6 +19,7 @@ import {
   antigravityPermissionOptions,
   antigravityPermissionQuestion,
   antigravityPermissionTitle,
+  type AntigravityHost,
   antigravityUsage,
   createUpdateStepsPlans,
   isAntigravityHostToolRequest,
@@ -69,6 +70,9 @@ export function isAntigravitySignInRequired(
 /** Per-process quirks: tool payloads bounded and lifted into OpenManager's
  * fields, the checklist as a plan, served reads reported complete, questions
  * asked through the permission method put as questions. */
+/** The name the app knows the host's MCP server by. */
+const HOST_DISPLAY_NAME = 'openmanager'
+
 export function antigravitySessionAdapter(context: {
   cwd: string
   hostServerName?: string
@@ -77,13 +81,15 @@ export function antigravitySessionAdapter(context: {
 }): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
-  const host =
+  // The stable name is reserved even when this process serves no host tools:
+  // no other server shows as `openmanager`.
+  const host: AntigravityHost =
     context.hostServerName !== undefined
       ? {
           server: context.hostServerName,
           displayName: context.hostDisplayName ?? context.hostServerName,
         }
-      : undefined
+      : { displayName: context.hostDisplayName ?? HOST_DISPLAY_NAME }
   return {
     update: (update) => {
       const kind = update.sessionUpdate
@@ -96,12 +102,9 @@ export function antigravitySessionAdapter(context: {
     permissionQuestion: antigravityPermissionQuestion,
     isQuestionRequest: isAntigravityQuestionRequest,
     permissionOptions: antigravityPermissionOptions,
-    // The host's server shows by its stable name, never the random one.
-    permissionTitle: (title, request) =>
-      antigravityPermissionTitle(
-        host ? title.split(`mcp_${host.server}_`).join(`mcp_${host.displayName}_`) : title,
-        request,
-      ),
+    // The host's server shows by its stable name, never the random one, and
+    // a server that only claims that name is marked as not the host's.
+    permissionTitle: (title, request) => antigravityPermissionTitle(title, request, host),
     isHostToolRequest: isAntigravityHostToolRequest,
     elicitation: antigravityElicitation,
     readTextFile: async (params, { cwd }) => {

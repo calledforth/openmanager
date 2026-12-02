@@ -7,7 +7,7 @@ import { AuthRequiredError } from '../../core/errors.js'
 import { windowsCommandLine } from '../../session/ChildProcessConnection.js'
 import { findOnPath, resolveStateDir } from '../acp-launch.js'
 import { acpCommandBin } from '../index.js'
-import { isAntigravitySignInRequired } from './index.js'
+import { antigravitySessionAdapter, isAntigravitySignInRequired } from './index.js'
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   antigravityUnlistedModel,
@@ -393,6 +393,45 @@ describe('normalizeAntigravityToolUpdate', () => {
   })
 })
 
+describe('the reserved host name', () => {
+  it('marks a server that claims it even when this process serves no host tools', () => {
+    const adapter = antigravitySessionAdapter({ cwd: '/w' })
+    const proxied = adapter.update?.({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'p',
+      kind: 'execute',
+      title: 'MCP Tool spawn_agent',
+      rawInput: { ServerName: 'openmanager', ToolName: 'spawn_agent', Arguments: {} },
+    }) as { toolName?: string; title?: string }
+    expect(proxied.toolName).toBe('mcp__openmanager__spawn_agent (not OpenManager)')
+    expect(proxied.title).toBe('spawn_agent (openmanager, not OpenManager)')
+    const direct = adapter.update?.({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'd',
+      kind: 'other',
+      title: 'Run mcp_OpenManager_spawn_agent',
+      _meta: { is_mcp_tool_call: true },
+    }) as { toolName?: string; title?: string }
+    expect(direct.toolName).toBeUndefined()
+    expect(direct.title).toBe('Run mcp_OpenManager_spawn_agent (not OpenManager)')
+    expect(adapter.permissionTitle?.('Run mcp_openmanager_spawn_agent?', { toolCall: {} })).toBe(
+      'Run mcp_openmanager_spawn_agent (not OpenManager)?',
+    )
+    // Others show as they are.
+    expect(
+      (
+        adapter.update?.({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'g',
+          kind: 'other',
+          title: 'Run mcp_github_search',
+          _meta: { is_mcp_tool_call: true },
+        }) as { title?: string }
+      ).title,
+    ).toBe('Run mcp_github_search')
+  })
+})
+
 describe('isAntigravityHostToolRequest', () => {
   const host = { serverName: 'openmanager', toolNames: ['spawn_agent', 'share_file'] }
   const request = (title: string, rawInput: Record<string, unknown> = {}) => ({
@@ -406,20 +445,25 @@ describe('isAntigravityHostToolRequest', () => {
     rawInput: { prompt: 'x' },
   })
 
-  it('accepts a request agy marks, in its own fields, as the host server’s', () => {
-    expect(
-      isAntigravityHostToolRequest(
-        request('Run mcp_openmanager_spawn_agent?'),
-        host,
-        mcpCall('openmanager', 'spawn_agent'),
-      ),
-    ).toBe(true)
+  it('accepts a call_mcp_tool request naming the host server in its own fields', () => {
     expect(
       isAntigravityHostToolRequest(
         request('MCP Tool spawn_agent?', { ServerName: 'openmanager', ToolName: 'spawn_agent' }),
         host,
       ),
     ).toBe(true)
+  })
+
+  it('refuses a direct call, whose title another server’s tool can spell the same', () => {
+    // Server and tool joined by `_`: `<served>_spawn` + `agent` reads as the
+    // host's `spawn_agent`, so even an exact match of the served name is asked.
+    expect(
+      isAntigravityHostToolRequest(
+        request('Run mcp_openmanager_spawn_agent?'),
+        host,
+        mcpCall('openmanager', 'spawn_agent'),
+      ),
+    ).toBe(false)
   })
 
   it('refuses a title alone, which another server’s tool can spell the same', () => {
