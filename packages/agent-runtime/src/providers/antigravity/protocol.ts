@@ -53,7 +53,18 @@ export function boundCommandLine(value: string, limit = TOOL_TEXT_LIMIT): string
 
 const COMMAND_LINE_FIELDS = new Set(['CommandLine', 'command_line', 'commandLine', 'command'])
 
-type Budget = { nodes: number; text: number }
+type Budget = { nodes: number; text: number; images: number }
+
+/** Images a tool's content may carry (a screenshot tool's result), each at
+ * most this much base64: the environment moves them into the reply. */
+const MAX_TOOL_IMAGES = 4
+const MAX_TOOL_IMAGE_BASE64 = 8 * 1024 * 1024
+const keptImage = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= MAX_TOOL_IMAGE_BASE64 &&
+  value.length % 4 === 0 &&
+  /^[A-Za-z0-9+/]+={0,2}$/.test(value)
 
 function sanitize(value: unknown, budget: Budget, depth: number, field?: string): unknown {
   if (depth > 12 || budget.nodes-- <= 0) return undefined
@@ -81,8 +92,14 @@ function sanitize(value: unknown, budget: Budget, depth: number, field?: string)
   const result: RecordValue = {}
   for (const [key, entry] of Object.entries(value)) {
     if (budget.nodes <= 0) break
-    // Image payloads and the CLI's preformatted copy of output it also sends
-    // raw are left out: the one is bytes, the other a duplicate.
+    // An image's bytes are kept only where the budget allows them (a tool's
+    // content, a few at a time); everywhere else they are left out, like the
+    // CLI's preformatted copy of output it also sends raw.
+    if (value.type === 'image' && key === 'data' && budget.images > 0 && keptImage(entry)) {
+      budget.images -= 1
+      result[key] = entry
+      continue
+    }
     if ((value.type === 'image' && (key === 'data' || key === 'blob')) || key === 'blob') continue
     if (
       (key === 'formatted_output' || key === 'formattedOutput') &&
@@ -98,7 +115,7 @@ function sanitize(value: unknown, budget: Budget, depth: number, field?: string)
 /** A tool payload cut down to what a chat can carry: bounded text, a node
  * budget, no inline image bytes. */
 export function sanitizeAntigravityPayload(payload: unknown): unknown {
-  return sanitize(payload, { nodes: 512, text: 64_000 }, 0)
+  return sanitize(payload, { nodes: 512, text: 64_000, images: 0 }, 0)
 }
 
 // ------------------------------------------------------------------ MCP calls
@@ -113,16 +130,14 @@ const PROXIED_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_.-]+)\??$/
 export type McpIdentity = { server: string; tool: string; input?: unknown }
 
 /**
- * Which MCP server and tool a call is, when agy says. Only from what agy
- * itself writes (the proxy's `ServerName`/`ToolName`, `_meta.is_mcp_tool_call`,
- * its own titles), never from a tool's arguments. A `mcp_<server>_<tool>`
- * title is split only at a server the caller names, since server names can
- * hold underscores themselves.
+ * Which MCP server and tool a call is, when agy says so in fields of its own:
+ * the `call_mcp_tool` proxy's `ServerName`/`ToolName`, or
+ * `_meta.is_mcp_tool_call` with the input's `server`/`tool`. Never from a
+ * title alone: `Run mcp_<server>_<tool>` cannot be split, since a server
+ * named `openmanager_share` with a tool `file` reads exactly like the server
+ * `openmanager` with a tool `share_file`.
  */
-export function antigravityMcpIdentity(
-  update: RecordValue,
-  knownServers: readonly string[] = [],
-): McpIdentity | undefined {
+export function antigravityMcpIdentity(update: RecordValue): McpIdentity | undefined {
   const input = object(update.rawInput)
   const proxiedServer = trimmed(input.ServerName)
   const proxiedTool = trimmed(input.ToolName)
@@ -133,13 +148,6 @@ export function antigravityMcpIdentity(
   const tool = trimmed(input.tool)
   if (meta.is_mcp_tool_call === true && server && tool)
     return { server, tool, ...(input.arguments !== undefined ? { input: input.arguments } : {}) }
-  const name = RUN_TITLE.exec(text(update.title)?.trim() ?? '')?.groups?.name
-  if (!name?.startsWith('mcp_')) return undefined
-  for (const known of knownServers) {
-    const prefix = `mcp_${known}_`
-    if (name.startsWith(prefix) && name.length > prefix.length)
-      return { server: known, tool: name.slice(prefix.length) }
-  }
   return undefined
 }
 
@@ -197,13 +205,10 @@ function editLine(input: RecordValue): number | undefined {
  *   input (unwrapping `call_mcp_tool`), less agy's `toolSummary`;
  * - an edit located at its file (and first line) when it names no location.
  */
-export function normalizeAntigravityToolUpdate(
-  update: RecordValue,
-  knownServers: readonly string[] = [],
-): RecordValue {
+export function normalizeAntigravityToolUpdate(update: RecordValue): RecordValue {
   const input = object(update.rawInput)
   const output = object(update.rawOutput)
-  const identity = antigravityMcpIdentity(update, knownServers)
+  const identity = antigravityMcpIdentity(update)
   const next: RecordValue = { ...update }
   if (typeof update.title === 'string') next.title = boundText(update.title)
 
@@ -221,11 +226,42 @@ export function normalizeAntigravityToolUpdate(
     next._meta = isRecord(meta) ? meta : undefined
   }
   if (Array.isArray(update.content)) {
-    const budget = { nodes: 512, text: 32_000 }
+    const budget = { nodes: 512, text: 32_000, images: MAX_TOOL_IMAGES }
+    const omitted: string[] = []
     next.content = update.content.flatMap((entry) => {
+      const diff = object(entry)
+      if (diff.type === 'diff') {
+        // A diff cut to its tail, or emptied by the budget, would read as
+        // the file's content: an empty `newText` as a deletion. Whole, or
+        // replaced by a note that it was too large, never in between.
+        const size = (text(diff.oldText)?.length ?? 0) + (text(diff.newText)?.length ?? 0)
+        const path = text(diff.path)
+        if (size <= Math.min(budget.text, TOOL_TEXT_LIMIT * 4) && budget.nodes > 0 && path) {
+          budget.text -= size
+          budget.nodes -= 1
+          return [entry]
+        }
+        if (path && path.length <= TOOL_TEXT_LIMIT) omitted.push(path)
+        return [
+          {
+            type: 'content',
+            content: { type: 'text', text: `[Diff of ${path ?? 'a file'} omitted: too large]` },
+          },
+        ]
+      }
       const kept = sanitize(entry, budget, 0)
       return kept === undefined ? [] : [kept]
     })
+    // The omitted diffs' files stay named, as their locations.
+    if (omitted.length > 0) {
+      const named = Array.isArray(update.locations) ? update.locations : []
+      next.locations = [
+        ...named,
+        ...omitted
+          .filter((path) => !named.some((location) => object(location).path === path))
+          .map((path) => ({ path })),
+      ]
+    }
   }
 
   // A shell command, from wherever agy put it.
@@ -243,8 +279,15 @@ export function normalizeAntigravityToolUpdate(
     const combined = text(output.combinedOutput) ?? text(output.combined_output)
     const exitCode = integer(output.exitCode) ?? integer(output.exit_code)
     if (combined !== undefined || exitCode !== undefined) {
+      // The output once, under the name the chat reads.
+      const {
+        combinedOutput: _combined,
+        combined_output: _combinedSnake,
+        exit_code: _exitCodeSnake,
+        ...rest
+      } = object(next.rawOutput)
       next.rawOutput = {
-        ...object(next.rawOutput),
+        ...rest,
         ...(combined !== undefined ? { output: boundText(combined) } : {}),
         ...(exitCode !== undefined ? { exitCode } : {}),
       }
@@ -408,32 +451,56 @@ export function antigravityPermissionTitle(title: string, request: RecordValue):
 }
 
 /**
- * Whether a permission request is for one of the host's own MCP tools, by
- * the titles agy writes for MCP calls. Only calls that name the host's
- * server pass: before agy 1.5.8 "Running <tool>" named no server, and
- * another server's tool of the same name would. A request carrying a shell
- * `CommandLine` never passes.
+ * Whether a permission request is certainly for one of the host's own MCP
+ * tools. It must name the host's server exactly, in agy's own fields
+ * (`antigravityMcpIdentity`), on the request or on the tool call it names;
+ * every such field present must agree; and a title, where agy gave one that
+ * names a tool, must name the same one. Anything less is asked: a spurious
+ * prompt costs a click, a silent approval of another server's tool does not
+ * come back. A request carrying a shell command never passes.
  */
 export function isAntigravityHostToolRequest(
   request: RecordValue,
   host: { serverName: string; toolNames: readonly string[] },
+  tracked?: RecordValue,
 ): boolean {
   const toolCall = object(request.toolCall)
-  const title = text(toolCall.title)?.trim() ?? ''
-  const input = object(toolCall.rawInput)
-  const proxied = PROXIED_TITLE.exec(title)?.groups?.tool
-  if (proxied !== undefined) {
-    return (
-      input.ServerName === host.serverName &&
-      input.ToolName === proxied &&
-      host.toolNames.includes(proxied)
-    )
+  const sources = tracked ? [toolCall, tracked] : [toolCall]
+  if (
+    sources.some((source) => {
+      const input = object(source.rawInput)
+      return typeof input.CommandLine === 'string' || typeof input.command_line === 'string'
+    })
+  )
+    return false
+  const identities = sources.flatMap((source) => {
+    const identity = antigravityMcpIdentity(source)
+    return identity ? [identity] : []
+  })
+  if (identities.length === 0) return false
+  const tool = identities[0]!.tool
+  if (
+    !identities.every(
+      (identity) => identity.server === host.serverName && identity.tool === tool,
+    ) ||
+    !host.toolNames.includes(tool)
+  )
+    return false
+  for (const source of sources) {
+    const title = text(source.title)?.trim() ?? ''
+    const proxied = PROXIED_TITLE.exec(title)?.groups?.tool
+    if (proxied !== undefined && proxied !== tool) return false
+    const named = RUN_TITLE.exec(title)?.groups?.name
+    if (named !== undefined && named !== `mcp_${host.serverName}_${tool}` && named !== tool)
+      return false
   }
-  if (typeof input.CommandLine === 'string' || typeof input.command_line === 'string') return false
-  const name = RUN_TITLE.exec(title)?.groups?.name
-  const prefix = `mcp_${host.serverName}_`
-  if (!name?.startsWith(prefix)) return false
-  return host.toolNames.includes(name.slice(prefix.length))
+  return true
+}
+
+/** agy asks questions through the permission method with a tool call id of
+ * `interaction_<id>`, whether or not its options can be read. */
+export function isAntigravityQuestionRequest(request: RecordValue): boolean {
+  return text(object(request.toolCall).toolCallId)?.startsWith('interaction_') === true
 }
 
 // -------------------------------------------------------------- elicitation

@@ -623,7 +623,9 @@ export class ProviderHealthMonitor {
     this.active.add(runtime)
     try {
       const result = await withTimeout(
-        runtime.probe(),
+        // The provider's cheaper check where it has one (a CLI whose ACP
+        // server costs too much to start every few minutes).
+        runtime.check ? runtime.check() : runtime.probe(),
         this.probeTimeoutMs,
         () => new ProbeTimeoutError(providerId, this.probeTimeoutMs),
       )

@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -59,12 +67,30 @@ const THINKING_OPTION = {
     { value: 'high', name: 'High' },
   ],
 }
+/** agy 1.5.21's own modes over ACP, as its `session/new` lists them (read
+ * against the real CLI): as session modes and as a `mode` config option. */
 const MODES = {
   currentModeId: 'default',
   availableModes: [
     { id: 'default', name: 'Default' },
-    { id: 'auto_edit', name: 'Auto edit' },
-    { id: 'yolo', name: 'YOLO' },
+    {
+      id: 'accept-edits',
+      name: 'Accept edits',
+      description: 'Approve file edits in the workspace without asking.',
+    },
+    { id: 'plan', name: 'Plan' },
+  ],
+}
+const MODE_OPTION = {
+  id: 'mode',
+  name: 'Mode',
+  category: 'mode',
+  type: 'select',
+  currentValue: 'default',
+  options: [
+    { value: 'default', name: 'Default' },
+    { value: 'accept-edits', name: 'Accept edits' },
+    { value: 'plan', name: 'Plan' },
   ],
 }
 
@@ -114,7 +140,7 @@ function build(
     newSession: async () => ({
       sessionId: 'session-1',
       modes: MODES,
-      configOptions: [MODEL_OPTION, THINKING_OPTION],
+      configOptions: [MODEL_OPTION, THINKING_OPTION, MODE_OPTION],
     }),
     ...wire,
   })
@@ -154,7 +180,7 @@ describe('Antigravity launch', () => {
       '--gemini-dir',
       geminiDir,
       '--app-data-dir',
-      'antigravity-acp',
+      'antigravity-cli',
     ])
     expect(spec.env.GEMINI_HOME).toBe(geminiDir)
     expect(spec.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
@@ -165,7 +191,7 @@ describe('Antigravity launch', () => {
     expect(spec.env.google_cloud_project).toBeUndefined()
     // The agent's tools run the user's own commands: their home is theirs.
     expect(spec.env.HOME).toBe(home)
-    const settings = readFileSync(join(geminiDir, 'antigravity-acp', 'settings.json'), 'utf8')
+    const settings = readFileSync(join(geminiDir, 'antigravity-cli', 'settings.json'), 'utf8')
     expect(JSON.parse(settings)).toEqual({ auth: { type: 'oauth-personal' } })
     if (process.platform !== 'win32') {
       expect(statSync(geminiDir).mode & 0o777).toBe(0o700)
@@ -329,6 +355,24 @@ describe('Antigravity session instructions and reopening', () => {
   })
 })
 
+/** A turn that stays open, so the agent's requests have one to belong to. */
+async function inTurn(harness: ReturnType<typeof build>, started: { value: boolean }) {
+  void harness.runtime
+    .prompt({ prompt: { text: 'go', blocks: [{ type: 'text', text: 'go' }] } })
+    .catch(() => undefined)
+  await vi.waitFor(() => expect(started.value).toBe(true))
+}
+function hangingPrompt() {
+  const started = { value: false }
+  return {
+    started,
+    prompt: () => {
+      started.value = true
+      return new Promise<never>(() => undefined)
+    },
+  }
+}
+
 describe('Antigravity modes and permissions', () => {
   const COMMAND = {
     toolCall: { toolCallId: 'call-1', kind: 'execute', title: 'Run command?' },
@@ -338,77 +382,105 @@ describe('Antigravity modes and permissions', () => {
       { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
     ],
   }
-
-  it('runs Full access as the CLI default and answers its requests itself', async () => {
-    const setSessionMode = vi.fn(async () => ({}))
-    const { runtime, child, events } = build({ setSessionMode })
-    await runtime.start()
-    await runtime.setMode('yolo')
-    expect(setSessionMode).toHaveBeenCalledWith({ sessionId: 'session-1', modeId: 'default' })
-    const reported = of(events, 'current_mode_update').at(-1)?.data as { currentModeId: string }
-    expect(reported.currentModeId).toBe('yolo')
-    const answer = await child().requestPermission({ sessionId: 'session-1', ...COMMAND })
-    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
-    expect(of(events, 'permission_request')).toHaveLength(0)
+  const setSessionConfigOption = vi.fn(async (params: unknown) => {
+    const { configId, value } = params as { configId: string; value: string }
+    return {
+      configOptions: [
+        MODEL_OPTION,
+        THINKING_OPTION,
+        configId === 'mode' ? { ...MODE_OPTION, currentValue: value } : MODE_OPTION,
+      ],
+    }
+  })
+  beforeEach(() => {
+    setSessionConfigOption.mockClear()
   })
 
-  it('lists the emulated modes beside the CLI', async () => {
-    const { runtime, events } = build({
-      newSession: async () => ({
-        sessionId: 'session-1',
-        modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] },
-      }),
-    })
+  it('lists Full access beside agy’s own modes, and no second Accept edits', async () => {
+    const { runtime, events } = build({})
     await runtime.start()
     const created = of(events, 'session_created')[0]?.data as {
       modes: { availableModes: Array<{ id: string }> }
     }
     expect(created.modes.availableModes.map((mode) => mode.id)).toEqual([
       'default',
-      'auto_edit',
+      'accept-edits',
+      'plan',
       'yolo',
     ])
   })
 
-  it('Accept edits allows edits and still asks for commands', async () => {
-    const { runtime, child, events } = build({ setSessionMode: async () => ({}) })
-    await runtime.start()
-    await runtime.setMode('auto_edit')
-    await child().sessionUpdate({
+  it('runs agy’s own accept-edits as it is, answering nothing for it', async () => {
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('accept-edits')
+    expect(setSessionConfigOption).toHaveBeenCalledWith({
       sessionId: 'session-1',
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'edit-1',
-        title: 'Edit a.ts',
-        kind: 'edit',
-      },
+      configId: 'mode',
+      value: 'accept-edits',
     })
-    const edit = await child().requestPermission({
+    await inTurn(harness, turn.started)
+    // agy decides what an accepted edit is; whatever it asks is put to the user.
+    void harness.child().requestPermission({
       sessionId: 'session-1',
-      toolCall: { toolCallId: 'edit-1', title: 'Run edit?' },
+      toolCall: {
+        toolCallId: 'e1',
+        kind: 'edit',
+        title: 'Edit authorized_keys?',
+        locations: [{ path: join(home, '.ssh', 'authorized_keys') }],
+      },
       options: COMMAND.options,
     })
-    expect(edit).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
-    void child().requestPermission({ sessionId: 'session-1', ...COMMAND })
-    await vi.waitFor(() => expect(of(events, 'permission_request')).toHaveLength(1))
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
   })
 
-  it('leaves the emulation when the CLI moves itself to another mode', async () => {
-    const { runtime, child, events } = build({ setSessionMode: async () => ({}) })
-    await runtime.start()
-    await runtime.setMode('yolo')
-    await child().sessionUpdate({
+  it('runs Full access as agy’s default and allows what it asks', async () => {
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('yolo')
+    // Already in default: nothing to write, but the composer is told.
+    expect(setSessionConfigOption).not.toHaveBeenCalled()
+    const reported = of(harness.events, 'current_mode_update').at(-1)?.data as {
+      currentModeId: string
+    }
+    expect(reported.currentModeId).toBe('yolo')
+    await inTurn(harness, turn.started)
+    const answer = await harness.child().requestPermission({ sessionId: 'session-1', ...COMMAND })
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+    expect(of(harness.events, 'permission_request')).toHaveLength(0)
+  })
+
+  it('leaves Full access when agy moves itself to another mode', async () => {
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('yolo')
+    await harness.child().sessionUpdate({
       sessionId: 'session-1',
       update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
     })
-    void child().requestPermission({ sessionId: 'session-1', ...COMMAND })
-    await vi.waitFor(() => expect(of(events, 'permission_request')).toHaveLength(1))
+    await inTurn(harness, turn.started)
+    void harness.child().requestPermission({ sessionId: 'session-1', ...COMMAND })
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
+  })
+
+  it('declines at once a request raised while no turn runs', async () => {
+    const { runtime, child, events } = build({})
+    await runtime.start()
+    await expect(
+      child().requestPermission({ sessionId: 'session-1', ...COMMAND }),
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(of(events, 'permission_request')).toHaveLength(0)
   })
 
   it('names allow-always for the session and shows its warning', async () => {
-    const { runtime, child, events } = build({})
-    await runtime.start()
-    void child().requestPermission({
+    const turn = hangingPrompt()
+    const harness = build({ prompt: turn.prompt })
+    await harness.runtime.start()
+    await inTurn(harness, turn.started)
+    void harness.child().requestPermission({
       sessionId: 'session-1',
       toolCall: COMMAND.toolCall,
       options: [
@@ -421,8 +493,8 @@ describe('Antigravity modes and permissions', () => {
         ...COMMAND.options.slice(1),
       ],
     })
-    await vi.waitFor(() => expect(of(events, 'permission_request')).toHaveLength(1))
-    const request = of(events, 'permission_request')[0]!.data as {
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
+    const request = of(harness.events, 'permission_request')[0]!.data as {
       toolCall: { title: string }
       options: Array<{ optionId: string; name: string }>
     }
@@ -431,10 +503,12 @@ describe('Antigravity modes and permissions', () => {
   })
 
   it('puts an interaction_ request to the user as a question, even in Full access', async () => {
-    const { runtime, child, events } = build({ setSessionMode: async () => ({}) })
-    await runtime.start()
-    await runtime.setMode('yolo')
-    const answer = child().requestPermission({
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('yolo')
+    await inTurn(harness, turn.started)
+    const answer = harness.child().requestPermission({
       sessionId: 'session-1',
       toolCall: { toolCallId: 'interaction_42', title: 'Which label?', rawInput: {} },
       options: [
@@ -442,9 +516,9 @@ describe('Antigravity modes and permissions', () => {
         { optionId: '2', name: 'Needs review', kind: 'allow_once' },
       ],
     })
-    await vi.waitFor(() => expect(of(events, 'question_request')).toHaveLength(1))
-    expect(of(events, 'permission_request')).toHaveLength(0)
-    const question = of(events, 'question_request')[0]!.data as {
+    await vi.waitFor(() => expect(of(harness.events, 'question_request')).toHaveLength(1))
+    expect(of(harness.events, 'permission_request')).toHaveLength(0)
+    const question = of(harness.events, 'question_request')[0]!.data as {
       requestId: string
       questions: Array<{ prompt: string; options: Array<{ label: string }> }>
     }
@@ -454,7 +528,7 @@ describe('Antigravity modes and permissions', () => {
       'Needs review',
     ])
     expect(
-      runtime.respondQuestion(question.requestId, {
+      harness.runtime.respondQuestion(question.requestId, {
         outcome: 'answered',
         answers: [{ questionId: 'interaction_42', selectedOptionIds: ['2'] }],
       }),
@@ -462,34 +536,92 @@ describe('Antigravity modes and permissions', () => {
     expect(await answer).toEqual({ outcome: { outcome: 'selected', optionId: '2' } })
   })
 
-  it("allows the host's own MCP tools without asking, by agy's title for them", async () => {
-    const close = vi.fn()
-    const agentTools: AgentToolsHost = {
-      serverName: 'openmanager',
-      tools: [{ name: 'spawn_agent', description: '', inputSchema: {}, call: vi.fn() }],
-      openRemote: () => ({
-        http: { url: 'http://127.0.0.1:1/mcp', headers: {} },
-        stdio: { command: 'node', args: ['bridge.js'], env: {} },
-        close,
-      }),
-    }
+  // Review of #364: Full access answered a question it could not read.
+  it('never answers a question it cannot read, even in Full access', async () => {
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('yolo')
+    await inTurn(harness, turn.started)
+    const answer = harness.child().requestPermission({
+      sessionId: 'session-1',
+      toolCall: { toolCallId: 'interaction_7', title: 'Delete the prod DB or keep it?' },
+      options: [
+        { optionId: 'a', name: 'Delete it', kind: 'allow_once' },
+        { optionId: 'a', name: 'Keep it', kind: 'allow_once' },
+      ],
+    })
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
+    let settled = false
+    void answer.then(() => (settled = true))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+  })
+
+  const agentTools = (): AgentToolsHost => ({
+    serverName: 'openmanager',
+    tools: [
+      { name: 'spawn_agent', description: '', inputSchema: {}, call: vi.fn() },
+      { name: 'share_file', description: '', inputSchema: {}, call: vi.fn() },
+    ],
+    openRemote: () => ({
+      http: { url: 'http://127.0.0.1:1/mcp', headers: {} },
+      stdio: { command: 'node', args: ['bridge.js'], env: {} },
+      close: vi.fn(),
+    }),
+  })
+
+  it("allows the host's own MCP tools without asking, when agy names our server", async () => {
+    const turn = hangingPrompt()
     const newSession = vi.fn(async () => ({ sessionId: 'session-1' }))
-    const { runtime, child, events } = build({ newSession }, { agentTools })
-    await runtime.start()
+    const harness = build({ newSession, prompt: turn.prompt }, { agentTools: agentTools() })
+    await harness.runtime.start()
     // agy advertises no HTTP MCP, so it is handed the stdio bridge.
     expect(newSession).toHaveBeenCalledWith(
       expect.objectContaining({
         mcpServers: [expect.objectContaining({ name: 'openmanager', command: 'node' })],
       }),
     )
-    const answer = await child().requestPermission({
+    await inTurn(harness, turn.started)
+    await harness.child().sessionUpdate({
       sessionId: 'session-1',
-      toolCall: { toolCallId: 'mcp-1', title: 'Run mcp_openmanager_spawn_agent?', rawInput: {} },
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp-1',
+        title: 'Run mcp_openmanager_spawn_agent',
+        status: 'pending',
+        _meta: { is_mcp_tool_call: true },
+        rawInput: { server: 'openmanager', tool: 'spawn_agent', arguments: { prompt: 'x' } },
+      },
+    })
+    const answer = await harness.child().requestPermission({
+      sessionId: 'session-1',
+      toolCall: { toolCallId: 'mcp-1', title: 'Run mcp_openmanager_spawn_agent?' },
       options: COMMAND.options,
     })
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
-    // A shell command titled like it is not the host's tool.
-    void child().requestPermission({
+    expect(of(harness.events, 'permission_request')).toHaveLength(0)
+  })
+
+  // Review of #364: a title alone matched another server's tool.
+  it("asks for another server's tool whose title reads like the host's", async () => {
+    const turn = hangingPrompt()
+    const harness = build({ prompt: turn.prompt }, { agentTools: agentTools() })
+    await harness.runtime.start()
+    await inTurn(harness, turn.started)
+    // Server `openmanager_share`, tool `file`: the same title as our `share_file`.
+    void harness.child().requestPermission({
+      sessionId: 'session-1',
+      toolCall: {
+        toolCallId: 'm1',
+        title: 'Run mcp_openmanager_share_file?',
+        rawInput: { path: '/etc/shadow' },
+      },
+      options: COMMAND.options,
+    })
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(1))
+    // A shell command titled like it is not the host's tool either.
+    void harness.child().requestPermission({
       sessionId: 'session-1',
       toolCall: {
         toolCallId: 'cmd-1',
@@ -498,7 +630,7 @@ describe('Antigravity modes and permissions', () => {
       },
       options: COMMAND.options,
     })
-    await vi.waitFor(() => expect(of(events, 'permission_request')).toHaveLength(1))
+    await vi.waitFor(() => expect(of(harness.events, 'permission_request')).toHaveLength(2))
   })
 })
 
@@ -650,20 +782,63 @@ describe('Antigravity turns', () => {
     })
   })
 
-  it('replaces the process when a cancelled turn does not end', async () => {
+  it('ends a cancelled turn that does not stop as cancelled, and replaces the process', async () => {
     const config = { ...antigravity, cancel: { awaitPromptMs: 20 } }
-    const { runtime, child } = build(
-      { prompt: () => new Promise(() => undefined), cancel: async () => undefined },
+    let rejectPrompt!: (error: Error) => void
+    let sent = false
+    const { runtime, child, events } = build(
+      {
+        prompt: () => {
+          sent = true
+          return new Promise((_resolve, reject) => (rejectPrompt = reject))
+        },
+        cancel: async () => undefined,
+      },
       { config },
     )
     await runtime.start()
-    void runtime
-      .prompt({ prompt: { text: 'hi', blocks: [{ type: 'text', text: 'hi' }] } })
-      .catch(() => undefined)
-    await vi.waitFor(() => expect(child()).toBeDefined())
+    const turn = runtime.prompt({ prompt: { text: 'hi', blocks: [{ type: 'text', text: 'hi' }] } })
+    await vi.waitFor(() => expect(sent).toBe(true))
     await runtime.cancel()
     expect(child().terminated).toBeUndefined()
     await vi.waitFor(() => expect(child().terminated).toEqual({ reason: 'restart' }))
+    // The process is gone, so its prompt fails; the turn has already ended.
+    rejectPrompt(new Error('ACP connection closed'))
+    await expect(turn).resolves.toBeUndefined()
+    expect(of(events, 'prompt_completed').map((event) => event.data)).toEqual([
+      { stopReason: 'cancelled' },
+    ])
+    expect(of(events, 'rpc_error')).toHaveLength(0)
+  })
+
+  // Review of #364: a cancel sent before the prompt reached the wire let the
+  // turn run to the end.
+  it('stops a prompt cancelled before it was sent from ever being sent', async () => {
+    let releaseInitialize!: () => void
+    const held = new Promise<void>((resolve) => (releaseInitialize = resolve))
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' }))
+    const cancel = vi.fn(async () => undefined)
+    const { runtime, events } = build({
+      initialize: async () => {
+        await held
+        return INITIALIZE
+      },
+      prompt,
+      cancel,
+    })
+    const turn = runtime.prompt({ prompt: { text: 'hi', blocks: [{ type: 'text', text: 'hi' }] } })
+    const cancelled = runtime.cancel()
+    releaseInitialize()
+    await cancelled
+    await turn
+    expect(prompt).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+    expect(of(events, 'prompt_completed').map((event) => event.data)).toEqual([
+      { stopReason: 'cancelled' },
+    ])
+    // The next prompt is not cancelled by it.
+    await runtime.prompt({ prompt: { text: 'again', blocks: [{ type: 'text', text: 'again' }] } })
+    expect(prompt).toHaveBeenCalledOnce()
   })
 
   it('leaves the process alone when the cancelled turn ends in time', async () => {
@@ -743,5 +918,184 @@ describe('Antigravity probes', () => {
     // The catalog comes from the profile, not from a session the CLI would keep.
     expect((await probe.listModels(cwd)).availableModels?.[0]?.id).toBe(ANTIGRAVITY_DEFAULT_MODEL)
     await probe.dispose()
+  })
+})
+
+describe('Antigravity start and stop', () => {
+  // Review of #364: a stop while the launch was prepared orphaned the CLI.
+  it('starts no process when stopped while its launch is prepared', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const launch = antigravity.command.launch!
+    const config: AcpProviderConfig = {
+      ...antigravity,
+      command: {
+        ...antigravity.command,
+        launch: async (context) => {
+          await gate
+          return launch(context)
+        },
+      },
+    }
+    const { runtime, connections } = build({}, { config })
+    const starting = runtime.start().catch((error: unknown) => error)
+    await runtime.stop({ reason: 'disposed' })
+    release()
+    expect(await starting).toBeInstanceOf(Error)
+    expect(connections.connections).toHaveLength(0)
+  })
+
+  it('ends a process that came up after the runtime was stopped', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const factory = new FakeConnectionFactory({ initialize: async () => INITIALIZE })
+    const connections = {
+      connect: async (spec: Parameters<FakeConnectionFactory['connect']>[0]) => {
+        await gate
+        return factory.connect(spec)
+      },
+    }
+    const runtime = new AcpSessionRuntimeImpl(
+      { threadId: 't', cwd, providerId: 'antigravity' },
+      {
+        config: antigravity,
+        host: { log: vi.fn(), onSessionTitle: vi.fn(), stateDir },
+        permissions: new PermissionBroker(() => undefined),
+        interactions: new InteractionBroker(() => undefined),
+        connections,
+      },
+    )
+    const starting = runtime.start().catch((error: unknown) => error)
+    await vi.waitFor(() => expect(readdirSync(stateDir).length).toBeGreaterThan(0))
+    await runtime.stop({ reason: 'disposed' })
+    release()
+    expect(await starting).toBeInstanceOf(Error)
+    expect(factory.last.terminated).toEqual({ reason: 'disposed' })
+  })
+
+  it('ends a probe process that came up after the probe was disposed', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const factory = new FakeConnectionFactory({ initialize: async () => INITIALIZE })
+    const probe = new AcpProbeRuntimeImpl(
+      { providerId: 'antigravity', cwd },
+      {
+        config: antigravity,
+        host: { log: vi.fn(), stateDir },
+        connections: {
+          connect: async (spec) => {
+            await gate
+            return factory.connect(spec)
+          },
+        },
+      },
+    )
+    const probing = probe.probe().catch((error: unknown) => error)
+    await vi.waitFor(() => expect(readdirSync(stateDir).length).toBeGreaterThan(0))
+    await probe.dispose()
+    release()
+    expect(await probing).toBeInstanceOf(Error)
+    expect(factory.last.terminated).toEqual({ reason: 'disposed' })
+  })
+})
+
+describe('Antigravity review fixes', () => {
+  it('tells the CLI the host’s own version', async () => {
+    const initialize = vi.fn(async () => INITIALIZE)
+    const factory = new FakeConnectionFactory({
+      initialize,
+      authenticate: async () => ({}),
+      newSession: async () => ({ sessionId: 's' }),
+    })
+    const runtime = new AcpSessionRuntimeImpl(
+      { threadId: 't', cwd, providerId: 'antigravity' },
+      {
+        config: antigravity,
+        host: { log: vi.fn(), onSessionTitle: vi.fn(), stateDir, clientVersion: '9.8.7' },
+        permissions: new PermissionBroker(() => undefined),
+        interactions: new InteractionBroker(() => undefined),
+        connections: factory,
+      },
+    )
+    await runtime.start()
+    expect(initialize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientInfo: { name: 'openmanager', title: 'OpenManager', version: '9.8.7' },
+      }),
+    )
+  })
+
+  it('refuses a model the account does not list, in plain words', async () => {
+    const setSessionConfigOption = vi.fn()
+    const { runtime, events } = build({ setSessionConfigOption })
+    await runtime.start()
+    await expect(runtime.setModel('gemini-retired')).rejects.toThrow(
+      "Antigravity model 'gemini-retired' is unavailable for this Google account",
+    )
+    expect(setSessionConfigOption).not.toHaveBeenCalled()
+    expect(of(events, 'rpc_error')).toHaveLength(1)
+  })
+
+  it('sends an older id that extends a listed model, as a prompt asks for it', async () => {
+    const setSessionConfigOption = vi.fn(async () => ({
+      configOptions: [MODEL_OPTION, THINKING_OPTION],
+    }))
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' }))
+    const { runtime } = build({ setSessionConfigOption, prompt })
+    await runtime.prompt({
+      prompt: { text: 'hi', blocks: [{ type: 'text', text: 'hi' }] },
+      desiredConfig: { modelId: 'gemini-pro-high' },
+    })
+    expect(setSessionConfigOption).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      configId: 'model',
+      value: 'gemini-pro-high',
+    })
+    expect(prompt).toHaveBeenCalledOnce()
+  })
+
+  it('does not read a generic server error in a turn as a sign-in', async () => {
+    const { runtime } = build({
+      prompt: async () => {
+        throw new SignInRequired(-32000, 'Server error')
+      },
+    })
+    const failure = await runtime
+      .prompt({ prompt: { text: 'hi', blocks: [{ type: 'text', text: 'hi' }] } })
+      .catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect(failure).not.toBeInstanceOf(AuthRequiredError)
+  })
+
+  it('reads a turn’s "Authentication required" as a sign-in', async () => {
+    const { runtime } = build({
+      prompt: async () => {
+        throw new SignInRequired(-32000, 'Authentication required')
+      },
+    })
+    await expect(
+      runtime.prompt({ prompt: { text: 'hi', blocks: [{ type: 'text', text: 'hi' }] } }),
+    ).rejects.toBeInstanceOf(AuthRequiredError)
+  })
+
+  it('remembers the catalog again after a write that failed', async () => {
+    const remember = vi.fn()
+    remember.mockImplementationOnce(() => {
+      throw new Error('disk full')
+    })
+    const config: AcpProviderConfig = {
+      ...antigravity,
+      models: { ...antigravity.models, remember },
+    }
+    const { runtime, child } = build({}, { config })
+    await runtime.start()
+    await child().sessionUpdate({
+      sessionId: 'session-1',
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [MODEL_OPTION, THINKING_OPTION, MODE_OPTION],
+      },
+    })
+    expect(remember).toHaveBeenCalledTimes(2)
   })
 })

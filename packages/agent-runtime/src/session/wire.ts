@@ -42,17 +42,25 @@ export const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : 'ACP operation failed'
 export const isAuthRequired = (error: unknown): boolean => errorCode(error) === -32002
 
+/** A provider's own reading of "not signed in". `phase` says whether the
+ * error came from opening the session (handshake, sign-in, session/new or
+ * reopen) or from a live session's turn or control request. */
+export type AuthRequiredPredicate = (
+  error: { code?: number; message: string },
+  phase: 'open' | 'turn',
+) => boolean
+
 /** `isAuthRequired`, widened by a provider that says "not signed in" in its
  * own words (`AcpProviderConfig.auth.isAuthRequired`). ACP's own code always
  * counts. An unanswered request never does: it is not an answer at all. */
 export function authRequiredBy(
-  predicate: ((error: { code?: number; message: string }) => boolean) | undefined,
-): (error: unknown) => boolean {
-  return (error) => {
+  predicate: AuthRequiredPredicate | undefined,
+): (error: unknown, phase: 'open' | 'turn') => boolean {
+  return (error, phase) => {
     if (isAuthRequired(error)) return true
     if (!predicate || error instanceof RpcTimeoutError) return false
     try {
-      return predicate({ code: errorCode(error), message: errorMessage(error) })
+      return predicate({ code: errorCode(error), message: errorMessage(error) }, phase)
     } catch {
       return false
     }
@@ -92,6 +100,8 @@ export const PLAN_REVIEW_TIMEOUT_MS = 30 * 60 * 1000
  * client edits), and the host has nothing to write with anyway. */
 export function initializeRequest(
   client: { info?: { name: string; title?: string; version: string }; readTextFile?: boolean } = {},
+  /** The host's version, for a client introduced by name (`client.info`). */
+  hostVersion?: string,
 ) {
   return {
     protocolVersion: acp.PROTOCOL_VERSION,
@@ -101,7 +111,9 @@ export function initializeRequest(
       elicitation: { form: {} },
       _meta: { parameterizedModelPicker: true },
     },
-    clientInfo: client.info ?? { name: '@agentpack/runtime', version: '0.1.0' },
+    clientInfo: client.info
+      ? { ...client.info, ...(hostVersion ? { version: hostVersion } : {}) }
+      : { name: '@agentpack/runtime', version: '0.1.0' },
   }
 }
 

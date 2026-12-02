@@ -16,9 +16,14 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { HostDeps } from '../../host.js'
 
-/** Where Antigravity's CLI keeps its data inside the profile. The CLI joins
- * this beneath `--gemini-dir` even when it is absolute, so it stays relative. */
-export const ANTIGRAVITY_APP_DATA_DIR = 'antigravity-acp'
+/** Where Antigravity's CLI keeps its data inside the profile (`--app-data-dir`):
+ * the sign-in, `settings.json`, conversations, logs. `antigravity-cli` is the
+ * CLI's own default, so the ACP server and print mode (`agy -p`, which takes
+ * no `--app-data-dir`) read the same sign-in and settings; verified with
+ * 1.5.21 under strace. The CLI joins it beneath `--gemini-dir` even when it is
+ * absolute, so it stays relative. The one constant every user of the profile
+ * goes by. */
+export const ANTIGRAVITY_APP_DATA_DIR = 'antigravity-cli'
 
 /** Where OpenManager's isolated Antigravity profile lives. */
 export type AntigravityProfilePaths = {
@@ -56,7 +61,11 @@ export function antigravityAcpArgs(geminiDir: string): string[] {
  * are case-insensitive, so every spelling goes). Credentials and projects a
  * user's shell carries for Google's other tools would otherwise override the
  * profile's own sign-in; `BROWSER` would let the CLI open one. */
-const REMOVED_PREFIXES = ['GOOGLE_CLOUD_', 'AGY_ACP_']
+// Every `AGY_*`: besides the ones set below, the CLI reads others that
+// change how it signs in, verified with 1.5.21: `AGY_ADC_AUTH=1` runs on the
+// user's gcloud Application Default Credentials (their billing), and the
+// `AGY_LLM_GATEWAY_*` family runs through a gateway with no Google sign-in.
+const REMOVED_PREFIXES = ['GOOGLE_CLOUD_', 'AGY_']
 const REMOVED_KEYS = new Set([
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
@@ -64,10 +73,9 @@ const REMOVED_KEYS = new Set([
   'GOOGLE_GENAI_USE_VERTEXAI',
   'GCLOUD_PROJECT',
   'CLOUDSDK_CORE_PROJECT',
+  'CLOUDSDK_CONFIG',
   'GEMINI_HOME',
   'BROWSER',
-  'AGY_CLI_DISABLE_AUTO_UPDATE',
-  'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
   'PYTHONUNBUFFERED',
 ])
 
@@ -76,7 +84,7 @@ const REMOVED_KEYS = new Set([
  * so all three find the sign-in in the same place.
  *
  * - `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`: keep the sign-in in a file in the
- *   profile (`<geminiDir>/antigravity-acp/antigravity-oauth-token`) instead
+ *   profile (`<geminiDir>/antigravity-cli/antigravity-oauth-token`) instead
  *   of the OS keyring, which holds one entry shared by every profile and by
  *   the user's own terminal `agy`. 1.5.21 honours this one and ignores
  *   `AGY_ACP_FORCE_FILE_STORAGE`, which is still set for older CLIs.
@@ -336,7 +344,8 @@ function shQuote(value: string): string {
 
 /** PowerShell single quotes. */
 function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`
+  // PowerShell also ends a single-quoted string at the typographic quotes.
+  return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, (quote) => quote + quote)}'`
 }
 
 /**
@@ -351,10 +360,19 @@ export function antigravityLoginCommand(input: {
   platform: NodeJS.Platform
 }): string {
   const args = [...antigravityAcpArgs(input.geminiDir), '--login']
-  const vars = Object.entries(antigravityIsolationVars(input.geminiDir))
+  const vars = Object.entries({
+    ...antigravityIsolationVars(input.geminiDir),
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+  })
   if (input.platform === 'win32') {
+    // PowerShell has no per-command environment: the variables are set for
+    // the login and removed again, so the window is left as it was.
     const assignments = vars.map(([key, value]) => `$env:${key}=${psQuote(value)}`).join('; ')
-    return `${assignments}; & ${psQuote(input.command)} ${args.map(psQuote).join(' ')}`
+    const cleanup = vars.map(([key]) => `Env:${key}`).join(', ')
+    return (
+      `${assignments}; try { & ${psQuote(input.command)} ${args.map(psQuote).join(' ')} } ` +
+      `finally { Remove-Item ${cleanup} -ErrorAction SilentlyContinue }`
+    )
   }
   const assignments = vars.map(([key, value]) => `${key}=${shQuote(value)}`).join(' ')
   return `${assignments} ${shQuote(input.command)} ${args.map(shQuote).join(' ')}`

@@ -2,6 +2,7 @@ import type { AcpProviderConfig, AcpSessionAdapter } from '../index.js'
 import { createClientReadRepair, readClientTextFile } from './files.js'
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  antigravityUnlistedModel,
   checkAntigravityVersion,
   listAntigravityModels,
   rememberAntigravityCatalog,
@@ -21,6 +22,7 @@ import {
   antigravityUsage,
   createUpdateStepsPlans,
   isAntigravityHostToolRequest,
+  isAntigravityQuestionRequest,
   normalizeAntigravityToolUpdate,
 } from './protocol.js'
 
@@ -42,12 +44,19 @@ export {
 const CLIENT_INFO = { name: 'openmanager', title: 'OpenManager', version: '0.1.0' }
 
 /** The CLI's own words for "not signed in": -32000 "Authentication
- * required" from a session method, and from `authenticate` with no sign-in
- * and no browser it may open, -32603 "No browser is available here (...)". */
-export function isAntigravitySignInRequired(error: { code?: number; message: string }): boolean {
+ * required" from a session method, and, while the session opens,
+ * `authenticate` with no sign-in and no browser it may open: -32603 "No
+ * browser is available here (...)". Code and words both: -32000 is also
+ * JSON-RPC's generic server error, which is no reason to ask for a sign-in. */
+export function isAntigravitySignInRequired(
+  error: { code?: number; message: string },
+  phase: 'open' | 'turn' = 'open',
+): boolean {
+  if (error.code === -32000) return /\bauthentication required\b/i.test(error.message)
   return (
-    error.code === -32000 ||
-    (error.code === -32603 && error.message.startsWith('No browser is available here'))
+    phase === 'open' &&
+    error.code === -32603 &&
+    error.message.startsWith('No browser is available here')
   )
 }
 
@@ -60,17 +69,17 @@ export function antigravitySessionAdapter(context: {
 }): AcpSessionAdapter {
   const steps = createUpdateStepsPlans()
   const reads = createClientReadRepair()
-  const servers = context.hostServerName ? [context.hostServerName] : []
   return {
     update: (update) => {
       const kind = update.sessionUpdate
       if (kind !== 'tool_call' && kind !== 'tool_call_update') return update
       const plan = steps(update)
       if (plan !== null) return plan
-      return normalizeAntigravityToolUpdate(reads.repair(update), servers)
+      return normalizeAntigravityToolUpdate(reads.repair(update))
     },
     usage: antigravityUsage,
     permissionQuestion: antigravityPermissionQuestion,
+    isQuestionRequest: isAntigravityQuestionRequest,
     permissionOptions: antigravityPermissionOptions,
     permissionTitle: antigravityPermissionTitle,
     isHostToolRequest: isAntigravityHostToolRequest,
@@ -133,7 +142,8 @@ export const antigravity: AcpProviderConfig = {
     loginInstruction: 'Antigravity is not signed in. Run `agy acp --login` and retry.',
     isAuthRequired: isAntigravitySignInRequired,
   },
-  quirks: {},
+  // agy keeps running a command past its turn and may ask about it then.
+  quirks: { cancelPermissionsOutsideTurn: true },
   // The CLI is a large bundle; a cold first start (unpacking it) can take a
   // minute before `initialize` answers.
   timeouts: { spawnMs: 120_000, initializeMs: 120_000, newSessionMs: 60_000 },
@@ -143,15 +153,11 @@ export const antigravity: AcpProviderConfig = {
     antigravityAppendsSystemPrompt(initialize)
       ? { antigravity: { systemPrompt: { append: instructions } } }
       : undefined,
-  // agy lists these but refuses to run them over ACP: they run as `default`
-  // and the runtime answers its permission requests.
+  // agy's own modes over ACP are default, accept-edits (edits inside the
+  // workspace without asking) and plan, plus auto where its CLI offers Auto.
+  // It has no "allow everything": Full access runs as default, and the
+  // runtime allows what agy asks (never a question it puts to the user).
   emulatedModes: {
-    auto_edit: {
-      displayName: 'Accept edits',
-      description: 'Edits run without asking; everything else asks.',
-      agentMode: 'default',
-      approve: 'edits',
-    },
     yolo: {
       displayName: 'Full access',
       description: 'Everything runs without asking.',
@@ -197,6 +203,7 @@ export const antigravity: AcpProviderConfig = {
     // profile, answers instead; a placeholder until there is one.
     catalog: { via: 'cli', list: listAntigravityModels },
     remember: rememberAntigravityCatalog,
+    unlisted: antigravityUnlistedModel,
     placeholderId: ANTIGRAVITY_DEFAULT_MODEL,
   },
 }

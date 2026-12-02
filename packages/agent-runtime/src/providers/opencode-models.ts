@@ -25,6 +25,8 @@ export type ExecFile = (
     timeout?: number
     cwd?: string
     signal?: AbortSignal
+    /** Windows: pass the arguments as written (a `cmd.exe /s /c` line). */
+    windowsVerbatimArguments?: boolean
   },
 ) => Promise<{ stdout: string }>
 

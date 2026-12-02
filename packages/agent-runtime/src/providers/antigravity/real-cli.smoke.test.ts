@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -42,9 +42,9 @@ describe.skipIf(!BIN)('real agy', () => {
     console.log('hint:', (failure as AuthRequiredError).loginHint)
     const { geminiDir } = antigravityProfilePaths(stateDir)
     expect((failure as AuthRequiredError).loginHint).toContain('--login')
-    const logs = readdirSync(join(geminiDir, 'antigravity-acp', 'log'))
+    const logs = readdirSync(join(geminiDir, 'antigravity-cli', 'log'))
     const text = logs
-      .map((file) => readFileSync(join(geminiDir, 'antigravity-acp', 'log', file), 'utf8'))
+      .map((file) => readFileSync(join(geminiDir, 'antigravity-cli', 'log', file), 'utf8'))
       .join('\n')
     expect(text).toContain(
       'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set',
@@ -60,5 +60,6 @@ describe.skipIf(!BIN)('real agy', () => {
     const checked = await probe.check().catch((error: unknown) => error)
     expect(checked).toBeInstanceOf(AuthRequiredError)
     await probe.dispose()
+    rmSync(stateDir, { recursive: true, force: true })
   }, 180_000)
 })
