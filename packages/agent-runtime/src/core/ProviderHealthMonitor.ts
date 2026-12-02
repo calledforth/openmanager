@@ -125,6 +125,11 @@ type ProviderRecord = {
   lastFailure: ProviderFailureInfo | undefined
   runtimeMessage: string | undefined
   startedEver: boolean
+  /** Sequence number of the newest direct word on the sign-in
+   * (`observeAuthenticated`, `observeAuthRequired`). A probe that started
+   * before it leaves `auth` alone: its answer is older than the sign-in or
+   * sign-out that just happened. */
+  authSeq: number
 }
 
 function emptyRecord(): ProviderRecord {
@@ -141,6 +146,7 @@ function emptyRecord(): ProviderRecord {
     lastFailure: undefined,
     runtimeMessage: undefined,
     startedEver: false,
+    authSeq: 0,
   }
 }
 
@@ -318,6 +324,7 @@ export class ProviderHealthMonitor {
       ...(methodId ? { methodId } : {}),
       ...(accountLabel ? { accountLabel } : {}),
     }
+    record.authSeq = this.tick()
     // A sign-in answers the failure "not signed in" was: without this the
     // provider stays refused as unhealthy until a probe happens to succeed,
     // which needs a known probe directory and can be minutes away. Any other
@@ -334,6 +341,7 @@ export class ProviderHealthMonitor {
       message,
       ...(loginHint ? { loginHint } : {}),
     }
+    record.authSeq = this.tick()
     this.markFailing(providerId, record, { kind: 'auth', message })
     this.publish(providerId)
   }
@@ -442,6 +450,7 @@ export class ProviderHealthMonitor {
   beginProbe(providerId: ProviderId): ProviderProbeRecorder {
     const record = this.records.get(providerId)
     const startedAt = this.now()
+    const startedSeq = this.sequence
     if (!record) return { ok: () => undefined, failed: () => undefined }
     // Identity, so this recorder settles once and no other recorder's
     // settlement can silence it. The provider reads as `refreshing` until the
@@ -464,9 +473,10 @@ export class ProviderHealthMonitor {
       this.publish(providerId)
     }
     return {
-      ok: (result) => settle(() => this.applyProbeResult(providerId, record, result, startedAt)),
+      ok: (result) =>
+        settle(() => this.applyProbeResult(providerId, record, result, startedAt, startedSeq)),
       failed: (error) =>
-        settle(() => this.applyProbeFailure(providerId, record, error, startedAt)),
+        settle(() => this.applyProbeFailure(providerId, record, error, startedAt, startedSeq)),
     }
   }
 
@@ -615,6 +625,7 @@ export class ProviderHealthMonitor {
   ): Promise<ProviderHealth> {
     if (this.stopped) return this.health(providerId)
     const startedAt = this.now()
+    const startedSeq = this.sequence
     let runtime: ProbeRuntime | undefined
     try {
       runtime = this.deps.probes.create(providerId, cwd)
@@ -634,12 +645,12 @@ export class ProviderHealthMonitor {
         this.probeTimeoutMs,
         () => new ProbeTimeoutError(providerId, this.probeTimeoutMs),
       )
-      this.applyProbeResult(providerId, record, result, startedAt)
+      this.applyProbeResult(providerId, record, result, startedAt, startedSeq)
       // Health is answered; say so before spending more time on the catalog.
       this.publish(providerId)
       await this.refreshCatalog(providerId, record, runtime, cwd, result)
     } catch (error) {
-      this.applyProbeFailure(providerId, record, error, startedAt)
+      this.applyProbeFailure(providerId, record, error, startedAt, startedSeq)
     } finally {
       this.active.delete(runtime)
       await runtime.dispose().catch((error: unknown) => {
@@ -723,9 +734,17 @@ export class ProviderHealthMonitor {
     record: ProviderRecord,
     result: ProbeResult,
     startedAt: number,
+    startedSeq: number,
   ): void {
     record.install = { state: 'installed', ...versionFields(result.agentInfo?.version) }
     if (result.update) record.update = result.update
+    if (record.authSeq > startedSeq) {
+      // The sign-in changed while this probe ran: what it found about the
+      // CLI stands, what it found about the sign-in does not.
+      if (record.auth.state === 'authenticated') record.healthySeq = this.tick()
+      this.settleProbe(record, 'ok', startedAt)
+      return
+    }
     record.auth = result.authenticated
       ? { state: 'authenticated', ...(result.accountLabel ? { accountLabel: result.accountLabel } : {}) }
       : {
@@ -748,6 +767,28 @@ export class ProviderHealthMonitor {
    * not speak to stays `'unknown'`. A timeout says nothing about auth; a
    * missing binary says nothing about auth either. */
   private applyProbeFailure(
+    providerId: ProviderId,
+    record: ProviderRecord,
+    error: unknown,
+    startedAt: number,
+    startedSeq: number,
+  ): void {
+    if (error instanceof AuthRequiredError && record.authSeq > startedSeq) {
+      // A refusal from before the sign-in changed: the CLI ran and answered,
+      // and the newer word on the sign-in stands.
+      record.install = { state: 'installed' }
+      this.settleProbe(record, 'ok', startedAt)
+      return
+    }
+    // Any other failure says nothing about the sign-in; it leaves a newer
+    // word on it alone too.
+    const keepAuth = record.authSeq > startedSeq
+    const priorAuth = record.auth
+    this.applyProbeFailureAxes(providerId, record, error, startedAt)
+    if (keepAuth) record.auth = priorAuth
+  }
+
+  private applyProbeFailureAxes(
     providerId: ProviderId,
     record: ProviderRecord,
     error: unknown,

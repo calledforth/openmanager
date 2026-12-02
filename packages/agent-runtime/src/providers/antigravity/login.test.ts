@@ -603,6 +603,22 @@ describe('process failures and timeouts', () => {
     expect(await readdir(tempDir)).toEqual([])
   })
 
+  it('fails, and frees the profile, when the command line cannot be built', async () => {
+    // cmd.exe cannot be handed a `"`; a profile path holding one is refused
+    // while the command is built, before anything is spawned.
+    const odd = join(root, 'pro"file')
+    const auth = controller({ platform: 'win32', killTree: async () => true })
+    const login = await auth.startLogin({
+      geminiDir: odd,
+      binaryPath: 'C:\\agy\\agy.cmd',
+      baseEnv: {},
+    })
+    expect(await login.result).toMatchObject({ outcome: 'failed', reason: 'spawn_failed' })
+    expect(spawns).toHaveLength(0)
+    expect(auth.activeLogin(odd)).toBeUndefined()
+    expect(await readdir(tempDir)).toEqual([])
+  })
+
   it('reports an exit before any link', async () => {
     const login = await controller().startLogin({ geminiDir, binaryPath: 'agy', baseEnv: {} })
     lastChild().print('panic: something\n', 'stderr')

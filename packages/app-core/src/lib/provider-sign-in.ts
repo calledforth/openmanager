@@ -49,23 +49,36 @@ export type ProviderSignInView = {
   busy: boolean
 }
 
-/** `url` when it is Google's sign-in page over https, else null. The protocol
- * already refuses anything else; this is the second check, at the place the
- * link is opened, where a desktop hands it to the operating system. */
+/** Google's sign-in page, the only place a sign-in link may lead. */
+const GOOGLE_SIGN_IN_PREFIX = 'https://accounts.google.com/'
+
+/** The link, normalized, when it is Google's sign-in page over https; else
+ * null. The protocol already refuses anything else; this is the second check,
+ * at the place the link is opened, where a desktop hands it to the operating
+ * system. A link whose text is not already its own normalized form (spaces,
+ * backslashes, an explicit port, a line break the parser would drop) is
+ * refused rather than repaired: what opens is exactly what was checked. */
 export function safeSignInLink(url: string | null | undefined): string | null {
   if (!url) return null
+  let parsed: URL
   try {
-    const parsed = new URL(url)
-    return parsed.protocol === 'https:' &&
-      parsed.hostname === 'accounts.google.com' &&
-      parsed.port === '' &&
-      parsed.username === '' &&
-      parsed.password === ''
-      ? url
-      : null
+    parsed = new URL(url)
   } catch {
     return null
   }
+  const href = parsed.href
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'accounts.google.com' ||
+    parsed.port !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    !href.startsWith(GOOGLE_SIGN_IN_PREFIX) ||
+    url.toLowerCase() !== href.toLowerCase()
+  ) {
+    return null
+  }
+  return href
 }
 
 export function describeProviderSignIn(

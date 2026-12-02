@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import type { ProviderAuthState } from '@openmanager/protocol'
+import { ProviderAuthStateSchema, type ProviderAuthState } from '@openmanager/protocol'
 import {
   EnvironmentClientError,
   createMockEnvironmentClient,
@@ -148,6 +148,54 @@ describe('describeProviderSignIn', () => {
       expect(view.askForCode).toBe(false)
     }
     expect(safeSignInLink(LINK)).toBe(LINK)
+  })
+
+  it('opens only the normalized link, and only when its text already is that link', () => {
+    const cases = [
+      'https://accounts.google.com/o/oauth2/auth?x=1',
+      'https://ACCOUNTS.GOOGLE.COM/o',
+      'HTTPS://accounts.google.com/o',
+      'https://accounts.google.com./o',
+      'https://accounts.google.com.evil.com/o',
+      'https://xn--ccounts-0za.google.com/o',
+      'https://\u0430ccounts.google.com/o',
+      'https://accounts.google.com\\@evil.com/',
+      'https://accounts.google.com@evil.com/',
+      'https://evil.com@accounts.google.com/',
+      'https://accounts.google.com%2eevil.com/',
+      'https://accounts%2Egoogle.com/',
+      'https:\\\\accounts.google.com/',
+      'https:accounts.google.com/',
+      ' https://accounts.google.com/',
+      'https://accounts.google.com/\nfile:///etc/passwd',
+      'https://accounts.google.com:443/o',
+      'https://accounts.google.com:8443/o',
+      'http://accounts.google.com/o',
+      'javascript://accounts.google.com/%0aalert(1)',
+      'https://accounts.google.com\t.evil.com/',
+      'https://accounts.google.com/ @evil.com',
+      'https://accounts.google.com/../../evil.com',
+      'https://acc\tounts.google.com/',
+      'https://accounts.google.com\u3002/',
+      'https://accounts\uff0egoogle\uff0ecom/',
+    ]
+    const allowed = cases.flatMap((url) => {
+      const link = safeSignInLink(url)
+      return link === null ? [] : [[url, link] as const]
+    })
+    for (const [, link] of allowed) {
+      expect(new URL(link).host).toBe('accounts.google.com')
+      expect(link.startsWith('https://accounts.google.com/')).toBe(true)
+      expect(
+        ProviderAuthStateSchema.safeParse({ ...WAITING, authorizationUrl: link }).success,
+      ).toBe(true)
+    }
+    expect(Object.fromEntries(allowed)).toEqual({
+      'https://accounts.google.com/o/oauth2/auth?x=1':
+        'https://accounts.google.com/o/oauth2/auth?x=1',
+      'https://ACCOUNTS.GOOGLE.COM/o': 'https://accounts.google.com/o',
+      'HTTPS://accounts.google.com/o': 'https://accounts.google.com/o',
+    })
   })
 
   it('warns that continuing replaces a current sign-in', () => {
@@ -359,6 +407,40 @@ describe('ProviderSignInCard', () => {
     act(() => button('Try again').click())
     await settle()
     expect(container.textContent).toContain('Not signed in')
+  })
+
+  it('forgets a pending sign-out question once sign-out stops being offered', async () => {
+    const signedInEntry = {
+      ...ANTIGRAVITY,
+      health: { ...ANTIGRAVITY.health, auth: 'authenticated' as const, summary: 'ready' as const },
+    }
+    const client = createMockEnvironmentClient({ seed: { providers: [signedInEntry] } })
+    client.connect()
+    render(client)
+    await settle()
+    act(() => button('Sign out').click())
+    await settle()
+    expect(button('Keep')).toBeDefined()
+    // Signed out from another device: no sign-out to confirm any more.
+    await act(async () => void (await client.commands.signOutProvider('antigravity')))
+    await settle()
+    expect(container.textContent).toContain('Not signed in')
+    // Signed in again: the old question does not come back by itself.
+    await act(async () => void (await client.commands.startProviderSignIn('antigravity')))
+    const flowId = client.getState().providerAuth!.antigravity!.flowId!
+    await act(
+      async () =>
+        void (await client.commands.submitProviderSignInCode({
+          providerId: 'antigravity',
+          flowId,
+          authorizationCode: '4/0Ab',
+        })),
+    )
+    await settle()
+    expect(container.textContent).toContain('Signed in with Google')
+    expect([...container.querySelectorAll('button')].map((b) => b.textContent)).not.toContain(
+      'Keep',
+    )
   })
 
   it('renders nothing without an environment', () => {

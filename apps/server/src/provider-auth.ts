@@ -138,15 +138,17 @@ export function createProviderAuth(deps: {
   let signedIn: boolean | null = null
   let stopped = false
   let announceScheduled = false
-  /** Held from the code being sent until the flow ends. */
-  let exchangeHold: (() => void) | undefined
+  /** Each flow's hold on Antigravity, by flow id: from its code being sent
+   * (or its sign-in landing) until it is settled. Per flow, so a stale answer
+   * about one sign-in can never release another's. */
+  const flowHolds = new Map<string, () => void>()
   /** One start or sign-out at a time; the controller refuses overlaps too,
    * but the session stops around them must not race either. */
   let busy: Promise<unknown> = Promise.resolve()
 
-  /** When the sign-in stored before the running flow was written; null for
-   * none. A different value after the flow is a new sign-in. */
-  let baseline: number | null = null
+  /** When the sign-in stored before each flow started was written, by flow
+   * id; null for none. A different value after the flow is a new sign-in. */
+  const baselines = new Map<string, number | null>()
 
   const readStatus = async () => {
     const status = await readAntigravitySignInStatus(paths.geminiDir)
@@ -155,9 +157,17 @@ export function createProviderAuth(deps: {
   }
   const refreshSignedIn = async (): Promise<boolean> => (await readStatus()).signedIn
 
-  const releaseExchangeHold = () => {
-    exchangeHold?.()
-    exchangeHold = undefined
+  const holdFor = (flowId: string): (() => void) => {
+    let release = flowHolds.get(flowId)
+    if (!release) {
+      release = deps.runtime.holdProvider(SIGN_IN_PROVIDER, HOLD_MESSAGE)
+      flowHolds.set(flowId, release)
+    }
+    return release
+  }
+  const dropHold = (flowId: string) => {
+    flowHolds.get(flowId)?.()
+    flowHolds.delete(flowId)
   }
 
   const stateFor = (clientId: string | undefined): ProviderAuthState => {
@@ -264,12 +274,21 @@ export function createProviderAuth(deps: {
       const result = settled.result
       // A new sign-in landed, whatever the flow says: a cancel or a timeout
       // can come after the CLI already stored it.
-      const stored = status.signedIn && status.writtenAt !== baseline
+      const stored = status.signedIn && status.writtenAt !== (baselines.get(flow.id) ?? null)
       if (result?.outcome === 'signed_in' || stored) {
-        // Anything that started on the old sign-in goes before the hold
-        // lifts; under the hold nothing could, but a start already opening
-        // when it was taken is waited for and stopped here.
-        if (exchangeHold) await stopSessions('signed in')
+        // Anything that started on the old sign-in goes before this flow's
+        // hold lifts: under it nothing could start, but one already opening
+        // when it was taken is waited for and stopped here. A sign-in that
+        // landed with no code sent through here (the CLI stored it itself)
+        // took no hold yet, and takes one for this stop.
+        holdFor(flow.id)
+        try {
+          await stopSessions('signed in')
+        } catch (error) {
+          deps.log('error', 'antigravity sessions were not stopped after sign-in', {
+            reason: String(error),
+          })
+        }
         deps.runtime.health.observeAuthenticated(SIGN_IN_PROVIDER, 'oauth-personal')
         // Re-check now rather than at the next interval, so a composer that
         // refused Antigravity a moment ago offers it straight away.
@@ -282,7 +301,8 @@ export function createProviderAuth(deps: {
         })
       }
     } finally {
-      releaseExchangeHold()
+      dropHold(flow.id)
+      baselines.delete(flow.id)
       announce()
     }
   }
@@ -321,7 +341,7 @@ export function createProviderAuth(deps: {
     login = started
     owner = context.clientId
     settled = undefined
-    baseline = before.signedIn ? before.writtenAt : null
+    baselines.set(started.id, before.signedIn ? before.writtenAt : null)
     watch(started)
     deps.log('info', 'antigravity sign-in started', { clientId: context.clientId })
     announce()
@@ -340,14 +360,19 @@ export function createProviderAuth(deps: {
     }
     // Refused before anything is stopped: a mistyped code costs nothing.
     current.checkCode(code)
-    exchangeHold ??= deps.runtime.holdProvider(SIGN_IN_PROVIDER, HOLD_MESSAGE)
+    const mine = holdFor(current.id)
+    let sent = false
     try {
       await stopSessions('code sent')
       current.submitCode(code)
+      sent = true
     } catch (error) {
-      // The flow ended while sessions were stopping; it settles itself, but
-      // the hold must not wait for that.
-      if (login !== current || current.snapshot().result) releaseExchangeHold()
+      // Nothing went to the CLI (the flow ended while sessions were stopping,
+      // or stopping them failed), so this submit's hold goes now rather than
+      // with the flow. Only this flow's, only if it is still this one, and
+      // not while another submit of the same flow has a code out.
+      if (!sent && flowHolds.get(current.id) === mine && current.snapshot().phase !== 'verifying')
+        dropHold(current.id)
       throw error
     }
     return respond(PROVIDER_AUTH_SUBMIT_CAPABILITY, requestId, context.clientId)
@@ -366,7 +391,10 @@ export function createProviderAuth(deps: {
       // The controller cancelled a running sign-in first; its watcher must not
       // put the cancellation back over the sign-out.
       if (running && login === running) login = undefined
-      releaseExchangeHold()
+      if (running) {
+        dropHold(running.id)
+        baselines.delete(running.id)
+      }
       owner = undefined
       settled = undefined
       // Nothing could start meanwhile; this catches a start that was already
@@ -464,7 +492,7 @@ export function createProviderAuth(deps: {
       stopped = true
       stopHealth()
       await controller.dispose()
-      releaseExchangeHold()
+      for (const flowId of [...flowHolds.keys()]) dropHold(flowId)
     },
   }
 }

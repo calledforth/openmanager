@@ -147,6 +147,14 @@ function service() {
   })
 }
 
+function gate() {
+  let open!: () => void
+  const promise = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { promise, open }
+}
+
 let requestCounter = 0
 function command(name: string, payload: Record<string, unknown>): CommandEnvelope {
   return { type: 'command', requestId: `r${++requestCounter}`, name, payload } as CommandEnvelope
@@ -460,6 +468,141 @@ describe('provider sign-in service', () => {
     expect(leftovers).toEqual([])
     const after = await send(auth, OWNER, 'provider.auth.get', { providerId: 'antigravity' })
     expect(after.result).toMatchObject({ type: 'error', error: { code: 'unavailable' } })
+  })
+
+  it("never lets a stale submit release a newer sign-in's hold", async () => {
+    const auth = service()
+    const slow = gate()
+    let calls = 0
+    runtime.stopProviderRuntimes.mockImplementation(async () => {
+      calls += 1
+      heldAtStop.push(holds.length > 0)
+      if (calls === 1) await slow.promise
+      return 0
+    })
+    const a = await waitingSignIn(auth)
+    const submitA = send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId: a.flowId,
+      authorizationCode: '4/0Aold',
+    })
+    await vi.waitFor(() => expect(holds).toHaveLength(1))
+    // The user gives up on A, starts B and sends its code, while A's submit
+    // is still stopping sessions.
+    await send(auth, OWNER, 'provider.auth.cancel', { providerId: 'antigravity', flowId: a.flowId })
+    expect(holds).toHaveLength(0)
+    const b = await waitingSignIn(auth)
+    const sentB = await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId: b.flowId,
+      authorizationCode: '4/0Anew',
+    })
+    expect(stateOf(sentB.result).phase).toBe('verifying')
+    expect(holds).toHaveLength(1)
+    slow.open()
+    expect((await submitA).result).toMatchObject({ type: 'error', error: { code: 'not_found' } })
+    // A's late failure left B's hold alone, and nothing reached A's CLI.
+    expect(holds).toHaveLength(1)
+    expect(a.child.written).toBe('')
+    expect(b.child.written).toBe('4/0Anew\n')
+    // B ends: its final stop runs under its hold, then the hold goes.
+    const token = antigravityTokenPath(geminiDir())
+    await mkdir(join(token, '..'), { recursive: true })
+    await writeFile(token, 'synthetic-token-fixture')
+    const stopsBefore = calls
+    b.child.die(0)
+    await vi.waitFor(() => expect(holds).toHaveLength(0))
+    expect(calls).toBe(stopsBefore + 1)
+    expect(heldAtStop.at(-1)).toBe(true)
+    await auth.stop()
+  })
+
+  it('releases the hold when stopping sessions fails before the code is sent', async () => {
+    const auth = service()
+    const a = await waitingSignIn(auth)
+    runtime.stopProviderRuntimes.mockImplementationOnce(async () => {
+      throw new Error('kill failed')
+    })
+    const failed = await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId: a.flowId,
+      authorizationCode: '4/0Ab',
+    })
+    expect(failed.result).toMatchObject({ type: 'error', error: { code: 'internal' } })
+    expect(holds).toHaveLength(0)
+    expect(a.child.written).toBe('')
+    // The sign-in still waits, and sending again works.
+    const again = await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId: a.flowId,
+      authorizationCode: '4/0Ab',
+    })
+    expect(stateOf(again.result).phase).toBe('verifying')
+    expect(holds).toHaveLength(1)
+    await auth.stop()
+    expect(holds).toHaveLength(0)
+  })
+
+  it('leaves no hold when a sign-out lands while a submit is still stopping sessions', async () => {
+    const auth = service()
+    const slow = gate()
+    let calls = 0
+    runtime.stopProviderRuntimes.mockImplementation(async () => {
+      calls += 1
+      if (calls === 1) await slow.promise
+      return 0
+    })
+    const a = await waitingSignIn(auth)
+    const submitA = send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId: a.flowId,
+      authorizationCode: '4/0Aold',
+    })
+    await vi.waitFor(() => expect(holds).toHaveLength(1))
+    const out = send(auth, OTHER, 'provider.auth.sign_out', { providerId: 'antigravity' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    slow.open()
+    expect((await out).result.type).toBe('response')
+    expect((await submitA).result).toMatchObject({ type: 'error', error: { code: 'not_found' } })
+    expect(holds).toHaveLength(0)
+    expect(a.child.written).toBe('')
+    await auth.stop()
+  })
+
+  it('refuses a code before the link without holding or stopping anything', async () => {
+    const auth = service()
+    const started = stateOf(
+      (await send(auth, OWNER, 'provider.auth.start', { providerId: 'antigravity' })).result,
+    )
+    const res = await send(auth, OWNER, 'provider.auth.submit', {
+      providerId: 'antigravity',
+      flowId: started.flowId,
+      authorizationCode: '4/0Ab',
+    })
+    expect(res.result).toMatchObject({ type: 'error', error: { code: 'conflict' } })
+    expect(holds).toHaveLength(0)
+    expect(runtime.stopProviderRuntimes).not.toHaveBeenCalled()
+    await auth.stop()
+  })
+
+  it('holds and stops sessions for a sign-in that lands with no code sent through here', async () => {
+    const auth = service()
+    const { child } = await waitingSignIn(auth)
+    // The CLI stored a sign-in by itself (a loopback redirect it received).
+    const token = antigravityTokenPath(geminiDir())
+    await mkdir(join(token, '..'), { recursive: true })
+    await writeFile(token, 'synthetic-token-fixture')
+    child.die(0)
+    await vi.waitFor(() =>
+      expect(runtime.health.observeAuthenticated).toHaveBeenCalledWith(
+        'antigravity',
+        'oauth-personal',
+      ),
+    )
+    expect(runtime.holdProvider).toHaveBeenCalledTimes(1)
+    expect(heldAtStop).toEqual([true])
+    expect(holds).toHaveLength(0)
+    await auth.stop()
   })
 
   it('refuses other providers and malformed requests, and names only Antigravity', async () => {

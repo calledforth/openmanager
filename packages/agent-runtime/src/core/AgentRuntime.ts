@@ -980,12 +980,6 @@ export class AgentRuntime {
       )
     this.bindProvider(args.threadId, args.providerId)
     if (args.sessionId) this.require(args, 'canLoadSession', 'load session')
-    // A live runtime is reused as is; only a start is refused. A held
-    // provider has had its runtimes stopped, so in practice this is every
-    // open while the hold lasts.
-    const live = this.registry.get(args.threadId)
-    if (!live || live.providerId !== args.providerId || !isRuntimeAlive(live.runtime.phase))
-      this.assertNotHeld(args.providerId)
     const desired = this.desiredFor(args)
     const opening = this.startOrRebind(args, this.desiredFor(args, 'start'))
     this.opening.set(args.threadId, opening)
@@ -1091,6 +1085,16 @@ export class AgentRuntime {
     this.rememberCwd(args)
     const rebound = await this.rebind(args)
     if (rebound) return rebound
+    // Only a spawn is refused on a held provider: a live process in the same
+    // folder is reused, and a rebind (above) starts nothing. A live process in
+    // another folder would be replaced by a new one, which is a spawn.
+    const live = this.registry.get(args.threadId)
+    const reused =
+      live !== undefined &&
+      live.providerId === args.providerId &&
+      live.cwd === args.cwd &&
+      isRuntimeAlive(live.runtime.phase)
+    if (!reused) this.assertNotHeld(args.providerId)
     const instructions = this.instructionsFor(args)
     try {
       const started = await this.registry.ensureStarted({
@@ -1371,7 +1375,12 @@ export class AgentRuntime {
    * stopped. Pair with `holdProvider`, or a client can start a session again
    * before the change is done. */
   async stopProviderRuntimes(providerId: ProviderId): Promise<number> {
-    await Promise.all([...this.opening.values()].map((opening) => opening.catch(() => undefined)))
+    // Only this provider's starts: another provider's slow start is none of
+    // a sign-in's business, and waiting on it would hold the sign-in up.
+    const openings = [...this.opening].flatMap(([threadId, opening]) =>
+      this.threadProviders.get(threadId) === providerId ? [opening] : [],
+    )
+    await Promise.all(openings.map((opening) => opening.catch(() => undefined)))
     const entries = this.registry.forProvider(providerId)
     await Promise.all(
       entries.map((entry) =>

@@ -320,6 +320,58 @@ describe('ProviderHealthMonitor runtime rollup', () => {
     expect(ui('cursor')).toBe('failed')
   })
 
+  it('keeps a sign-in observed while an older probe was running', async () => {
+    const { monitor, probes } = build()
+    let answer!: (result: ProbeResult) => void
+    probes.answers.set(
+      'cursor',
+      () =>
+        new Promise<ProbeResult>((resolve) => {
+          answer = resolve
+        }),
+    )
+    const before = monitor.refresh('cursor', 'interval')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    monitor.observeAuthenticated('cursor', 'oauth-personal')
+    // The user's refresh joins the probe already running.
+    const joined = monitor.refresh('cursor', 'user')
+    expect(probes.countFor('cursor')).toBe(1)
+    answer({ ...HEALTHY, authenticated: false, authError: 'not signed in' })
+    await before
+    await joined
+    const health = monitor.health('cursor')
+    expect(health.auth.state).toBe('authenticated')
+    expect(health.runtime.state).not.toBe('failed')
+    expect(health.install.state).toBe('installed')
+
+    // A probe that starts after the sign-in is believed again.
+    probes.answers.set('cursor', async () => ({
+      ...HEALTHY,
+      authenticated: false,
+      authError: 'revoked',
+    }))
+    await monitor.refresh('cursor', 'user')
+    expect(monitor.health('cursor').auth.state).toBe('unauthenticated')
+  })
+
+  it('keeps a sign-out observed while an older probe was running', async () => {
+    const { monitor, probes } = build()
+    let answer!: (result: ProbeResult) => void
+    probes.answers.set(
+      'cursor',
+      () =>
+        new Promise<ProbeResult>((resolve) => {
+          answer = resolve
+        }),
+    )
+    const before = monitor.refresh('cursor', 'interval')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    monitor.observeAuthRequired('cursor', 'signed out')
+    answer(HEALTHY)
+    await before
+    expect(monitor.health('cursor').auth.state).toBe('unauthenticated')
+  })
+
   it('clears a "not signed in" failure when a sign-in is observed, and only that', () => {
     const { monitor } = build()
     // A session ran, then the next one found the sign-in gone (or it was

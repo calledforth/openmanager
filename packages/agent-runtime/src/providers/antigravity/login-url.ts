@@ -103,7 +103,13 @@ export function parseAntigravityAuthorizationUrl(
     // A privileged port would mean something other than the CLI is listening.
     if (!Number.isInteger(port) || port < 1_024 || port > 65_535) return undefined
   }
-  return { authorizationUrl: candidate, redirectUri, state, kind }
+  // The normalized form is what goes out: it is the URL every check above
+  // read, and the protocol takes only links that start exactly with Google's
+  // (an upper-case host or an explicit :443 is the same page, spelled so the
+  // schema would refuse it).
+  const authorizationUrl = url.href
+  if (!authorizationUrl.startsWith(ANTIGRAVITY_GOOGLE_AUTH_PREFIX)) return undefined
+  return { authorizationUrl, redirectUri, state, kind }
 }
 
 /** Try both redirect kinds: the ACP prefix can carry

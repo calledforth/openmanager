@@ -711,7 +711,6 @@ export class AntigravityAuthController {
     binaryPath: string,
     baseEnv: NodeJS.ProcessEnv,
   ): Promise<void> {
-    const cwd = await mkdtemp(join(this.tempDir, 'openmanager-antigravity-logout-'))
     const env = antigravityLoginEnv({ baseEnv, geminiDir })
     const spec = antigravitySpawnCommand(
       binaryPath,
@@ -719,6 +718,8 @@ export class AntigravityAuthController {
       this.platform,
       env,
     )
+    // After the command is built: a command that cannot be leaves no folder.
+    const cwd = await mkdtemp(join(this.tempDir, 'openmanager-antigravity-logout-'))
     let lifecycle: ChildProcessLifecycle | undefined
     let timer: NodeJS.Timeout | undefined
     try {
@@ -865,14 +866,16 @@ class LoginFlow implements AntigravityLogin {
    * controller has registered the flow before any event can finish it. */
   begin(): void {
     const { options } = this
-    const spec = antigravitySpawnCommand(
-      options.binaryPath,
-      [...antigravityAcpArgs(options.geminiDir), '--login'],
-      options.platform,
-      options.env,
-    )
     let child: AntigravityChildProcess
+    // Building the command can throw too (a path cmd.exe cannot be given):
+    // inside the try, so the flow fails and releases the profile.
     try {
+      const spec = antigravitySpawnCommand(
+        options.binaryPath,
+        [...antigravityAcpArgs(options.geminiDir), '--login'],
+        options.platform,
+        options.env,
+      )
       child = options.spawn(spec.command, spec.args, {
         cwd: options.cwd,
         env: options.env,

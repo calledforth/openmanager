@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ProviderAuthStateSchema } from '@openmanager/protocol'
 import {
   ANTIGRAVITY_ACP_AUTH_PREFIX,
   AntigravityLineSplitter,
@@ -94,6 +95,31 @@ describe('parseAntigravityAuthorizationUrl', () => {
     ]
     for (const candidate of invalid) {
       expect(parseAntigravityAuthorizationUrl(candidate, 'code'), candidate).toBeUndefined()
+    }
+  })
+
+  it('hands on the normalized link, which the protocol takes as it is', () => {
+    for (const spelling of [
+      RECORDED_AUTHORIZATION_URL.replace('accounts.google.com', 'ACCOUNTS.Google.COM'),
+      RECORDED_AUTHORIZATION_URL.replace('accounts.google.com/', 'accounts.google.com:443/'),
+      RECORDED_AUTHORIZATION_URL.replace('https:', 'HTTPS:'),
+    ]) {
+      const request = parseAntigravityAuthorizationUrl(spelling, 'code')
+      expect(request?.authorizationUrl, spelling).toBe(RECORDED_AUTHORIZATION_URL)
+      expect(
+        ProviderAuthStateSchema.safeParse({
+          providerId: 'antigravity',
+          flowId: 'f',
+          phase: 'waiting_for_code',
+          authorizationUrl: request!.authorizationUrl,
+          redirectKind: 'code',
+          message: null,
+          detail: null,
+          deadline: null,
+          ownedByYou: true,
+          signedIn: false,
+        }).success,
+      ).toBe(true)
     }
   })
 

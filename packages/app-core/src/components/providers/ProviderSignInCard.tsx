@@ -50,7 +50,10 @@ function ProviderSignInCardBody({
     flowId: null,
     code: '',
   })
-  const [confirmingSignOut, setConfirmingSignOut] = useState(false)
+  // The question "Sign out?" belongs to the moment it was asked: once the
+  // sign-in changes (or sign-out stops being offered) it is not asked again
+  // by itself when sign-out comes back.
+  const [confirmingAt, setConfirmingAt] = useState<string | null>(null)
   // A code typed for one sign-in is never offered to the next.
   const flowId = signIn.state?.flowId ?? null
   const code = typed.flowId === flowId ? typed.code : ''
@@ -60,6 +63,9 @@ function ProviderSignInCardBody({
     healthAuth: signIn.healthAuth,
     readError: signIn.readError,
   })
+  const moment = `${signIn.state?.flowId ?? ''}|${signIn.state?.phase ?? ''}|${String(signIn.state?.signedIn)}|${String(view.canSignOut)}`
+  const confirmingSignOut = view.canSignOut && confirmingAt === moment
+  const setConfirmingSignOut = (asking: boolean) => setConfirmingAt(asking ? moment : null)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
