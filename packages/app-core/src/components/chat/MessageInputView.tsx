@@ -184,7 +184,7 @@ function AccessControl({
           value={isPlan ? undefined : level.id}
           onSelect={(optionId) => onChange(optionId)}
           disabled={disabled}
-          minWidth={260}
+          minWidth={320}
           maxHeight={320}
           aria-label="Access"
           trigger={({ ref, open, toggle, disabled: isDisabled }) => (

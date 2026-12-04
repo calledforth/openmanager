@@ -108,12 +108,12 @@ const SAMPLES: Record<string, SampleProvider> = {
       {
         id: 'auto',
         name: 'Auto',
-        description: 'A reviewer model approves or blocks each action for you.',
+        description: 'A reviewer model approves or blocks each action.',
       },
       {
         id: 'accept-edits',
         name: 'Accept edits',
-        description: 'Edits in the project go through; anything riskier asks first.',
+        description: 'Project edits go through; riskier actions ask.',
       },
       { id: 'supervised', name: 'Ask first', description: 'Asks before edits and commands.' },
       { id: 'plan', name: 'Plan', description: 'Reads and proposes a plan. Changes nothing.' },
@@ -153,12 +153,12 @@ const SAMPLES: Record<string, SampleProvider> = {
       {
         id: 'auto',
         name: 'Auto',
-        description: 'A reviewer model approves or blocks each action for you.',
+        description: 'A reviewer model approves or blocks each action.',
       },
       {
         id: 'accept-edits',
         name: 'Accept edits',
-        description: 'Edits in the project go through; anything riskier asks first.',
+        description: 'Project edits go through; riskier actions ask.',
       },
       { id: 'supervised', name: 'Ask first', description: 'Asks before edits and commands.' },
     ],

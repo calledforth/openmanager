@@ -36,11 +36,11 @@ const ACCESS_MODE_DETAIL: Record<AccessModeId, { displayName: string; descriptio
   },
   auto: {
     displayName: 'Auto',
-    description: 'A reviewer model approves or blocks each action for you.',
+    description: 'A reviewer model approves or blocks each action.',
   },
   'accept-edits': {
     displayName: 'Accept edits',
-    description: 'Edits in the project go through; anything riskier asks first.',
+    description: 'Project edits go through; riskier actions ask.',
   },
   supervised: {
     displayName: 'Ask first',
