@@ -18,6 +18,7 @@ import type { AcpFormQuestionAdapter } from '../backends/acp/elicitation.js'
 import type { ExtensionHandlers, SubtaskAdapter } from '../backends/acp/extensions.js'
 import type { HostDeps } from '../host.js'
 import type { ProbeResult } from '../session/ProbeRuntime.js'
+import type { AcpAccessModes } from '../session/access-modes.js'
 import type { RuntimeTimeouts } from '../session/constants.js'
 import type { AuthRequiredPredicate } from '../session/wire.js'
 import { findOnPath } from './acp-launch.js'
@@ -379,15 +380,11 @@ export type AcpProviderConfig = ProviderConfigBase & {
     initialize: Record<string, unknown>,
     instructions: string,
   ) => Record<string, unknown> | undefined
-  /** Modes the host offers that the agent itself does not: each runs the
-   * agent in `agentMode`, and the runtime allows every permission request
-   * the agent raises (never a question it asks). Listed beside the agent's
-   * own modes. Anything narrower than "allow all" is left to the agent's own
-   * modes, which know what they touch. */
-  emulatedModes?: Record<
-    string,
-    { displayName: string; description?: string; agentMode: string; approve: 'all' }
-  >
+  /** The shared access levels as this agent runs them (`AcpAccessModes`):
+   * the mode control shows these, plus the agent's own plan, in place of
+   * the agent's own modes. Every session starts in the default level unless
+   * it asks for another. Absent: the agent's own modes, as it lists them. */
+  access?: AcpAccessModes
   /** How cancelling a turn behaves. `awaitPromptMs`: after `session/cancel`,
    * wait this long for the prompt to answer, then replace the process, for
    * an agent known to sometimes keep a cancelled turn running. */

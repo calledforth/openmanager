@@ -75,7 +75,14 @@ async function session(opts: { yolo?: boolean } = {}) {
   }
   const connections = new FakeConnectionFactory(wire)
   const runtime = new AcpSessionRuntimeImpl(
-    { threadId: 't', workspaceId: 'w', cwd, providerId: 'antigravity' },
+    {
+      threadId: 't',
+      workspaceId: 'w',
+      cwd,
+      providerId: 'antigravity',
+      // Ask first: what is not the host's own tool must reach the user.
+      desiredConfig: { modeId: 'supervised' },
+    },
     {
       config: antigravity,
       host: { log: vi.fn(), onSessionTitle: vi.fn(), stateDir, agentTools: tools() },
@@ -86,7 +93,7 @@ async function session(opts: { yolo?: boolean } = {}) {
   )
   runtime.events((event) => events.push(event))
   await runtime.start()
-  if (opts.yolo) await runtime.setMode('yolo')
+  if (opts.yolo) await runtime.setMode('full-access')
   void runtime
     .prompt({ prompt: { text: 'go', blocks: [{ type: 'text', text: 'go' }] } })
     .catch(() => undefined)

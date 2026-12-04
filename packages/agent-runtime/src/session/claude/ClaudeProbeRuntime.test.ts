@@ -153,21 +153,22 @@ describe('ClaudeProbeRuntime modes', () => {
 
     const result = await probe.probe()
 
-    // The CLI's `default` is not offered: it asks before every tool.
+    // The four shared access levels, most access first, then plan.
     expect(result.modes?.availableModes?.map((mode) => mode.id)).toEqual([
-      'bypassPermissions',
-      'acceptEdits',
-      'plan',
+      'full-access',
       'auto',
-      'dontAsk',
+      'accept-edits',
+      'supervised',
+      'plan',
     ])
-    // Bypass leads: the composer falls back to the head of this list whenever
-    // it has no better answer, and it is the mode a new session starts in.
+    // Full access leads: the composer falls back to the head of this list
+    // whenever it has no better answer, and it is the mode a new session
+    // starts in.
     expect(result.modes?.availableModes?.[0]).toMatchObject({
-      id: 'bypassPermissions',
-      displayName: 'Bypass permissions',
+      id: 'full-access',
+      displayName: 'Full access',
     })
-    expect(result.modes?.currentModeId).toBe('bypassPermissions')
+    expect(result.modes?.currentModeId).toBe('full-access')
     await probe.dispose()
   })
 
@@ -177,9 +178,11 @@ describe('ClaudeProbeRuntime modes', () => {
     const result = await probe.probe()
     const byId = new Map(result.modes?.availableModes?.map((mode) => [mode.id, mode]))
 
-    // "dontAsk" reads as "allow everything" and means the opposite.
-    expect(byId.get('dontAsk')?.description).toMatch(/denies/i)
-    expect(byId.get('bypassPermissions')?.description).toMatch(/without asking/i)
+    // "dontAsk" reads as "allow everything" and means the opposite: not
+    // offered at all.
+    expect(byId.has('dontAsk')).toBe(false)
+    expect(byId.get('full-access')?.description).toMatch(/without asking/i)
+    expect(byId.get('supervised')?.displayName).toBe('Ask first')
     expect([...byId.values()].every((mode) => !!mode.description)).toBe(true)
     await probe.dispose()
   })

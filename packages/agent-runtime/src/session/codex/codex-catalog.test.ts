@@ -232,7 +232,7 @@ describe('codexPolicy', () => {
         allowedApprovalsReviewers: ['user'],
       }),
     })
-    expect(policy.blockedModes?.map((block) => block.id)).toEqual(['auto', 'full-access'])
+    expect(policy.blockedModes?.map((block) => block.id)).toEqual(['full-access', 'auto'])
     expect(policy.blockedModes?.[0]?.reason).toMatch(/administrator/)
   })
 

@@ -100,16 +100,25 @@ const CODEX_POLICY = 'Not allowed by a Codex policy your administrator manages.'
 const SAMPLES: Record<string, SampleProvider> = {
   claude: {
     modes: [
-      { id: 'default', name: 'Default', description: 'Asks before anything dangerous.' },
-      { id: 'acceptEdits', name: 'Accept edits' },
-      { id: 'plan', name: 'Plan', description: 'Explores and proposes a plan. Runs no tools.' },
       {
-        id: 'bypassPermissions',
-        name: 'Bypass permissions',
-        description: 'Runs every tool without asking.',
+        id: 'full-access',
+        name: 'Full access',
+        description: 'Runs every command and edit without asking.',
       },
+      {
+        id: 'auto',
+        name: 'Auto',
+        description: 'A reviewer model approves or blocks each action for you.',
+      },
+      {
+        id: 'accept-edits',
+        name: 'Accept edits',
+        description: 'Edits in the project go through; anything riskier asks first.',
+      },
+      { id: 'supervised', name: 'Ask first', description: 'Asks before edits and commands.' },
+      { id: 'plan', name: 'Plan', description: 'Reads and proposes a plan. Changes nothing.' },
     ],
-    mode: 'bypassPermissions',
+    mode: 'full-access',
     // Claude's bare level ids, as its catalog sends them.
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map((id) => ({ id, name: id })),
     effort: 'high',
@@ -136,26 +145,22 @@ const SAMPLES: Record<string, SampleProvider> = {
   codex: {
     modes: [
       {
-        id: 'supervised',
-        name: 'Supervised',
-        description: 'Read-only sandbox. Asks before running anything it does not trust.',
-      },
-      {
-        id: 'auto-accept-edits',
-        name: 'Auto-accept edits',
-        description: 'Edits inside the workspace go through. Anything that leaves asks.',
+        id: 'full-access',
+        name: 'Full access',
+        description: 'Runs every command and edit without asking.',
+        disabledReason: CODEX_POLICY,
       },
       {
         id: 'auto',
         name: 'Auto',
-        description: 'A reviewer agent answers what would ask you.',
+        description: 'A reviewer model approves or blocks each action for you.',
       },
       {
-        id: 'full-access',
-        name: 'Full access',
-        description: 'No sandbox and no approvals. Use with care.',
-        disabledReason: CODEX_POLICY,
+        id: 'accept-edits',
+        name: 'Accept edits',
+        description: 'Edits in the project go through; anything riskier asks first.',
       },
+      { id: 'supervised', name: 'Ask first', description: 'Asks before edits and commands.' },
     ],
     mode: 'auto',
     efforts: [

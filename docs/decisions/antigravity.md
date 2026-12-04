@@ -197,16 +197,16 @@ isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs`
   that replay anyway, so it is only time spent. Resume reopens silently. `reopen: 'resume'` is used
   only when `sessionCapabilities.resume` is advertised, else load. A resume answered "session not
   found" falls back to a new session exactly as load did.
-- **Modes.** agy's own modes over ACP are `default`, `accept-edits` ("Approve file edits in the
-  workspace without asking") and `plan`, plus `auto` where its CLI offers Auto, listed as session
-  modes and as a `mode` config option. They are offered as they are: accept-edits is agy's own,
-  and agy decides what stays in the workspace. agy has nothing that allows everything, so **Full
-  access** (`yolo`) is an `emulatedModes` entry: agy runs `default`, the composer shows Full
-  access, and the runtime allows every permission request agy raises. Never a question agy asks
-  the user (below), and an agent-initiated switch to another mode (plan) ends the emulation,
-  whichever way agy reports it: `current_mode_update`, a `config_option_update` whose mode
-  option has moved, or a current-value change noted on the mode option (one helper,
-  `noteAgentMode`). When the runtime answers a request itself (Full access, host tools) it selects
+- **Modes.** agy's own modes over ACP are `default`, `accept-edits` and `plan`, plus `auto` where
+  its CLI offers Auto. The composer shows the shared access levels instead (`access` in the
+  provider config, `session/access-modes.ts`): **Full access** runs agy's `default` and the
+  runtime allows every permission request agy raises; Auto, Accept edits and Ask first run agy's
+  `auto`, `accept-edits` and `default` and leave agy's own prompts to the user. A level whose agy
+  mode the session does not list (Auto, where the CLI has none) is not offered; `plan` is offered
+  as itself. A session starts in Full access unless it names another level. A question agy asks
+  the user (below) is never answered for them, and an agent-initiated switch to another mode
+  (plan) suspends the level's approvals until agy is back on the level's own mode, whichever way
+  agy reports it. When the runtime answers a request itself (Full access, host tools) it selects
   `allow_once` only; with none offered the user is asked, so nothing it approves outlives the call.
   Picking `allow_always` instead is a per-provider opt-in (`quirks.autoAllowAlways`), which only
   Cursor sets, keeping its host-tool approvals as they were. An
@@ -532,8 +532,8 @@ asked for that title and prompt (a prompt agy's payload cut to its tail
 still matches, `sameToolText`), else one whose input it has not seen, else
 the only open call unless it plainly named another title; never one that
 already ended (refused, failed).
-A spawned Antigravity child starts with no mode of its own, in agy's
-`default`, where it asks; it is never given its parent's mode. A child of
+A spawned Antigravity child starts with no mode of its own, so in Full
+access, where nothing asks; it is never given its parent's mode. A child of
 ours that ends its turn while subagents of agy's own it started run on is
 not done (the provider's `subtasks.detached`, read by the host): its card
 stays running ("Waiting on N of its own subagents", counting only those it

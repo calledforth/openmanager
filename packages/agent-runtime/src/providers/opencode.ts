@@ -149,6 +149,14 @@ export const opencode: AcpProviderConfig = {
   quirks: { suppressPlanUpdates: true, nativeQuestions: 'opencode' },
   allowHostTools: opencodeAllowHostTools,
   instructionsEnv: opencodeInstructionsEnv,
+  // OpenCode's modes are its primary agents, build and plan. The levels all
+  // run in build, with the host answering what its permission rules ask as
+  // far as the level goes. It has no reviewer of its own, so there is no Auto.
+  access: {
+    'full-access': { agentMode: 'build', approve: 'all' },
+    'accept-edits': { agentMode: 'build', approve: 'edits' },
+    supervised: { agentMode: 'build', approve: 'none' },
+  },
   capabilities: {
     canSetModel: true,
     canSetMode: true,

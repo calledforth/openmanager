@@ -398,8 +398,11 @@ export function createComposerService(
         ? { availableModels: relistedModels(listed, current?.availableModels) }
         : {}),
       // No probe can ask an ACP agent for its modes, so a probe's answer only
-      // ever fills a gap here.
-      ...(current?.availableModes === undefined ? modePatch(catalog.modes) : {}),
+      // ever fills a gap here, or replaces a list remembered from before the
+      // access levels were shared, whose ids no provider offers any more.
+      ...(current?.availableModes === undefined || hasLegacyModes(current.availableModes)
+        ? modePatch(catalog.modes)
+        : {}),
       // The mode a new session starts in, as the provider's own probe says:
       // a draft opens on it rather than on the first mode listed (Codex's
       // Auto-accept edits, not Supervised).
@@ -1032,6 +1035,16 @@ function promptCapabilitiesPatch(
     audio: capabilities.audio === true,
     embeddedContext: capabilities.embeddedContext === true,
   }
+}
+
+/** The mode ids every provider lists since the access levels were shared
+ * (`@agentpack/contract`'s `access.ts`, restated: the server reaches the
+ * contract only through the runtime's built types). */
+const CURRENT_MODE_IDS = new Set(['full-access', 'auto', 'accept-edits', 'supervised', 'plan'])
+
+/** A remembered mode list from before the access levels were shared. */
+function hasLegacyModes(modes: ReadonlyArray<{ id: string }>): boolean {
+  return modes.some((mode) => !CURRENT_MODE_IDS.has(mode.id))
 }
 
 function modePatch(

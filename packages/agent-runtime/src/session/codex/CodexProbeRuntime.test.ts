@@ -90,14 +90,16 @@ describe('CodexProbeRuntime', () => {
     })
     expect(result.models?.availableModels?.[1]?.supportsImageInput).toBe(false)
     expect(result.policy?.blockedModes?.map((block) => block.id)).toEqual(['full-access'])
-    // Access is the mode control, starting in Auto-accept edits; no plan mode.
+    // Access is the mode control, most access first; no plan mode. Full
+    // access is the default, but this policy rules it out, so a new thread
+    // starts in the most access it allows.
     expect(result.modes?.availableModes?.map((mode) => mode.id)).toEqual([
-      'supervised',
-      'auto-accept-edits',
-      'auto',
       'full-access',
+      'auto',
+      'accept-edits',
+      'supervised',
     ])
-    expect(result.modes?.currentModeId).toBe('auto-accept-edits')
+    expect(result.modes?.currentModeId).toBe('auto')
     expect(events.map((e) => e.event)).toEqual(['process_spawned', 'initialized'])
   })
 

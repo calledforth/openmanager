@@ -1,9 +1,16 @@
-import type { ModeListing, ModeOption } from '@agentpack/contract'
+import {
+  accessModeOptions,
+  normalizeModeId,
+  type AccessModeId,
+  type ModeListing,
+  type ModeOption,
+} from '@agentpack/contract'
 import type { v2 } from '@openmanager/codex-app-server-protocol'
 
-/** The Access presets (docs/decisions/codex-app-server.md, "Access presets").
+/** The Access presets (docs/decisions/codex-app-server.md, "Access presets"):
+ * the shared access levels, each as Codex's sandbox and approval settings.
  * Codex's mode control in openmanager; there is no Codex plan mode. */
-export type CodexAccessPreset = 'supervised' | 'auto-accept-edits' | 'auto' | 'full-access'
+export type CodexAccessPreset = AccessModeId
 
 export type CodexAccess = {
   approvalPolicy: v2.AskForApproval
@@ -32,7 +39,7 @@ export function codexAccess(preset: CodexAccessPreset): CodexAccess {
         sandbox: 'read-only',
         sandboxPolicy: { type: 'readOnly', networkAccess: false },
       }
-    case 'auto-accept-edits':
+    case 'accept-edits':
       return {
         approvalPolicy: 'on-request',
         approvalsReviewer: 'user',
@@ -56,51 +63,36 @@ export function codexAccess(preset: CodexAccessPreset): CodexAccess {
   }
 }
 
-/** Auto-accept edits everywhere the sandbox works. Native Windows gets Full
- * access until its sandbox does (CAL-273): the Windows sandbox runs commands
- * as a separate user, which breaks Git and `%TEMP%` in ways that look like
- * Codex bugs. */
+/** Full access, on every platform: a thread that stops to ask stalls every
+ * agent nobody is watching (a `spawn_agent` child, a scheduled prompt), and
+ * on native Windows the sandbox is not usable anyway (CAL-273). The platform
+ * is kept as a parameter so a sandboxed default can come back per platform. */
 export function defaultCodexAccessPreset(
-  platform: NodeJS.Platform = process.platform,
+  _platform: NodeJS.Platform = process.platform,
 ): CodexAccessPreset {
-  return platform === 'win32' ? 'full-access' : 'auto-accept-edits'
+  return 'full-access'
 }
 
-/** The presets in the order the composer lists them, least access first. */
+/** The presets in the order the composer lists them, most access first. */
 export const CODEX_ACCESS_PRESETS: readonly CodexAccessPreset[] = [
-  'supervised',
-  'auto-accept-edits',
-  'auto',
   'full-access',
+  'auto',
+  'accept-edits',
+  'supervised',
 ]
 
 /** The presets as the composer's Access control shows them. */
-export const CODEX_ACCESS_MODES: readonly ModeOption[] = [
-  {
-    id: 'supervised',
-    displayName: 'Supervised',
-    description: 'Read-only sandbox. Asks before running anything it does not trust.',
-  },
-  {
-    id: 'auto-accept-edits',
-    displayName: 'Auto-accept edits',
-    description: 'Edits inside the workspace go through. Anything that leaves the sandbox asks.',
-  },
-  {
-    id: 'auto',
-    displayName: 'Auto',
-    description:
-      'Sandboxed like Auto-accept edits, but a reviewer agent answers what would ask you.',
-  },
-  {
-    id: 'full-access',
-    displayName: 'Full access',
-    description: 'No sandbox and no approvals. Use with care.',
-  },
-]
+export const CODEX_ACCESS_MODES: readonly ModeOption[] = accessModeOptions(CODEX_ACCESS_PRESETS)
 
 export function isCodexAccessPreset(value: string | undefined): value is CodexAccessPreset {
   return (CODEX_ACCESS_PRESETS as readonly string[]).includes(value ?? '')
+}
+
+/** A mode id as a preset, reading ids remembered from before the levels
+ * were shared (`auto-accept-edits`). */
+export function codexAccessPresetFor(value: string | undefined): CodexAccessPreset | undefined {
+  const normalized = normalizeModeId(value)
+  return isCodexAccessPreset(normalized) ? normalized : undefined
 }
 
 /** The Access control's listing, with `current` in force. */

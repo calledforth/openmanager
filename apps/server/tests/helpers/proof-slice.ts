@@ -133,12 +133,26 @@ export function gatedSecondPrompt(options: {
   }
 }
 
-/** Single prompt that emits `prefix`, waits, then optionally `suffix`. */
-export function gatedFirstPrompt(options: { prefix: string; suffix: string }) {
+/** Cursor's own modes, for a stub whose session must be put in a level. */
+const CURSOR_MODES = {
+  currentModeId: 'agent',
+  availableModes: [
+    { id: 'agent', name: 'Agent' },
+    { id: 'plan', name: 'Plan' },
+  ],
+}
+
+/** Single prompt that emits `prefix`, waits, then optionally `suffix`.
+ * `modes`: the session lists Cursor's modes, so it can be put in a level. */
+export function gatedFirstPrompt(options: { prefix: string; suffix: string; modes?: boolean }) {
   let release!: () => void
   const connections = new FakeConnectionFactory({
     initialize: async () => ({ protocolVersion: 1, authMethods: [] }),
-    newSession: async () => ({ sessionId: 'stub-session' }),
+    newSession: async () => ({
+      sessionId: 'stub-session',
+      ...(options.modes ? { modes: CURSOR_MODES } : {}),
+    }),
+    setSessionMode: async () => ({}),
     prompt: async (params) => {
       const sessionId = promptSessionId(params)
       await emitChunk(connections, sessionId, options.prefix)

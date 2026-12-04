@@ -8,6 +8,7 @@ import {
   collectThreadRecords,
   connectProtocol,
   handshake,
+  nextResponse,
   replay,
   startProtocolHost,
   subscribe,
@@ -25,7 +26,7 @@ describe.each(['permission', 'question', 'plan'] as const)('%s settlement broadc
   it.each(['answered', 'timeout', 'tool-cancelled', 'session-closed'] as const)(
     'clears both subscribers on %s and gives late subscribers the current pending set',
     async (settlement) => {
-      const stub = gatedFirstPrompt({ prefix: 'Waiting', suffix: '' })
+      const stub = gatedFirstPrompt({ prefix: 'Waiting', suffix: '', modes: true })
       let workspaceRoot = ''
       const host = await startProtocolHost({
         runtimeOptions: {
@@ -58,6 +59,12 @@ describe.each(['permission', 'question', 'plan'] as const)('%s settlement broadc
         ...target,
       }
       const firstSubscription = await subscribe(first, scope)
+      // Ask first: a session in the default Full access is never asked.
+      const askFirst = first.command('composer.mode.set', {
+        sessionId: target.sessionId,
+        modeId: 'supervised',
+      })
+      expect(await nextResponse(first, askFirst)).toMatchObject({ type: 'response' })
       await expectCommand(first, 'turn.send', { ...target, text: 'Ask me' }, 'send')
       await collectThreadRecords(first, firstSubscription, (records) =>
         records.some((record) => record.event.name === 'message.delta'),

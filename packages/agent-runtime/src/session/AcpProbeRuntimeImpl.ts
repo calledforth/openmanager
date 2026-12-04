@@ -1,4 +1,6 @@
 import type * as acp from '@agentclientprotocol/sdk'
+import { DEFAULT_ACCESS_MODE } from '@agentpack/contract'
+import { presentAccessModes, probeAccessModes } from './access-modes.js'
 import type {
   AuthMethod,
   ModelListing,
@@ -240,6 +242,19 @@ export class AcpProbeRuntimeImpl implements ProbeRuntime {
    * how it may be asked is not asked: it answers empty, which every caller
    * reads as "could not say". */
   async listModels(cwd: string): Promise<ModelCatalogListing> {
+    const listing = await this.listCatalog(cwd)
+    // An agent on the shared access levels answers them, in the host's terms,
+    // with the default in force: a draft opens on it before any session has
+    // run. A session's own listing read on the way is presented the same way.
+    const access = this.deps.config.access
+    if (!access) return listing
+    const modes = listing.modes
+      ? presentAccessModes(access, DEFAULT_ACCESS_MODE, listing.modes)
+      : probeAccessModes(access)
+    return { ...listing, ...(modes ? { modes } : {}) }
+  }
+
+  private async listCatalog(cwd: string): Promise<ModelCatalogListing> {
     const source = this.deps.config.models?.catalog
     if (!source) return {}
     if (source.via === 'cli') {

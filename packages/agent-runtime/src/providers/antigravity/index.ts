@@ -210,17 +210,15 @@ export const antigravity: AcpProviderConfig = {
     antigravityAppendsSystemPrompt(initialize)
       ? { antigravity: { systemPrompt: { append: instructions } } }
       : undefined,
-  // agy's own modes over ACP are default, accept-edits (edits inside the
-  // workspace without asking) and plan, plus auto where its CLI offers Auto.
-  // It has no "allow everything": Full access runs as default, and the
+  // agy's own modes over ACP are default (asks), accept-edits (edits inside
+  // the workspace without asking) and plan, plus auto where its CLI offers
+  // Auto. It has no "allow everything": Full access runs as default, and the
   // runtime allows what agy asks (never a question it puts to the user).
-  emulatedModes: {
-    yolo: {
-      displayName: 'Full access',
-      description: 'Everything runs without asking.',
-      agentMode: 'default',
-      approve: 'all',
-    },
+  access: {
+    'full-access': { agentMode: 'default', approve: 'all' },
+    auto: { agentMode: 'auto', approve: 'none' },
+    'accept-edits': { agentMode: 'accept-edits', approve: 'none' },
+    supervised: { agentMode: 'default', approve: 'none' },
   },
   cancel: { awaitPromptMs: 10_000 },
   health: { via: 'cli', check: checkAntigravityVersion },

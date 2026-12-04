@@ -16,7 +16,12 @@ import {
   CODEX_SIGNED_OUT_MESSAGE,
   codexAccountLabel,
 } from './codex-account.js'
-import { codexModeListing, defaultCodexAccessPreset } from './codex-access.js'
+import {
+  CODEX_ACCESS_PRESETS,
+  codexModeListing,
+  defaultCodexAccessPreset,
+  type CodexAccessPreset,
+} from './codex-access.js'
 import { codexModelListing, codexPolicy } from './codex-catalog.js'
 import { codexUsageReading } from './codex-usage-limits.js'
 import type { CodexHandshake } from './CodexAppServerClient.js'
@@ -73,6 +78,15 @@ export class CodexProbeRuntime implements ProbeRuntime {
    * `CodexVersionUnsupportedError` for a CLI too old to run,
    * `AuthRequiredError` when signed out, and the process's own error for a
    * CLI that runs but is unusable. Memoised. */
+  /** The preset a new thread opens in, as a thread does it: the default
+   * unless the policy rules it out, then the first preset it allows. */
+  private startingPreset(policy: ReturnType<typeof codexPolicy> | undefined): CodexAccessPreset {
+    const blocked = new Set(policy?.blockedModes?.map((mode) => mode.id))
+    const fallback = defaultCodexAccessPreset(this.deps.platform)
+    if (!blocked.has(fallback)) return fallback
+    return CODEX_ACCESS_PRESETS.find((preset) => !blocked.has(preset)) ?? fallback
+  }
+
   probe(): Promise<ProbeResult> {
     if (this.result) return Promise.resolve(this.result)
     this.inFlight ??= this.run().finally(() => {
@@ -137,8 +151,8 @@ export class CodexProbeRuntime implements ProbeRuntime {
       loadSessionAdvertised: this.deps.config.capabilities.canLoadSession,
       models,
       // Access is Codex's mode control: the presets, with the one a new
-      // session starts in.
-      modes: codexModeListing(defaultCodexAccessPreset(this.deps.platform)),
+      // session starts in: the default, or the most access the policy allows.
+      modes: codexModeListing(this.startingPreset(policy)),
       ...(policy ? { policy } : {}),
     }
     this.emit(
