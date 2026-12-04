@@ -188,8 +188,8 @@ describe('composer service commands', () => {
           currentModelId: 'opus',
         },
         modes: {
-          availableModes: [{ id: 'plan', displayName: 'Plan' }],
-          currentModeId: 'plan',
+          availableModes: [{ id: 'supervised', displayName: 'Ask first' }],
+          currentModeId: 'supervised',
         },
       },
     })
@@ -222,9 +222,9 @@ describe('composer service commands', () => {
             profile: {
               providerId: 'cursor',
               availableModels: [{ modelId: 'opus', name: 'Opus' }],
-              availableModes: [{ id: 'plan', name: 'Plan' }],
+              availableModes: [{ id: 'supervised', name: 'Ask first' }],
               defaultModelId: 'opus',
-              defaultModeId: 'plan',
+              defaultModeId: 'supervised',
             },
           },
         ],

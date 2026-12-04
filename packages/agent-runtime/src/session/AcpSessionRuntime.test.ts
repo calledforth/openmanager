@@ -640,7 +640,7 @@ describe('AcpSessionRuntime model and config', () => {
         currentValue: 'build',
         options: [
           { value: 'build', name: 'Build' },
-          { value: 'plan', name: 'Plan' },
+          { value: 'review', name: 'Review' },
         ],
       },
     ]
@@ -653,15 +653,18 @@ describe('AcpSessionRuntime model and config', () => {
     })
     const request = vi.fn(async () => ({}))
     const setSessionMode = vi.fn(async () => ({}))
-    const { runtime, events } = await started({
-      newSession: async () => ({ sessionId: 'session-1', configOptions }),
-      setSessionConfigOption,
-      request,
-      setSessionMode,
-    })
+    const { runtime, events } = await started(
+      {
+        newSession: async () => ({ sessionId: 'session-1', configOptions }),
+        setSessionConfigOption,
+        request,
+        setSessionMode,
+      },
+      OWN_MODES,
+    )
 
     await runtime.setModel('provider/model-b')
-    await runtime.setMode('plan')
+    await runtime.setMode('review')
 
     expect(setSessionConfigOption).toHaveBeenNthCalledWith(1, {
       sessionId: 'session-1',
@@ -671,7 +674,7 @@ describe('AcpSessionRuntime model and config', () => {
     expect(setSessionConfigOption).toHaveBeenNthCalledWith(2, {
       sessionId: 'session-1',
       configId: 'workflow',
-      value: 'plan',
+      value: 'review',
     })
     expect(request).not.toHaveBeenCalled()
     expect(setSessionMode).not.toHaveBeenCalled()
@@ -679,7 +682,7 @@ describe('AcpSessionRuntime model and config', () => {
       currentModelId: 'provider/model-b',
     })
     expect(events.findLast((event) => event.event === 'current_mode_update')?.data).toMatchObject({
-      currentModeId: 'plan',
+      currentModeId: 'review',
     })
   })
 

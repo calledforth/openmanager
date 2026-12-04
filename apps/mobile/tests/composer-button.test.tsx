@@ -95,7 +95,7 @@ const CLAUDE = {
     availableModels: [{ modelId: 'opus', name: 'Opus' }],
     availableModes: [
       { id: 'default', name: 'Default' },
-      { id: 'plan', name: 'Plan' },
+      { id: 'acceptEdits', name: 'Accept edits' },
     ],
     updatedAt: 1_700_000_000_000,
   },

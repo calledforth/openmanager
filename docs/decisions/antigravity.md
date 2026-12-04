@@ -202,8 +202,8 @@ isolation) less `DISPLAY`. Every path it touches comes from `antigravityAcpArgs`
   provider config, `session/access-modes.ts`): **Full access** runs agy's `default` and the
   runtime allows every permission request agy raises; Auto, Accept edits and Ask first run agy's
   `auto`, `accept-edits` and `default` and leave agy's own prompts to the user. A level whose agy
-  mode the session does not list (Auto, where the CLI has none) is not offered; `plan` is offered
-  as itself. A session starts in Full access unless it names another level. A question agy asks
+  mode the session does not list (Auto, where the CLI has none) is not offered, and neither is
+  `plan`: no provider's plan mode is. A session starts in Full access unless it names another level. A question agy asks
   the user (below) is never answered for them, and an agent-initiated switch to another mode
   (plan) suspends the level's approvals until agy is back on the level's own mode, whichever way
   agy reports it. When the runtime answers a request itself (Full access, host tools) it selects

@@ -7,12 +7,10 @@ import type { ModeOption } from './providers.js'
  * agent's session modes, with the host answering approvals where the agent
  * cannot), and lists only the levels it can run.
  *
- * Plan is not a level: an agent with a plan mode lists it beside these as
- * `plan`, and the composer shows it as its own Build/Plan toggle. */
+ * No provider's plan mode is offered: a mode id of `plan`, remembered from
+ * when it was, reads as no level at all, so the session runs in the
+ * default. */
 export type AccessModeId = 'full-access' | 'auto' | 'accept-edits' | 'supervised'
-
-/** The plan mode's id on every provider that has one. */
-export const PLAN_MODE_ID = 'plan'
 
 /** Most access first: the composer lists them in this order, and falls back
  * to the first whenever it has no better answer. */
@@ -48,11 +46,6 @@ const ACCESS_MODE_DETAIL: Record<AccessModeId, { displayName: string; descriptio
   },
 }
 
-const PLAN_MODE_DETAIL = {
-  displayName: 'Plan',
-  description: 'Reads and proposes a plan. Changes nothing.',
-}
-
 export function isAccessModeId(value: string | undefined): value is AccessModeId {
   return (ACCESS_MODE_IDS as readonly string[]).includes(value ?? '')
 }
@@ -62,19 +55,11 @@ export function accessModeOption(id: AccessModeId): ModeOption {
   return { id, ...ACCESS_MODE_DETAIL[id] }
 }
 
-export const PLAN_MODE_OPTION: ModeOption = { id: PLAN_MODE_ID, ...PLAN_MODE_DETAIL }
-
 /** The listing a provider offers: the levels it can run, in the standard
- * order, and plan after them when it has one. */
-export function accessModeOptions(
-  levels: Iterable<AccessModeId>,
-  { plan = false }: { plan?: boolean } = {},
-): ModeOption[] {
+ * order. */
+export function accessModeOptions(levels: Iterable<AccessModeId>): ModeOption[] {
   const offered = new Set(levels)
-  return [
-    ...ACCESS_MODE_IDS.filter((id) => offered.has(id)).map(accessModeOption),
-    ...(plan ? [PLAN_MODE_OPTION] : []),
-  ]
+  return ACCESS_MODE_IDS.filter((id) => offered.has(id)).map(accessModeOption)
 }
 
 /** Mode ids the providers used before the levels were shared, as a session,
@@ -90,10 +75,10 @@ const LEGACY_MODE_IDS: Record<string, AccessModeId> = {
   yolo: 'full-access',
 }
 
-/** A remembered mode id in today's terms: a level, `plan`, or undefined
- * when it names neither (a mode no provider offers any more). */
-export function normalizeModeId(modeId: string | undefined): string | undefined {
+/** A remembered mode id in today's terms: the level it names, or undefined
+ * when it names none (a mode no provider offers any more, such as `plan`). */
+export function normalizeModeId(modeId: string | undefined): AccessModeId | undefined {
   if (modeId === undefined) return undefined
-  if (isAccessModeId(modeId) || modeId === PLAN_MODE_ID) return modeId
+  if (isAccessModeId(modeId)) return modeId
   return LEGACY_MODE_IDS[modeId]
 }

@@ -6,7 +6,6 @@ import type * as acp from '@agentclientprotocol/sdk'
 import { RequestError } from '@agentclientprotocol/sdk'
 import {
   DEFAULT_ACCESS_MODE,
-  PLAN_MODE_ID,
   isAccessModeId,
   normalizeModeId,
   type AccessModeId,
@@ -590,17 +589,16 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   }
 
   /** A mode id as this runtime takes it. For an agent on the shared levels:
-   * a level it offers, or `plan`, in today's spelling; a level it does not
-   * offer is refused; anything else (an agent's own mode remembered from
-   * before the levels, a mode it no longer has) is the level the session is
-   * on, so a stale pick never leaves the session asking for everything. */
+   * a level it offers, in today's spelling; a level it does not offer is
+   * refused; anything else (an agent's own mode remembered from before the
+   * levels, a mode it no longer has, its plan mode) is the level the session
+   * is on, so a stale pick never leaves the session asking for everything. */
   private hostModeId(modeId: string): string {
     const access = this.config.access
     if (!access) return modeId
     const level = accessLevelOf(access, modeId)
     if (level) return level
     const normalized = normalizeModeId(modeId)
-    if (normalized === PLAN_MODE_ID) return PLAN_MODE_ID
     if (isAccessModeId(normalized))
       throw new Error(`${this.providerId} does not offer the access mode ${modeId}`)
     return this.accessLevel ?? DEFAULT_ACCESS_MODE

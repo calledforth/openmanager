@@ -298,7 +298,7 @@ const CLAUDE = {
     ],
     availableModes: [
       { id: 'default', name: 'Default' },
-      { id: 'plan', name: 'Plan' },
+      { id: 'acceptEdits', name: 'Accept edits' },
     ],
     defaultModelId: 'opus',
     defaultModeId: 'default',
@@ -312,7 +312,7 @@ const SEED: MockSeed = {
   providers: [CLAUDE],
   // The last-used picks the draft is seeded from, per project.
   composerPreferences: {
-    [ALPHA.workspaceId]: { claude: { modelId: 'sonnet', modeId: 'plan' } },
+    [ALPHA.workspaceId]: { claude: { modelId: 'sonnet', modeId: 'acceptEdits' } },
   },
   folders: { '/home/me': ['alpha', 'beta', 'gamma'], '/home/me/alpha': [], '/home/me/gamma': [] },
   home: '/home/me',
@@ -456,7 +456,7 @@ describe('a new session from the phone', () => {
     expect(probe.model.picks).toMatchObject({
       providerId: 'claude',
       modelLabel: 'Sonnet',
-      mode: { id: 'plan' },
+      mode: { id: 'acceptEdits' },
       lockedReason: null,
     })
     // Recents first, as the environment orders them.

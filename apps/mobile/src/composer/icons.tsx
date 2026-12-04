@@ -22,15 +22,6 @@ export function ModeGlyph({ size = 13, color }: GlyphProps) {
   )
 }
 
-/** Plan mode: three rules. */
-export function PlanGlyph({ size = 13, color }: GlyphProps) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24">
-      <Path d="M5 6h14M5 12h10M5 18h7" stroke={color} strokeWidth={2.2} strokeLinecap="round" />
-    </Svg>
-  )
-}
-
 /** A mode that asks for nothing: the bolt. */
 export function BypassGlyph({ size = 13, color }: GlyphProps) {
   return (
@@ -65,13 +56,21 @@ export function AutoGlyph({ size = 13, color }: GlyphProps) {
   )
 }
 
-/** Which glyph a mode takes: plan, Full access, Auto, Accept edits; Ask
- * first and anything else the hexagon. */
+/** Mode ids an older server still sends, as the level each one is. */
+const LEGACY_LEVELS: Record<string, string> = {
+  bypassPermissions: 'full-access',
+  yolo: 'full-access',
+  acceptEdits: 'accept-edits',
+  'auto-accept-edits': 'accept-edits',
+}
+
+/** Which glyph a mode takes: Full access, Auto, Accept edits; Ask first and
+ * anything else the hexagon. */
 export function ModeIcon({ modeId, size, color }: GlyphProps & { modeId: string }) {
-  if (modeId === 'plan') return <PlanGlyph size={size} color={color} />
-  if (modeId === 'full-access') return <BypassGlyph size={size} color={color} />
-  if (modeId === 'auto') return <AutoGlyph size={size} color={color} />
-  if (modeId === 'accept-edits') return <EditsGlyph size={size} color={color} />
+  const level = LEGACY_LEVELS[modeId] ?? modeId
+  if (level === 'full-access') return <BypassGlyph size={size} color={color} />
+  if (level === 'auto') return <AutoGlyph size={size} color={color} />
+  if (level === 'accept-edits') return <EditsGlyph size={size} color={color} />
   return <ModeGlyph size={size} color={color} />
 }
 

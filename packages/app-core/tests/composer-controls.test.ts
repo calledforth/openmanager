@@ -163,7 +163,8 @@ describe('deriveComposerControls', () => {
       }),
     )
     // Chrome's rows carry no capabilities; the session's do, and they decide.
-    expect(onOpus.modeOptions.map((mode) => mode.id)).toEqual(['default', 'auto', 'plan'])
+    // Plan, which an older server still lists, is never offered.
+    expect(onOpus.modeOptions.map((mode) => mode.id)).toEqual(['default', 'auto'])
     const onHaiku = deriveComposerControls(
       input({
         composer: {
@@ -174,7 +175,7 @@ describe('deriveComposerControls', () => {
         },
       }),
     )
-    expect(onHaiku.modeOptions.map((mode) => mode.id)).toEqual(['default', 'plan'])
+    expect(onHaiku.modeOptions.map((mode) => mode.id)).toEqual(['default'])
     // A remembered `auto` the model cannot serve is not shown as current.
     expect(onHaiku.currentModeId).toBe('default')
     // A provider that has never published capabilities keeps every mode.
@@ -400,7 +401,7 @@ describe('deriveComposerControls with conflicting sources', () => {
     // Neither: the catalog's.
     const catalog = deriveComposerControls(input({ composer: { acpSessionState: session({}) } }))
     expect(catalog.modelOptions.map((model) => model.id)).toEqual(['opus', 'haiku'])
-    expect(catalog.modeOptions.map((mode) => mode.id)).toEqual(['default', 'auto', 'plan'])
+    expect(catalog.modeOptions.map((mode) => mode.id)).toEqual(['default', 'auto'])
   })
 
   it('keeps a current id the session reports even when chrome names another', () => {

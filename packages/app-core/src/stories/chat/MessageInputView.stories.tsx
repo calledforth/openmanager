@@ -126,14 +126,12 @@ const meta = {
         ],
       },
     ],
-    // The shared access levels every provider offers, then plan.
-    modeOptions: [
-      ...accessModeOptions(ACCESS_MODE_IDS, { plan: true }).map((mode) => ({
-        id: mode.id,
-        name: mode.displayName,
-        ...(mode.description ? { description: mode.description } : {}),
-      })),
-    ],
+    // The shared access levels every provider offers.
+    modeOptions: accessModeOptions(ACCESS_MODE_IDS).map((mode) => ({
+      id: mode.id,
+      name: mode.displayName,
+      ...(mode.description ? { description: mode.description } : {}),
+    })),
     currentModeId: DEFAULT_ACCESS_MODE,
     // The five levels Claude Code reports for an effort-capable model.
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -171,12 +169,6 @@ export const DraftStarting: Story = {
 export const Disconnected: Story = {
   args: {
     providerReady: false,
-  },
-}
-
-export const PlanMode: Story = {
-  args: {
-    currentModeId: 'plan',
   },
 }
 

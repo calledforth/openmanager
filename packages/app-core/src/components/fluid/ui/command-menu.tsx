@@ -784,6 +784,66 @@ export interface CommandMenuInputProps
   icon?: IconComponent | null;
 }
 
+// ---------------------------------------------------------------------------
+// CommandMenuKeys — the field's keyboard without the field, for a menu too
+// short to search: focus it, and ↑ ↓ Home End move the highlight, Enter picks.
+// ---------------------------------------------------------------------------
+
+const CommandMenuKeys = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
+  ({ className, onKeyDown, children, ...props }, ref) => {
+    const { rows, listId, highlight, select, move } = useCommandMenu()
+    const activeIndex = useSyncExternalStore(highlight.subscribe, highlight.get, () => null)
+
+    const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      onKeyDown?.(e)
+      if (e.defaultPrevented) return
+      switch (e.key) {
+        case 'ArrowDown':
+          e.preventDefault()
+          move(1)
+          return
+        case 'ArrowUp':
+          e.preventDefault()
+          move(-1)
+          return
+        case 'Home':
+          e.preventDefault()
+          move('first')
+          return
+        case 'End':
+          e.preventDefault()
+          move('last')
+          return
+        case 'Enter':
+        case ' ': {
+          e.preventDefault()
+          const row = activeIndex === null ? undefined : rows[activeIndex]
+          if (row) select(row)
+          return
+        }
+        default:
+          return
+      }
+    }
+
+    return (
+      <div
+        ref={ref}
+        tabIndex={-1}
+        aria-controls={listId}
+        aria-activedescendant={activeIndex === null ? undefined : `${listId}-${activeIndex}`}
+        onKeyDown={handleKeyDown}
+        className={cn('flex min-h-0 flex-col outline-none', className)}
+        {...props}
+      >
+        {children}
+      </div>
+    )
+  },
+)
+
+CommandMenuKeys.displayName = 'CommandMenuKeys'
+
 const CommandMenuInput = forwardRef<HTMLInputElement, CommandMenuInputProps>(
   (
     { className, placeholder = "Type a command or search…", icon, onKeyDown, ...props },
@@ -1631,6 +1691,7 @@ export {
   CommandMenu,
   CommandMenuDialog,
   CommandMenuInput,
+  CommandMenuKeys,
   CommandMenuChip,
   CommandMenuTabs,
   CommandMenuFilters,

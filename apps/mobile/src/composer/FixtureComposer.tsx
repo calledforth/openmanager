@@ -116,7 +116,6 @@ const SAMPLES: Record<string, SampleProvider> = {
         description: 'Project edits go through; riskier actions ask.',
       },
       { id: 'supervised', name: 'Ask first', description: 'Asks before edits and commands.' },
-      { id: 'plan', name: 'Plan', description: 'Reads and proposes a plan. Changes nothing.' },
     ],
     mode: 'full-access',
     // Claude's bare level ids, as its catalog sends them.
@@ -200,10 +199,10 @@ const SAMPLES: Record<string, SampleProvider> = {
   },
   cursor: {
     modes: [
-      { id: 'agent', name: 'Agent' },
-      { id: 'plan', name: 'Plan' },
+      { id: 'full-access', name: 'Full access' },
+      { id: 'supervised', name: 'Ask first' },
     ],
-    mode: 'agent',
+    mode: 'full-access',
     efforts: [],
     effort: '',
     settings: [
@@ -212,27 +211,14 @@ const SAMPLES: Record<string, SampleProvider> = {
   },
   opencode: {
     modes: [
-      { id: 'build', name: 'Build' },
-      { id: 'plan', name: 'Plan' },
+      { id: 'full-access', name: 'Full access' },
+      { id: 'supervised', name: 'Ask first' },
     ],
-    mode: 'build',
+    mode: 'full-access',
     efforts: [],
     effort: '',
     settings: [],
   },
-}
-
-/** Build / Plan, as the shared mode pill offers a provider with only those two. */
-function modesOf(sample: SampleProvider): ComposerChoice[] {
-  const plan = sample.modes.find((mode) => mode.id === 'plan')
-  const others = sample.modes.filter((mode) => mode.id !== 'plan')
-  if (plan && others.length === 1 && sample.modes.length === 2) {
-    return [
-      { id: others[0]!.id, name: 'Build' },
-      { id: 'plan', name: 'Plan' },
-    ]
-  }
-  return sample.modes
 }
 
 const QUESTION: PendingQuestion = {
@@ -392,7 +378,7 @@ export function useFixtureComposerModel({
     return null
   }, [flow, kind, note])
 
-  const modes = modesOf(sample)
+  const modes = sample.modes
   const efforts = sample.efforts.map((entry) => ({
     ...entry,
     name: effortDisplayName(entry.name),

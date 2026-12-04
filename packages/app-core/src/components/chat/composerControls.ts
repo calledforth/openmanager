@@ -245,14 +245,16 @@ export function deriveComposerControls({
   // setting's value is not offered at all.
   const policy = providerComposerProfiles[currentProviderId]?.policy
   const blockedModes = new Map((policy?.blockedModes ?? []).map((block) => [block.id, block.reason]))
-  const modeOptions = (
-    capabilitiesKnown && selectedModel && !selectedModel.supportsAutoMode
-      ? allModeOptions.filter((mode) => mode.id !== 'auto')
-      : allModeOptions
-  ).map((mode) => {
-    const reason = blockedModes.get(mode.id)
-    return reason ? { ...mode, disabledReason: reason } : mode
-  })
+  // Plan mode is not offered. A server from before it was dropped still
+  // lists it (Claude's `plan`, an ACP agent's own); it is left out here so
+  // the mode control is the same on every server.
+  const autoUnsupported = capabilitiesKnown && selectedModel && !selectedModel.supportsAutoMode
+  const modeOptions = allModeOptions
+    .filter((mode) => mode.id !== 'plan' && !(autoUnsupported && mode.id === 'auto'))
+    .map((mode) => {
+      const reason = blockedModes.get(mode.id)
+      return reason ? { ...mode, disabledReason: reason } : mode
+    })
   const rawModeId =
     runtimeState?.modes?.currentModeId ??
     chrome.modePicker?.currentModeId ??
@@ -359,7 +361,7 @@ export function deriveComposerControls({
 
   // The access level a plan is built in: the first listed, which is the
   // default (Full access) wherever it is offered.
-  const planBuildModeId = modeOptions.find((mode) => mode.id !== 'plan' && !mode.disabledReason)?.id
+  const planBuildModeId = modeOptions.find((mode) => !mode.disabledReason)?.id
 
   return {
     runtimeState,
