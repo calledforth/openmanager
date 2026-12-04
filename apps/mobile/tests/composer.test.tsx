@@ -104,7 +104,6 @@ const CLAUDE: ProviderCatalogEntry = {
     ],
     availableModes: [
       { id: 'default', name: 'Default' },
-      { id: 'plan', name: 'Plan' },
       { id: 'bypassPermissions', name: 'Bypass permissions' },
     ],
     defaultModelId: 'opus',
@@ -263,14 +262,10 @@ describe('the composer picks', () => {
     })
     // The pills' own settings stay off the Session settings sheet.
     expect(current().settings.map((option) => option.id)).toEqual(['fast'])
-    expect(current().modeChoices.map((mode) => mode.id)).toEqual([
-      'default',
-      'plan',
-      'bypassPermissions',
-    ])
+    expect(current().modeChoices.map((mode) => mode.id)).toEqual(['default', 'bypassPermissions'])
 
     await act(async () => current().pickModel('claude', 'sonnet'))
-    await act(async () => current().pickMode('plan'))
+    await act(async () => current().pickMode('bypassPermissions'))
     await act(async () => current().pickEffort('low'))
     await act(async () => current().setSetting('fast', true))
     await flush()
@@ -278,7 +273,7 @@ describe('the composer picks', () => {
       { sessionId: SESSION.sessionId, modelId: 'sonnet' },
     ])
     expect(callsOf(client, 'setSessionMode')).toEqual([
-      { sessionId: SESSION.sessionId, modeId: 'plan' },
+      { sessionId: SESSION.sessionId, modeId: 'bypassPermissions' },
     ])
     expect(callsOf(client, 'setSessionConfigOption')).toEqual([
       { sessionId: SESSION.sessionId, configId: 'effort', value: 'low' },
@@ -286,7 +281,7 @@ describe('the composer picks', () => {
     ])
     // What shows is what the environment answered with, pushed back to this client.
     expect(current().picks.modelLabel).toBe('Sonnet')
-    expect(current().picks.mode).toMatchObject({ id: 'plan' })
+    expect(current().picks.mode).toMatchObject({ id: 'bypassPermissions' })
   })
 
   it('lists only the session provider in the model sheet, with no tabs', () => {

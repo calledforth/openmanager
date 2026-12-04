@@ -153,13 +153,12 @@ describe('ClaudeProbeRuntime modes', () => {
 
     const result = await probe.probe()
 
-    // The four shared access levels, most access first, then plan.
+    // The four shared access levels, most access first. No plan.
     expect(result.modes?.availableModes?.map((mode) => mode.id)).toEqual([
       'full-access',
       'auto',
       'accept-edits',
       'supervised',
-      'plan',
     ])
     // Full access leads: the composer falls back to the head of this list
     // whenever it has no better answer, and it is the mode a new session

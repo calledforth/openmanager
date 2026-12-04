@@ -858,7 +858,6 @@ function Demo() {
                   configOptions={[]}
                   modeOptions={[
                     { id: 'default', name: 'Default' },
-                    { id: 'plan', name: 'Plan' },
                     { id: 'debug', name: 'Debug' },
                   ]}
                   currentModeId={modeId}

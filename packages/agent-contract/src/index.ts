@@ -17,8 +17,6 @@ export type { AccessModeId } from './access.js'
 export {
   ACCESS_MODE_IDS,
   DEFAULT_ACCESS_MODE,
-  PLAN_MODE_ID,
-  PLAN_MODE_OPTION,
   accessModeOption,
   accessModeOptions,
   isAccessModeId,

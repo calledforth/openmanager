@@ -1,7 +1,6 @@
 import {
   ACCESS_MODE_IDS,
   DEFAULT_ACCESS_MODE,
-  PLAN_MODE_ID,
   accessModeOptions,
   isAccessModeId,
   normalizeModeId,
@@ -23,9 +22,8 @@ export type AcpAccessLevel = {
 /** The access levels an ACP agent offers (`@agentpack/contract`'s
  * `access.ts`), each as it runs it. A level left out is not offered. A level
  * whose `agentMode` the agent does not list on a session is not offered on
- * it either (Antigravity's Auto, where its CLI has none). The agent's own
- * `plan`, when it lists one, is offered beside them as it is; every other
- * mode of its own is hidden. */
+ * it either (Antigravity's Auto, where its CLI has none). Every mode of the
+ * agent's own, its plan mode among them, is hidden. */
 export type AcpAccessModes = Partial<Record<AccessModeId, AcpAccessLevel>>
 
 const EDIT_KINDS = new Set(['edit', 'delete', 'move'])
@@ -41,7 +39,7 @@ export function accessApproves(
   return false
 }
 
-/** A host mode id (a level, `plan`, or one remembered from before the levels
+/** A host mode id (a level, or one remembered from before the levels
  * were shared) as the level it names, when it names one this agent offers. */
 export function accessLevelOf(
   access: AcpAccessModes,
@@ -61,17 +59,15 @@ export function initialAccessLevel(
 }
 
 /** The agent's own mode to write for a host mode: a level's `agentMode`;
- * `plan` and anything else as it is. */
+ * anything else as it is. */
 export function agentModeForAccess(access: AcpAccessModes, modeId: string): string {
   const level = accessLevelOf(access, modeId)
-  if (level) return access[level]!.agentMode
-  return normalizeModeId(modeId) === PLAN_MODE_ID ? PLAN_MODE_ID : modeId
+  return level ? access[level]!.agentMode : modeId
 }
 
 /** Which mode the host shows for the agent's own `agentMode`: `chosen`, the
- * level the user is on, while the agent runs that level's mode; `plan` as
- * itself; otherwise the level that runs the agent's mode with nothing
- * answered for the user (the honest reading of a mode the agent moved to on
+ * level the user is on, while the agent runs that level's mode; otherwise
+ * the level that runs the agent's mode with nothing answered for the user (the honest reading of a mode the agent moved to on
  * its own); and the agent's own id when no level runs it. */
 export function presentedAccessMode(
   access: AcpAccessModes,
@@ -80,14 +76,12 @@ export function presentedAccessMode(
 ): string | undefined {
   if (agentMode === undefined) return chosen
   if (chosen && access[chosen]?.agentMode === agentMode) return chosen
-  if (agentMode === PLAN_MODE_ID) return PLAN_MODE_ID
   const running = ACCESS_MODE_IDS.filter((id) => access[id]?.agentMode === agentMode)
   return running.find((id) => access[id]!.approve === 'none') ?? running[0] ?? agentMode
 }
 
 /** The agent's mode listing as the host shows it: the levels this agent can
- * run on it, then `plan` when it lists one, with the mode in force named in
- * the host's terms. A listing that does not say which modes the agent has
+ * run on it, with the mode in force named in the host's terms. A listing that does not say which modes the agent has
  * (a bare `currentModeId`) keeps saying nothing about them. */
 export function presentAccessModes(
   access: AcpAccessModes,
@@ -101,7 +95,6 @@ export function presentAccessModes(
       ? {
           availableModes: accessModeOptions(
             ACCESS_MODE_IDS.filter((id) => access[id] && listed.includes(access[id]!.agentMode)),
-            { plan: listed.includes(PLAN_MODE_ID) },
           ),
         }
       : {}),

@@ -120,10 +120,10 @@ describe('a provider nobody has opened', () => {
           ],
         },
       ])
-      // Cursor's own modes as the shared access levels, plan kept, ask not offered.
+      // Cursor's own modes as the shared access levels; plan and ask not offered.
       expect(
         host.server.composerStore.getProfile('cursor')?.availableModes?.map((mode) => mode.id),
-      ).toEqual(['full-access', 'accept-edits', 'supervised', 'plan'])
+      ).toEqual(['full-access', 'accept-edits', 'supervised'])
       expect(host.server.composerStore.getProfile('cursor')?.defaultModeId).toBe('full-access')
     })
     // No client named a folder, and nothing was opened to find any of it out.

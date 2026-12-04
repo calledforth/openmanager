@@ -618,13 +618,13 @@ describe('ClaudeSessionRuntime config', () => {
     const { runtime, events, sdk } = build()
     await runtime.start()
 
-    await runtime.applyDesiredConfig({ modelId: 'opus', modeId: 'plan' })
+    await runtime.applyDesiredConfig({ modelId: 'opus', modeId: 'accept-edits' })
 
     expect(sdk.last.models).toEqual(['opus'])
-    expect(sdk.last.modes).toEqual(['plan'])
+    expect(sdk.last.modes).toEqual(['acceptEdits'])
     expect(runtime.applied?.source).toBe('write_through')
     expect(runtime.applied?.options.get('model')?.currentValue).toBe('opus')
-    expect(runtime.applied?.options.get('mode')?.currentValue).toBe('plan')
+    expect(runtime.applied?.options.get('mode')?.currentValue).toBe('accept-edits')
     expect(names(events)).toContain('current_model_update')
     expect(names(events)).toContain('current_mode_update')
   })
@@ -1102,8 +1102,8 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
     expect(sdk.last.modes).toEqual(['bypassPermissions'])
     // Applied state moved too, so the next reconcile compares against the
     // truth instead of skipping a write because it still thinks "plan".
-    await runtime.applyDesiredConfig({ modeId: 'plan' })
-    expect(sdk.last.modes).toEqual(['bypassPermissions', 'plan'])
+    await runtime.applyDesiredConfig({ modeId: 'accept-edits' })
+    expect(sdk.last.modes).toEqual(['bypassPermissions', 'acceptEdits'])
   })
 
   it('follows the CLI out of plan into a mode OpenManager offers', async () => {
@@ -1900,13 +1900,12 @@ describe('ClaudeSessionRuntime catalogs', () => {
     expect(created.modes.currentModeId).toBe('full-access')
     expect(sdk.last.options.permissionMode).toBe('bypassPermissions')
     // The `default` row supports the classifier, so nothing is filtered: the
-    // four shared levels, then plan.
+    // four shared levels.
     expect(created.modes.availableModes.map((m: { id: string }) => m.id)).toEqual([
       'full-access',
       'auto',
       'accept-edits',
       'supervised',
-      'plan',
     ])
   })
 
@@ -1914,14 +1913,14 @@ describe('ClaudeSessionRuntime catalogs', () => {
     // The bug this fixes: a session launched on Opus published no model at
     // all, so the composer showed "Default (recommended)" and sent that back.
     const { runtime, events } = withModels({
-      desiredConfig: { modelId: 'opus', modeId: 'plan' },
+      desiredConfig: { modelId: 'opus', modeId: 'accept-edits' },
     })
 
     await runtime.start()
 
     const created = dataFor(events, 'session_created')
     expect(created.models.currentModelId).toBe('opus')
-    expect(created.modes.currentModeId).toBe('plan')
+    expect(created.modes.currentModeId).toBe('accept-edits')
   })
 
   it('carries the catalog on every update, not just the id', async () => {
@@ -1932,13 +1931,13 @@ describe('ClaudeSessionRuntime catalogs', () => {
     await runtime.start()
 
     await runtime.setModel('opus')
-    await runtime.setMode('plan')
+    await runtime.setMode('accept-edits')
 
     const model = dataFor(events, 'current_model_update')
     expect(model.currentModelId).toBe('opus')
     expect(model.availableModels).toHaveLength(3)
     const mode = dataFor(events, 'current_mode_update')
-    expect(mode.currentModeId).toBe('plan')
+    expect(mode.currentModeId).toBe('accept-edits')
     expect(mode.availableModes?.map((entry: { id: string }) => entry.id)).toContain('full-access')
   })
 
@@ -1952,7 +1951,7 @@ describe('ClaudeSessionRuntime catalogs', () => {
     expect(created.models.currentModelId).toBeUndefined()
     // Modes are static, so they survive a CLI that reports no models at all —
     // and with no model to gate on, nothing is filtered out.
-    expect(created.modes.availableModes).toHaveLength(5)
+    expect(created.modes.availableModes).toHaveLength(4)
   })
 })
 
@@ -2069,7 +2068,7 @@ describe('ClaudeSessionRuntime settings', () => {
     const created = [...events].reverse().find((e) => e.event === 'session_created')?.data as any
     expect(created.modes.availableModes.map((m: { id: string }) => m.id)).not.toContain('auto')
     // Everything else is model-independent and must survive.
-    expect(created.modes.availableModes).toHaveLength(4)
+    expect(created.modes.availableModes).toHaveLength(3)
   })
 
   it('steps off auto mode when the new model cannot serve it', async () => {

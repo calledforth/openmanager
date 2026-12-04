@@ -1040,9 +1040,10 @@ function promptCapabilitiesPatch(
 /** The mode ids every provider lists since the access levels were shared
  * (`@agentpack/contract`'s `access.ts`, restated: the server reaches the
  * contract only through the runtime's built types). */
-const CURRENT_MODE_IDS = new Set(['full-access', 'auto', 'accept-edits', 'supervised', 'plan'])
+const CURRENT_MODE_IDS = new Set(['full-access', 'auto', 'accept-edits', 'supervised'])
 
-/** A remembered mode list from before the access levels were shared. */
+/** A remembered mode list from before the access levels were shared, or
+ * from when a provider's plan mode was still offered. */
 function hasLegacyModes(modes: ReadonlyArray<{ id: string }>): boolean {
   return modes.some((mode) => !CURRENT_MODE_IDS.has(mode.id))
 }

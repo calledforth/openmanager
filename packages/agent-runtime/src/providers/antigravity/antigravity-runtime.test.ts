@@ -426,7 +426,7 @@ describe('Antigravity modes and permissions', () => {
     setSessionConfigOption.mockClear()
   })
 
-  it('lists the shared access levels agy can run, and its own plan, in place of its modes', async () => {
+  it('lists the shared access levels agy can run in place of its modes, without its plan', async () => {
     const { runtime, events } = build({})
     await runtime.start()
     const created = of(events, 'session_created')[0]?.data as {
@@ -437,7 +437,6 @@ describe('Antigravity modes and permissions', () => {
       'full-access',
       'accept-edits',
       'supervised',
-      'plan',
     ])
   })
 

@@ -14,36 +14,15 @@ import {
 } from './model'
 
 /**
- * The mode choices as web's pill offers them: a provider with only a build
- * mode and Plan gets Build / Plan; any other gets its own list. A mode the
- * provider's policy rules out stays listed, saying why (`disabledReason`).
+ * The mode choices as web's Access menu offers them: the provider's access
+ * levels. A mode the provider's policy rules out stays listed, saying why
+ * (`disabledReason`).
  */
 export function modeChoicesOf(controls: ComposerControls): {
   choices: ComposerChoice[]
   current: string
 } {
-  const { modeOptions, currentModeId } = controls
-  const plan = modeOptions.find((mode) => mode.id === 'plan')
-  const others = modeOptions.filter((mode) => mode.id !== 'plan')
-  if (plan && others.length === 1 && modeOptions.length === 2) {
-    const build = others[0]!
-    return {
-      choices: [
-        {
-          id: build.id,
-          name: 'Build',
-          ...(build.disabledReason ? { disabledReason: build.disabledReason } : {}),
-        },
-        {
-          id: 'plan',
-          name: 'Plan',
-          ...(plan.disabledReason ? { disabledReason: plan.disabledReason } : {}),
-        },
-      ],
-      current: currentModeId === 'plan' ? 'plan' : build.id,
-    }
-  }
-  return { choices: modeOptions, current: currentModeId }
+  return { choices: controls.modeOptions, current: controls.currentModeId }
 }
 
 /** The effort levels, cheapest first: the provider's own setting, else the model row's bare levels. */

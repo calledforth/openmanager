@@ -100,20 +100,4 @@ describe('the mode pick', () => {
       ['full-access', 'Not allowed by a policy'],
     ])
   })
-
-  it('keeps the reason through Build / Plan', () => {
-    const view = modeChoicesOf(
-      controls({
-        modeOptions: [
-          { id: 'agent', name: 'Agent' },
-          { id: 'plan', name: 'Plan', disabledReason: 'Off here' },
-        ],
-        currentModeId: 'agent',
-      }),
-    )
-    expect(view.choices).toEqual([
-      { id: 'agent', name: 'Build' },
-      { id: 'plan', name: 'Plan', disabledReason: 'Off here' },
-    ])
-  })
 })

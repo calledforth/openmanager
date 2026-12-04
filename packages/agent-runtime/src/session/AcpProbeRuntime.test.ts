@@ -217,14 +217,13 @@ describe('AcpProbeRuntime model catalog', () => {
 
     const listing = await probe.listModels('C:/workspace')
     expect(listing).toMatchObject(CATALOG)
-    // In the shared levels' terms: Cursor's agent runs them, plan stays
-    // itself, and ask is not offered.
+    // In the shared levels' terms: Cursor's agent runs them; plan and ask
+    // are not offered.
     expect(listing.modes?.currentModeId).toBe('full-access')
     expect(listing.modes?.availableModes?.map((mode) => mode.id)).toEqual([
       'full-access',
       'accept-edits',
       'supervised',
-      'plan',
     ])
     expect(newSession).toHaveBeenCalledTimes(1)
     expect(request).toHaveBeenCalledTimes(1)

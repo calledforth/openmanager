@@ -23,8 +23,8 @@ describe('shared access levels', () => {
     expect(normalizeModeId('acceptEdits')).toBe('accept-edits')
     expect(normalizeModeId('auto-accept-edits')).toBe('accept-edits')
     expect(normalizeModeId('default')).toBe('supervised')
-    expect(normalizeModeId('plan')).toBe('plan')
-    // A mode no level means is not taken for one.
+    // A mode no level means is not taken for one: plan is no longer offered.
+    expect(normalizeModeId('plan')).toBeUndefined()
     expect(normalizeModeId('dontAsk')).toBeUndefined()
     expect(normalizeModeId('agent')).toBeUndefined()
   })
@@ -51,15 +51,14 @@ describe('shared access levels', () => {
     expect(accessApproves(AGY['accept-edits'], 'edit')).toBe(false)
   })
 
-  it("writes a level as the agent's own mode, and plan as itself", () => {
+  it("writes a level as the agent's own mode", () => {
     expect(agentModeForAccess(AGY, 'full-access')).toBe('default')
     expect(agentModeForAccess(AGY, 'yolo')).toBe('default')
     expect(agentModeForAccess(AGY, 'accept-edits')).toBe('accept-edits')
     expect(agentModeForAccess(CURSOR, 'supervised')).toBe('agent')
-    expect(agentModeForAccess(CURSOR, 'plan')).toBe('plan')
   })
 
-  it("shows the levels in place of the agent's modes, keeping plan and dropping the rest", () => {
+  it("shows the levels in place of the agent's modes, dropping the rest, plan included", () => {
     const listing = {
       currentModeId: 'agent',
       availableModes: [
@@ -73,13 +72,11 @@ describe('shared access levels', () => {
       'full-access',
       'accept-edits',
       'supervised',
-      'plan',
     ])
     expect(shown.availableModes?.map((mode) => mode.displayName)).toEqual([
       'Full access',
       'Accept edits',
       'Ask first',
-      'Plan',
     ])
     expect(shown.currentModeId).toBe('accept-edits')
   })
@@ -105,8 +102,7 @@ describe('shared access levels', () => {
   })
 
   it('reads a mode the agent moved to on its own as the level that asks', () => {
-    // On plan, plan; back on the level's own mode, the level comes back.
-    expect(presentedAccessMode(AGY, 'full-access', 'plan')).toBe('plan')
+    // Back on the level's own mode, the level comes back.
     expect(presentedAccessMode(AGY, 'full-access', 'default')).toBe('full-access')
     // The user chose accept-edits; agy went to default itself: nothing is
     // answered for the user there.

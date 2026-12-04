@@ -24,19 +24,18 @@ import type {
  *
  * `dontAsk` is not offered: no level means "deny whatever is not
  * pre-approved", and it reads as "allow" to anyone who has not read the SDK.
- * A CLI that reports it reads as no level at all. */
-const LEVEL_TO_MODE: Record<AccessModeId | 'plan', PermissionMode> = {
+ * A CLI that reports it reads as no level at all. Neither is `plan`: the
+ * session never enters it (`EnterPlanMode` is a disallowed tool), and a
+ * remembered `plan` starts the session in the default. */
+const LEVEL_TO_MODE: Record<AccessModeId, PermissionMode> = {
   'full-access': 'bypassPermissions',
   auto: 'auto',
   'accept-edits': 'acceptEdits',
   supervised: 'default',
-  plan: 'plan',
 }
 
-/** Every level, plus plan: Claude Code runs them all. */
-const CLAUDE_MODE_OPTIONS: readonly ModeOption[] = accessModeOptions(ACCESS_MODE_IDS, {
-  plan: true,
-})
+/** Every level: Claude Code runs them all. */
+const CLAUDE_MODE_OPTIONS: readonly ModeOption[] = accessModeOptions(ACCESS_MODE_IDS)
 
 /** What a session runs in when nothing asked for another mode: a new chat in
  * a workspace with no remembered pick, a `spawn_agent` child, a session whose
@@ -45,19 +44,17 @@ const CLAUDE_MODE_OPTIONS: readonly ModeOption[] = accessModeOptions(ACCESS_MODE
  * own default is never in force unless the user picked Ask first. */
 export const CLAUDE_DEFAULT_MODE: PermissionMode = LEVEL_TO_MODE[DEFAULT_ACCESS_MODE]
 
-/** Narrow a mode id (a level, `plan`, or an id remembered from before the
+/** Narrow a mode id (a level, or an id remembered from before the
  * levels were shared) to the permission mode the CLI runs it as.
  *
  * Refused here rather than sent on: `setPermissionMode` rejects an unknown mode
  * asynchronously, with the turn already dispatched. */
 export function claudePermissionMode(modeId: string | undefined): PermissionMode | undefined {
   const normalized = normalizeModeId(modeId)
-  return normalized === undefined
-    ? undefined
-    : LEVEL_TO_MODE[normalized as keyof typeof LEVEL_TO_MODE]
+  return normalized === undefined ? undefined : LEVEL_TO_MODE[normalized]
 }
 
-/** The level (or `plan`) a permission mode is shown as. */
+/** The level a permission mode is shown as. */
 export function claudeModeId(mode: string | undefined): string | undefined {
   return (Object.keys(LEVEL_TO_MODE) as Array<keyof typeof LEVEL_TO_MODE>).find(
     (id) => LEVEL_TO_MODE[id] === mode,

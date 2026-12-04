@@ -66,8 +66,10 @@ describe('ACP providers without the Antigravity hooks', () => {
 
   it('report a restored mode once, as before, for an agent with no mode option', async () => {
     const setSessionMode = vi.fn(async () => ({}))
+    // On the agent's own modes, not the shared levels, so the restore is a switch.
+    const { access: _access, ...ownModes } = cursor
     const { runtime, events } = build(
-      cursor,
+      ownModes,
       {
         newSession: async () => ({
           sessionId: 's',
@@ -75,7 +77,7 @@ describe('ACP providers without the Antigravity hooks', () => {
             currentModeId: 'agent',
             availableModes: [
               { id: 'agent', name: 'Agent' },
-              { id: 'plan', name: 'Plan' },
+              { id: 'ask', name: 'Ask' },
             ],
           },
           configOptions: [
@@ -91,10 +93,10 @@ describe('ACP providers without the Antigravity hooks', () => {
         }),
         setSessionMode,
       },
-      { desiredConfig: { modeId: 'plan' } },
+      { desiredConfig: { modeId: 'ask' } },
     )
     await runtime.start()
-    expect(setSessionMode).toHaveBeenCalledWith({ sessionId: 's', modeId: 'plan' })
+    expect(setSessionMode).toHaveBeenCalledWith({ sessionId: 's', modeId: 'ask' })
     expect(events.filter((event) => event.event === 'current_mode_update')).toHaveLength(1)
   })
 
@@ -320,7 +322,6 @@ describe('Cursor and OpenCode on the shared access levels', () => {
       'full-access',
       'accept-edits',
       'supervised',
-      'plan',
     ])
     expect(await answer(cursor, { desiredConfig: {} }, 'execute')).toBe('allowed')
   })

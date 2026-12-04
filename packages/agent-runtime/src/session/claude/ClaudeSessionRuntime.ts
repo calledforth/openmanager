@@ -600,6 +600,8 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
       // prompts, but also the two tools that are really user interactions.
       canUseTool: (toolName, input, callbackOptions) =>
         this.canUseTool(toolName, input, callbackOptions),
+      // Plan mode is not offered, so the model may not put itself in it.
+      disallowedTools: ['EnterPlanMode'],
       // The host's own tools, beside the user's MCP servers from their
       // settings (merged, not replaced). Pre-approved: they act only on
       // OpenManager's own records, so no mode should stop to ask.
