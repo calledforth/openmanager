@@ -48,3 +48,18 @@ export function modelHint(displayName: string, description?: string): string | u
   const rest = promoted ? parts.slice(1) : parts
   return rest.length > 0 ? rest.join(` ${SEPARATOR} `) : undefined
 }
+
+/** A name for a model id no catalog row lists, so the composer can still say
+ * which model a session is on: `fable` reads "Fable", `claude-fable-5-2`
+ * "Fable 5.2". Any other id reads as its last path segment, as it is. */
+export function unlistedModelLabel(id: string): string {
+  const last = id.split('/').pop() || id
+  const claude =
+    /^(?:claude-)?(opus|sonnet|haiku|fable|mythos)(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?:\[1m\])?$/i.exec(
+      last,
+    )
+  if (!claude) return last
+  const family = claude[1]!.charAt(0).toUpperCase() + claude[1]!.slice(1).toLowerCase()
+  const version = claude[2] ? (claude[3] ? `${claude[2]}.${claude[3]}` : claude[2]) : ''
+  return version ? `${family} ${version}` : family
+}

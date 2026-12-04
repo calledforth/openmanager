@@ -69,6 +69,13 @@ export const ComposerUsageSchema = z.strictObject({
  */
 export const SessionComposerStateSchema = z.strictObject({
   modelId: id.optional(),
+  /**
+   * What `modelId` ran as when the session's own provider last listed it (an
+   * alias's concrete model). Kept across a later list that drops the row, so
+   * the composer can still find the session's model in a catalog that names
+   * it by another id. Absent until the session has run.
+   */
+  resolvedModel: id.optional(),
   modeId: id.optional(),
   configValues: ComposerConfigValuesSchema.optional(),
   usage: ComposerUsageSchema.optional(),

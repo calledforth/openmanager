@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { modelHint, modelLabel } from './modelLabel'
+import { modelHint, modelLabel, unlistedModelLabel } from './modelLabel'
 
 // Verbatim from `claude 2.1.220`'s initialize response.
 const OPUS = 'Opus 5 · Best for everyday, complex tasks · ~2× usage vs Sonnet'
@@ -46,5 +46,20 @@ describe('modelHint', () => {
   it('is absent when there is nothing left to say', () => {
     expect(modelHint('Opus', 'Opus 5')).toBeUndefined()
     expect(modelHint('Opus', undefined)).toBeUndefined()
+  })
+})
+
+describe('unlistedModelLabel', () => {
+  it('names a Claude alias or id the way the catalog would', () => {
+    expect(unlistedModelLabel('fable')).toBe('Fable')
+    expect(unlistedModelLabel('claude-fable-5-2')).toBe('Fable 5.2')
+    expect(unlistedModelLabel('claude-opus-5')).toBe('Opus 5')
+    expect(unlistedModelLabel('claude-opus-4-8[1m]')).toBe('Opus 4.8')
+  })
+
+  it('leaves any other id as it is, past its last slash', () => {
+    expect(unlistedModelLabel('gpt-6.2-sol')).toBe('gpt-6.2-sol')
+    expect(unlistedModelLabel('openai/gpt-5')).toBe('gpt-5')
+    expect(unlistedModelLabel('claude-haiku-4-5-20251001')).toBe('claude-haiku-4-5-20251001')
   })
 })

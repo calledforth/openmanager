@@ -123,7 +123,12 @@ import {
 // `.cancel`, `.get`, `.sign_out`, and `provider_auth_changed`), first for
 // Antigravity's Google sign-in. A provider entry can carry `signIn`, which a
 // v26 client's strict schema refuses along with every provider entry.
-export const PROTOCOL_VERSION = 27 as const
+// v28: a model row in the provider composer profile can carry `resolvedModel`
+// (the concrete model an alias row runs as), and a session's composer
+// selection can carry `resolvedModel` (what its model ran as when it last
+// ran). Both objects are strict, so a v27 client would reject every catalog,
+// every session summary and the events carrying them.
+export const PROTOCOL_VERSION = 28 as const
 
 export const ProtocolVersionSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
 export const CapabilitySchema = MessageNameSchema

@@ -171,7 +171,12 @@ export function createComposerService(
       // settings describe the model, not the session that listed it, and an
       // ACP session's listing carries none of them.
       ...(patch.availableModels
-        ? { availableModels: withKnownModelFacts(patch.availableModels, before?.availableModels) }
+        ? {
+            availableModels: withKnownModelFacts(
+              keepHeldAliases(patch.availableModels, before?.availableModels),
+              before?.availableModels,
+            ),
+          }
         : {}),
     })
     if (enrich && patch.availableModels) enrichModelImageInput(providerId)
@@ -272,7 +277,11 @@ export function createComposerService(
    */
   const updateSelection = (sessionId: string, patch: Partial<SessionComposerState>) => {
     const current = selectionOf(sessionId)
-    const merged = SessionComposerStateSchema.safeParse({ ...current, ...defined(patch) })
+    // What the old model ran as says nothing about a new one.
+    const { resolvedModel: _previous, ...rest } = current
+    const base =
+      patch.modelId !== undefined && patch.modelId !== current.modelId ? rest : current
+    const merged = SessionComposerStateSchema.safeParse({ ...base, ...defined(patch) })
     if (!merged.success || isDeepStrictEqual(merged.data, current)) return current
     if (options.hasSession && !options.hasSession(sessionId)) {
       memorySelections.delete(sessionId)
@@ -395,7 +404,12 @@ export function createComposerService(
       // An empty listing is a probe that could not say, not a provider with
       // nothing to offer, and must not empty a catalog that was read.
       ...(listed?.length
-        ? { availableModels: relistedModels(listed, current?.availableModels) }
+        ? {
+            availableModels: relistedModels(
+              keepHeldAliases(listed, current?.availableModels),
+              current?.availableModels,
+            ),
+          }
         : {}),
       // No probe can ask an ACP agent for its modes, so a probe's answer only
       // ever fills a gap here, or replaces a list remembered from before the
@@ -570,8 +584,13 @@ export function createComposerService(
             const preference = event.workspaceId
               ? store.getPreference(event.workspaceId, event.providerId)
               : {}
+            const modelId =
+              current.modelId ?? preference.modelId ?? event.data.models?.currentModelId
             updateSelection(sessionId, {
-              modelId: current.modelId ?? preference.modelId ?? event.data.models?.currentModelId,
+              modelId,
+              // The session's own catalog says what its model runs as; kept
+              // for a later catalog that lists the model under another id.
+              resolvedModel: resolvedModelOf(event.data.models?.availableModels, modelId),
               modeId: reportedMode(event.event, current.modeId, event.data.modes),
               configValues: current.configValues ?? preference.configValues,
             })
@@ -611,8 +630,15 @@ export function createComposerService(
             // only replaces one the provider no longer offers.
             const chosen = selectionOf(sessionId).modelId
             const offered = event.data.availableModels
-            if (!chosen || (offered && !offered.some((model) => model.id === chosen))) {
-              updateSelection(sessionId, { modelId: event.data.currentModelId })
+            const replaced = !chosen || (offered && !offered.some((model) => model.id === chosen))
+            const modelId = replaced ? event.data.currentModelId : chosen
+            // Kept for a later catalog that lists the model under another id.
+            const resolvedModel = resolvedModelOf(offered, modelId)
+            if (replaced || resolvedModel) {
+              updateSelection(sessionId, {
+                ...(replaced ? { modelId } : {}),
+                ...(resolvedModel ? { resolvedModel } : {}),
+              })
             }
           }
           writeProfile(event.providerId, modelPatch(event.data))
@@ -718,6 +744,10 @@ export function createComposerService(
           await runtime.setModel({ ...resolved, modelId: parsed.data.payload.modelId })
           const selection = updateSelection(parsed.data.payload.sessionId, {
             modelId: parsed.data.payload.modelId,
+            resolvedModel: resolvedModelOf(
+              store.getProfile(resolved.providerId)?.availableModels,
+              parsed.data.payload.modelId,
+            ),
           })
           // The preference is only "last used": it seeds the next draft and
           // leaves every other session's model alone.
@@ -904,6 +934,7 @@ function modelPatch(
           id: string
           displayName: string
           description?: string
+          resolvedModel?: string
           contextWindowTokens?: number
           effortLevels?: string[]
           supportsFastMode?: boolean
@@ -922,6 +953,7 @@ function modelPatch(
       modelId: model.id,
       name: model.displayName,
       ...(model.description !== undefined ? { description: model.description } : {}),
+      ...resolvedModelPatch(model.resolvedModel),
       ...(model.contextWindowTokens !== undefined
         ? { contextWindowTokens: model.contextWindowTokens }
         : {}),
@@ -941,6 +973,23 @@ function modelPatch(
       ...upgradePatch(model.upgrade),
     })),
   }
+}
+
+/** What a row runs as, if the wire can state it. */
+function resolvedModelPatch(resolvedModel: string | undefined): { resolvedModel?: string } {
+  if (resolvedModel === undefined) return {}
+  const parsed = ComposerModelOptionSchema.shape.resolvedModel.safeParse(resolvedModel)
+  return parsed.success && parsed.data ? { resolvedModel: parsed.data } : {}
+}
+
+/** What `modelId` runs as, by the row that lists it, when one does and says. */
+function resolvedModelOf(
+  rows: ReadonlyArray<{ id?: string; modelId?: string; resolvedModel?: string }> | undefined,
+  modelId: string | undefined,
+): string | undefined {
+  if (!modelId) return undefined
+  const row = rows?.find((model) => (model.modelId ?? model.id) === modelId)
+  return resolvedModelPatch(row?.resolvedModel).resolvedModel
 }
 
 /** A model's upgrade, if the wire can state it. One it cannot (an oversized
@@ -990,11 +1039,86 @@ function relistedModels(
     }
     if (relisted.upgrade !== undefined) row.upgrade = relisted.upgrade
     else delete row.upgrade
+    // What an alias runs as moves with each release.
+    if (relisted.resolvedModel !== undefined) row.resolvedModel = relisted.resolvedModel
+    else delete row.resolvedModel
     if (relisted.supportsFastMode !== undefined) row.supportsFastMode = relisted.supportsFastMode
     return [row]
   })
   const known = new Set(held.map((model) => model.modelId))
   return [...kept, ...listed.filter((model) => !known.has(model.modelId))]
+}
+
+/** A row whose id is not the model it runs as: Claude's `fable`, `opus`,
+ * `default`. It follows the provider's releases; a concrete id does not. */
+const isAlias = (model: ComposerModelOption) =>
+  model.resolvedModel !== undefined && model.resolvedModel !== model.modelId
+
+/**
+ * Rows as relisted, with one model the provider now lists under another id
+ * than the one held kept as it was held, in the same place.
+ *
+ * Claude Code lists Fable 5.2 as `fable` when its own account data is warm
+ * and only as `claude-fable-5-2`, last, when it starts cold. Taken as listed,
+ * every cold start renamed the row and moved it to the end of the list and
+ * the next warm one moved it back, and a selection made under one id was lost
+ * under the other. Same model, so:
+ *
+ * - a held alias listed only by the concrete id it runs as keeps the alias
+ *   (its id, wording and what it runs as). The alias is what a pick should
+ *   send: it follows the next release, and the CLI accepts it either way;
+ * - an alias newly listed for a held concrete id takes that row's place.
+ *
+ * Either way the row stays where the held one was. Rows that are not the same
+ * model by what they run as are left exactly as listed.
+ */
+function keepHeldAliases(
+  next: ComposerModelOption[],
+  previous: ComposerModelOption[] | undefined,
+): ComposerModelOption[] {
+  if (!previous?.length) return next
+  const listedIds = new Set(next.map((model) => model.modelId))
+  const heldIds = new Set(previous.map((model) => model.modelId))
+  let rows = next
+  const missing = previous.filter((model) => !listedIds.has(model.modelId))
+  previous.forEach((held, heldIndex) => {
+    if (listedIds.has(held.modelId)) return
+    const runsAs = held.resolvedModel ?? held.modelId
+    // Two missing rows that run as one model (`default` and `opus` today):
+    // which one a lone listing stands for would be a guess.
+    if (missing.filter((model) => (model.resolvedModel ?? model.modelId) === runsAs).length > 1) {
+      return
+    }
+    const index = rows.findIndex(
+      (row) =>
+        !heldIds.has(row.modelId) &&
+        (row.resolvedModel ?? row.modelId) === runsAs &&
+        // The held alias, listed by its concrete id; or the held concrete
+        // id, listed by an alias.
+        (isAlias(held) ? !isAlias(row) : isAlias(row)),
+    )
+    if (index < 0) return
+    const listed = rows[index]!
+    const row: ComposerModelOption = isAlias(held)
+      ? {
+          ...listed,
+          modelId: held.modelId,
+          name: held.name,
+          ...(held.description !== undefined ? { description: held.description } : {}),
+          resolvedModel: runsAs,
+        }
+      : listed
+    const without = rows.filter((_, at) => at !== index)
+    // Where the held row was: after the row held before it, when listed.
+    const after = previous
+      .slice(0, heldIndex)
+      .reverse()
+      .find((model) => without.some((entry) => entry.modelId === model.modelId))
+    const at = after ? without.findIndex((entry) => entry.modelId === after.modelId) + 1 : 0
+    rows = [...without.slice(0, at), row, ...without.slice(at)]
+    listedIds.add(row.modelId)
+  })
+  return rows
 }
 
 /** Rows as relisted, each keeping the image answer, context window and

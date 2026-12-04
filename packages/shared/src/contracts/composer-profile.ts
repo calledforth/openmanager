@@ -12,6 +12,10 @@ export interface ComposerModelOption {
   modelId: string
   name: string
   description?: string
+  /** The concrete model this row runs as today (`fable` → `claude-fable-5-2`).
+   * What lets a stored alias find a row that lists the concrete id, and the
+   * other way round: see `matchComposerModel`. */
+  resolvedModel?: string
   contextWindowTokens?: number
   /** Reasoning-effort levels this model accepts. Absent or empty means the
    * model has no effort control — the composer hides the pill rather than
@@ -87,6 +91,46 @@ export function resolveComposerChoice<T extends { id: string }>(
     if (preferredId && availableIds.has(preferredId)) return preferredId
   }
   return options?.[0]?.id
+}
+
+/** The id of the row that model `id` is, in `models`.
+ *
+ * A provider can list one model under different ids from one launch to the
+ * next: Claude Code lists Fable 5.2 as `fable` when its account data is warm
+ * and as `claude-fable-5-2` when it starts cold. A selection keeps the id it
+ * was made with, so an exact match alone loses it whenever the other shape is
+ * listed. In order:
+ *
+ * 1. a row with that id;
+ * 2. a row that runs as `id` (a stored `claude-fable-5-2`, listed as `fable`);
+ * 3. a row with, or that runs as, `resolvedModel`: what `id` itself ran as
+ *    when last listed (a stored `fable`, listed only as `claude-fable-5-2`).
+ *
+ * Steps 2 and 3 prefer a row whose own id is the concrete model, then any row
+ * but `default`: Claude's `default` runs as the same model as `opus` today,
+ * but it follows the account's default, not the model the user chose.
+ *
+ * Only for showing which row is selected. The selection itself keeps its id:
+ * `fable` follows the latest Fable and `claude-fable-5-2` does not, so the two
+ * are the same row today and different rows after the next release. */
+export function matchComposerModel(
+  models: readonly Pick<ComposerModelOption, 'modelId' | 'resolvedModel'>[] | undefined,
+  id: string | undefined,
+  resolvedModel?: string,
+): string | undefined {
+  if (!models?.length || !id) return undefined
+  if (models.some((model) => model.modelId === id)) return id
+  const runsAs = (target: string) => {
+    const rows = models.filter(
+      (model) => model.modelId === target || model.resolvedModel === target,
+    )
+    return (
+      rows.find((model) => model.modelId === target) ??
+      rows.find((model) => model.modelId !== 'default') ??
+      rows[0]
+    )?.modelId
+  }
+  return runsAs(id) ?? (resolvedModel && resolvedModel !== id ? runsAs(resolvedModel) : undefined)
 }
 
 export function mergeProviderComposerProfiles(

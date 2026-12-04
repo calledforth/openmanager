@@ -43,6 +43,7 @@ import {
 import { selectModelReroute } from '../lib/model-reroute'
 import { DraftPageContext, DraftPicksContext, type DraftPagePicks } from './draft-pages'
 import { resolveDraftProvider } from './draft-provider'
+import { withStarterModels } from './starter-models'
 import { latestSendingDraft, sendingNewSessionDraft } from './environment-drafts'
 import { PlatformCapabilitiesContext, providerBlocksComposer } from './platform-provider'
 import { SessionStateContext } from './session-provider'
@@ -210,7 +211,9 @@ export function EnvironmentComposerStateProvider({ children }: { children: React
   const providerComposerProfiles = useMemo(() => {
     const profiles: ProviderComposerProfiles = {}
     for (const entry of catalog) {
-      if (isProviderId(entry.id) && entry.profile) profiles[entry.id] = entry.profile
+      if (!isProviderId(entry.id)) continue
+      const profile = withStarterModels(entry.id, entry.profile)
+      if (profile) profiles[entry.id] = profile
     }
     return profiles
   }, [catalog])
@@ -294,7 +297,16 @@ export function EnvironmentComposerStateProvider({ children }: { children: React
       ...(sessionListing?.configOptions
         ? { configOptions: sessionListing.configOptions as SessionConfigOption[] }
         : {}),
-      ...(sessionComposer?.modelId ? { models: { currentModelId: sessionComposer.modelId } } : {}),
+      ...(sessionComposer?.modelId
+        ? {
+            models: {
+              currentModelId: sessionComposer.modelId,
+              ...(sessionComposer.resolvedModel
+                ? { currentResolvedModel: sessionComposer.resolvedModel }
+                : {}),
+            },
+          }
+        : {}),
       ...(sessionComposer?.modeId ? { modes: { currentModeId: sessionComposer.modeId } } : {}),
       ...(sessionListing?.availableCommands
         ? { availableCommands: toAcpCommands(sessionListing.availableCommands) }

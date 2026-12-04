@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   composerPreferencesFromDocs,
   composerProfilesFromDocs,
+  matchComposerModel,
   mergeProviderComposerProfiles,
   mergeWorkspaceComposerPreferences,
   resolveComposerChoice,
@@ -220,5 +221,45 @@ describe('capability flags survive every hop', () => {
       name: 'Haiku',
       description: 'Haiku 4.5 · Fastest',
     })
+  })
+})
+
+describe('matchComposerModel', () => {
+  // Claude Code's two shapes of one catalog (CLI 2.1.332): warm, Fable 5.2 is
+  // the alias `fable`; cold, it is only `claude-fable-5-2`.
+  const warm = [
+    { modelId: 'default', resolvedModel: 'claude-opus-5-5' },
+    { modelId: 'opus', resolvedModel: 'claude-opus-5-5' },
+    { modelId: 'fable', resolvedModel: 'claude-fable-5-2' },
+  ]
+  const cold = [
+    { modelId: 'default', resolvedModel: 'claude-opus-5-5' },
+    { modelId: 'opus', resolvedModel: 'claude-opus-5-5' },
+    { modelId: 'claude-fable-5-2', resolvedModel: 'claude-fable-5-2' },
+  ]
+
+  it('takes the row with the id first', () => {
+    expect(matchComposerModel(warm, 'fable')).toBe('fable')
+    expect(matchComposerModel(cold, 'claude-fable-5-2')).toBe('claude-fable-5-2')
+  })
+
+  it('finds a stored concrete id in the alias row that runs as it', () => {
+    expect(matchComposerModel(warm, 'claude-fable-5-2')).toBe('fable')
+  })
+
+  it('finds a stored alias by what it ran as', () => {
+    expect(matchComposerModel(cold, 'fable')).toBeUndefined()
+    expect(matchComposerModel(cold, 'fable', 'claude-fable-5-2')).toBe('claude-fable-5-2')
+  })
+
+  it('never answers with `default` while another row runs as the model', () => {
+    expect(matchComposerModel(warm, 'claude-opus-5-5')).toBe('opus')
+    expect(matchComposerModel([warm[0]!], 'claude-opus-5-5')).toBe('default')
+  })
+
+  it('answers nothing for a model no row is, or runs as', () => {
+    expect(matchComposerModel(warm, 'removed')).toBeUndefined()
+    expect(matchComposerModel(undefined, 'fable')).toBeUndefined()
+    expect(matchComposerModel(warm, undefined)).toBeUndefined()
   })
 })

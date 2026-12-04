@@ -7,6 +7,7 @@ import type {
   SessionUsage,
 } from '@agentpack/contract'
 import {
+  matchComposerModel,
   resolveComposerChoice,
   type ComposerModeOption,
   type ComposerModelOption,
@@ -28,6 +29,9 @@ export interface AcpSessionRuntimeState {
   configOptions?: SessionConfigOption[]
   models?: {
     currentModelId?: string
+    /** What `currentModelId` ran as when the session last listed it, so a
+     * catalog that names the same model by another id still finds it. */
+    currentResolvedModel?: string
     availableModels?: AcpModelOption[]
   }
   modes?: {
@@ -65,6 +69,7 @@ export function toAcpModels(models: SessionModels): AcpSessionRuntimeState['mode
       modelId: model.id,
       name: model.displayName,
       description: model.description,
+      ...(model.resolvedModel ? { resolvedModel: model.resolvedModel } : {}),
       contextWindowTokens: model.contextWindowTokens,
       // Capability flags have to survive this hop: a live session's catalog
       // wins over provider metadata in the composer's ladder, so dropping them
@@ -116,6 +121,33 @@ export function toAcpModes(modes: SessionModes): AcpSessionRuntimeState['modes']
   }
 }
 
+/** Which model the composer shows, from the selections in the order they
+ * count.
+ *
+ * Each is looked for as the catalog row it is (`matchComposerModel`: the same
+ * model can be listed under another id). One the catalog does not list by any
+ * id is stale, and the next selection stands in, then the provider's default,
+ * then the first row; except one marked `own`, a session's own model, which is
+ * shown as itself. The environment re-applies that one before every prompt
+ * whatever the catalog lists, so naming any other row would say a model the
+ * session is not on. */
+export function resolveComposerModel(
+  selections: Array<{ id: string | undefined; resolvedModel?: string; own?: boolean }>,
+  models: readonly AcpModelOption[] | undefined,
+  defaultModelId: string | undefined,
+): string | undefined {
+  for (const selection of selections) {
+    if (!selection.id) continue
+    const matched = matchComposerModel(models, selection.id, selection.resolvedModel)
+    if (matched) return matched
+    if (selection.own) return selection.id
+  }
+  return (
+    matchComposerModel(models, defaultModelId) ??
+    (models?.length ? models[0]!.modelId : selections.find((selection) => selection.id)?.id)
+  )
+}
+
 export function resolveDraftComposerRuntime({
   workspacePath,
   providerId,
@@ -137,14 +169,19 @@ export function resolveDraftComposerRuntime({
   const availableModes = runtime?.modes?.availableModes?.length
     ? runtime.modes.availableModes
     : profile?.availableModes
-  const currentModelId = resolveComposerChoice(
+  const currentModelId = resolveComposerModel(
     [
-      preference?.modelId,
-      selection?.modelId,
-      runtime?.models?.currentModelId,
-      profile?.defaultModelId,
+      { id: preference?.modelId },
+      { id: selection?.modelId },
+      {
+        id: runtime?.models?.currentModelId,
+        ...(runtime?.models?.currentResolvedModel
+          ? { resolvedModel: runtime.models.currentResolvedModel }
+          : {}),
+      },
     ],
-    availableModels?.map((model) => ({ id: model.modelId })),
+    availableModels,
+    profile?.defaultModelId,
   )
   const currentModeId = resolveComposerChoice(
     [preference?.modeId, selection?.modeId, runtime?.modes?.currentModeId, profile?.defaultModeId],
@@ -201,17 +238,20 @@ export function resolveSessionComposerRuntime(
   const availableModes = runtime.modes?.availableModes?.length
     ? runtime.modes.availableModes
     : profile?.availableModes
-  const modelCandidates =
+  const sessionModel = {
+    id: runtime.models?.currentModelId,
+    ...(runtime.models?.currentResolvedModel
+      ? { resolvedModel: runtime.models.currentResolvedModel }
+      : {}),
+  }
+  const preferenceModel = { id: preference?.modelId }
+  const currentModelId = resolveComposerModel(
     modelOwner === 'session'
-      ? [runtime.models?.currentModelId, preference?.modelId]
-      : [preference?.modelId, runtime.models?.currentModelId]
-  const currentModelId =
-    resolveComposerChoice(
-      [...modelCandidates, profile?.defaultModelId],
-      availableModels?.map((model) => ({ id: model.modelId })),
-    ) ??
-    modelCandidates[0] ??
-    modelCandidates[1]
+      ? [{ ...sessionModel, own: true }, preferenceModel]
+      : [preferenceModel, sessionModel],
+    availableModels,
+    profile?.defaultModelId,
+  )
   const currentModeId =
     resolveComposerChoice(
       [runtime.modes?.currentModeId, preference?.modeId, profile?.defaultModeId],

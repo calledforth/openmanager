@@ -27,6 +27,13 @@ export const ComposerModelOptionSchema = z.strictObject({
   modelId: z.string().min(1).max(1_024),
   name: z.string().min(1).max(512),
   description: z.string().max(8_192).optional(),
+  /**
+   * The concrete model this row runs as today, when the provider says. An
+   * alias row (Claude's `fable`, `opus`, `default`) names a different model
+   * from one release to the next; this is how a composer matches a stored
+   * alias to a row listing the concrete id, and the other way round.
+   */
+  resolvedModel: z.string().min(1).max(1_024).optional(),
   contextWindowTokens: z.number().int().positive().optional(),
   effortLevels: z.array(z.string().min(1).max(128)).max(64).optional(),
   supportsFastMode: z.boolean().optional(),
