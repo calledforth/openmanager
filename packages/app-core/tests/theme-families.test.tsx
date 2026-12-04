@@ -75,9 +75,12 @@ afterEach(() => {
 })
 
 describe('theme families', () => {
-  it('puts every scheme in exactly one family: one light side, one dark side', () => {
+  it('puts every scheme but the base ones in exactly one family: one light side, one dark side', () => {
     const placed = THEME_FAMILIES.flatMap((family) => [family.light.id, family.dark.id])
-    expect([...placed].sort()).toEqual([...THEME_MODES].sort())
+    // The base `dark` and `light` sit under every family and no family shows them.
+    expect([...placed, 'dark', 'light'].sort()).toEqual([...THEME_MODES].sort())
+    expect(isThemeMode('dark')).toBe(false)
+    expect(isThemeMode('light')).toBe(false)
     expect(new Set(placed).size).toBe(placed.length)
     for (const family of THEME_FAMILIES) {
       expect(isLightTheme(family.light.id)).toBe(true)
@@ -91,20 +94,24 @@ describe('theme families', () => {
         THEME_FAMILIES.map((family) => [family.id, [family.light.id, family.dark.id]]),
       ),
     ).toEqual({
-      default: ['light', 'dark'],
+      lovable: ['lovable-light', 'lovable'],
       neutral: ['neutral-light', 'neutral'],
       paper: ['paper-light', 'paper'],
-      lovable: ['lovable-light', 'lovable'],
       claude: ['claude-light', 'claudeish'],
       carbon: ['carbon-light', 'carbon'],
     })
     expect(familyOfTheme('lovable').id).toBe('lovable')
+    // Lovable is the default, and listed first.
+    expect(THEME_FAMILIES[0]!.id).toBe('lovable')
   })
 
   it('maps schemes that have gone to the ones that replaced them', () => {
     expect(themeModeFrom('neutral-light-soft')).toBe('neutral-light')
     expect(themeModeFrom('lovable-light-inverse')).toBe('lovable-light')
     expect(themeModeFrom('black')).toBe('lovable')
+    // Default's own schemes land on Lovable's.
+    expect(themeModeFrom('dark')).toBe('lovable')
+    expect(themeModeFrom('light')).toBe('lovable-light')
     expect(themeModeFrom('lovable-light')).toBe('lovable-light')
     expect(themeModeFrom('carbon')).toBe('carbon')
     expect(themeModeFrom('sepia')).toBeUndefined()
@@ -121,6 +128,8 @@ describe('theme families', () => {
     ['lovable-light', 'light', 'lovable', 'lovable-light'],
     ['lovable', 'dark', 'lovable', 'lovable'],
     ['black', 'dark', 'lovable', 'lovable'],
+    ['dark', 'dark', 'lovable', 'lovable'],
+    ['light', 'light', 'lovable', 'lovable-light'],
     ['carbon', 'dark', 'carbon', 'carbon'],
   ] as const)(
     'carries a scheme saved alone before families (%s) over as its family and mode',
@@ -193,14 +202,24 @@ describe('theme families', () => {
     })
   })
 
-  it('starts on the default family following the system', () => {
+  it('starts on Lovable following the system', () => {
     systemLight = true
     mount()
     expect(api.mode).toBe('system')
-    expect(api.family.id).toBe('default')
-    expect(dataTheme()).toBe('light')
+    expect(api.family.id).toBe('lovable')
+    expect(dataTheme()).toBe('lovable-light')
     act(() => setSystemLight(false))
-    expect(dataTheme()).toBe('dark')
+    expect(dataTheme()).toBe('lovable')
+  })
+
+  it('moves an appearance saved on the Default family, which is gone, to Lovable', () => {
+    localStorage.setItem(
+      'openmanager-appearance',
+      JSON.stringify({ mode: 'light', family: 'default', light: 'light', dark: 'dark' }),
+    )
+    expect(readStoredAppearance()).toEqual({ mode: 'light', family: 'lovable' })
+    mount()
+    expect(dataTheme()).toBe('lovable-light')
   })
 
   it('switches family without changing the mode', () => {
@@ -263,7 +282,7 @@ describe('theme families', () => {
       'openmanager-appearance',
       JSON.stringify({ mode: 'sepia', family: 'nope', picks: { lovable: { dark: 'light' } } }),
     )
-    expect(readStoredAppearance()).toEqual({ mode: 'system', family: 'default' })
+    expect(readStoredAppearance()).toEqual({ mode: 'system', family: 'lovable' })
   })
 
   it('falls back to the single saved scheme when the appearance is unreadable', () => {

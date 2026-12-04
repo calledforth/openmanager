@@ -100,10 +100,9 @@ describe('CommandPalette', () => {
       'Light mode',
       'Dark mode',
       'System mode',
-      'Default',
+      'Lovable',
       'Neutral',
       'Paper',
-      'Lovable',
       'Claude',
       'Carbon',
     ])

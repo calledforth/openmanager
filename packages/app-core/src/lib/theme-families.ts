@@ -29,7 +29,7 @@ export type ColorScheme = 'light' | 'dark'
 /** What the user picks: a fixed scheme, or the operating system's. */
 export type AppearanceMode = ColorScheme | 'system'
 
-export type ThemeFamilyId = 'default' | 'neutral' | 'paper' | 'lovable' | 'claude' | 'carbon'
+export type ThemeFamilyId = 'lovable' | 'neutral' | 'paper' | 'claude' | 'carbon'
 
 export interface ThemeSwatch {
   canvas: string
@@ -56,29 +56,29 @@ export interface ThemeFamily {
 
 export const THEME_FAMILIES: readonly ThemeFamily[] = [
   {
-    id: 'default',
-    label: 'Default',
-    hint: 'the original greys',
+    id: 'lovable',
+    label: 'Lovable',
+    hint: 'white chat, or true black',
     light: {
-      id: 'light',
+      id: 'lovable-light',
       swatch: {
-        canvas: '#f8f8f8',
-        rail: '#f1f1f1',
-        bubble: '#eaeaea',
-        ink: '#2d2d2d',
-        muted: '#c4c4c4',
-        accent: '#1f6feb',
+        canvas: '#ffffff',
+        rail: '#f5f5f5',
+        bubble: '#eeeeee',
+        ink: '#1c1c1c',
+        muted: '#d6d6d6',
+        accent: '#1e52f1',
       },
     },
     dark: {
-      id: 'dark',
+      id: 'lovable',
       swatch: {
-        canvas: '#141414',
-        rail: '#191919',
-        bubble: '#1c1c1c',
-        ink: '#d0d0d0',
-        muted: '#4d4d4d',
-        accent: '#4f8ff7',
+        canvas: '#090909',
+        rail: '#0e0e0e',
+        bubble: '#161616',
+        ink: '#e0e0e0',
+        muted: '#3a3a3a',
+        accent: '#3d73d4',
       },
     },
   },
@@ -133,33 +133,6 @@ export const THEME_FAMILIES: readonly ThemeFamily[] = [
         ink: '#ebe8e2',
         muted: '#5f5b54',
         accent: '#7ea2f5',
-      },
-    },
-  },
-  {
-    id: 'lovable',
-    label: 'Lovable',
-    hint: 'white chat, or true black',
-    light: {
-      id: 'lovable-light',
-      swatch: {
-        canvas: '#ffffff',
-        rail: '#f5f5f5',
-        bubble: '#eeeeee',
-        ink: '#1c1c1c',
-        muted: '#d6d6d6',
-        accent: '#1e52f1',
-      },
-    },
-    dark: {
-      id: 'lovable',
-      swatch: {
-        canvas: '#090909',
-        rail: '#0e0e0e',
-        bubble: '#161616',
-        ink: '#e0e0e0',
-        muted: '#3a3a3a',
-        accent: '#3d73d4',
       },
     },
   },
@@ -219,7 +192,18 @@ export const THEME_FAMILIES: readonly ThemeFamily[] = [
   },
 ]
 
-export const DEFAULT_THEME_FAMILY: ThemeFamilyId = 'default'
+export const DEFAULT_THEME_FAMILY: ThemeFamilyId = 'lovable'
+
+/**
+ * The stylesheet's base schemes: `dark` is the bare root and `light` its light
+ * twin, and every family paints over them. No family shows them any more (the
+ * Default family that did is gone), so a value that names one is read as
+ * Lovable on the same side.
+ */
+const BASE_SCHEMES: ReadonlyMap<ThemeMode, ColorScheme> = new Map([
+  ['dark', 'dark'],
+  ['light', 'light'],
+])
 
 interface PlacedScheme {
   family: ThemeFamily
@@ -233,6 +217,7 @@ const PLACEMENT = new Map<ThemeMode, PlacedScheme>(
 )
 
 const FAMILIES = new Map(THEME_FAMILIES.map((family) => [family.id, family]))
+const DEFAULT_FAMILY = FAMILIES.get(DEFAULT_THEME_FAMILY)!
 
 /**
  * Schemes that have since gone, mapped to the one that took their place, for
@@ -241,16 +226,21 @@ const FAMILIES = new Map(THEME_FAMILIES.map((family) => [family.id, family]))
  * (the `lovable-light` id, which now paints it); Black left Default to become
  * Lovable's dark (the `lovable` id). Old `lovable-light` and `lovable` values
  * need no entry: they name Lovable's light and dark, which is where they land.
+ * Default's own schemes, the base `dark` and `light`, land on Lovable's.
  */
 const RETIRED_SCHEMES: ReadonlyMap<string, ThemeMode> = new Map([
   ['neutral-light-soft', 'neutral-light'],
   ['lovable-light-inverse', 'lovable-light'],
   ['black', 'lovable'],
+  ['dark', 'lovable'],
+  ['light', 'lovable-light'],
 ])
 
-/** Every scheme, in family order (each family's light, then its dark). */
-export const THEME_MODES: readonly ThemeMode[] = [...PLACEMENT.keys()]
+/** Every scheme the stylesheet defines: the families' in family order (each
+ * family's light, then its dark), then the base schemes under them. */
+export const THEME_MODES: readonly ThemeMode[] = [...PLACEMENT.keys(), ...BASE_SCHEMES.keys()]
 
+/** Whether a value names a scheme a family shows (the base schemes do not). */
 export function isThemeMode(value: string): value is ThemeMode {
   return PLACEMENT.has(value as ThemeMode)
 }
@@ -271,15 +261,15 @@ export function isAppearanceMode(value: unknown): value is AppearanceMode {
 }
 
 export function themeFamily(id: ThemeFamilyId): ThemeFamily {
-  return FAMILIES.get(id) ?? THEME_FAMILIES[0]!
+  return FAMILIES.get(id) ?? DEFAULT_FAMILY
 }
 
 /** The family a scheme belongs to. */
 export function familyOfTheme(mode: ThemeMode): ThemeFamily {
-  return PLACEMENT.get(mode)?.family ?? THEME_FAMILIES[0]!
+  return PLACEMENT.get(mode)?.family ?? DEFAULT_FAMILY
 }
 
 /** Whether a scheme paints on a light canvas (icons and code blocks switch on this). */
 export function schemeOfTheme(mode: ThemeMode): ColorScheme {
-  return PLACEMENT.get(mode)?.scheme ?? 'dark'
+  return PLACEMENT.get(mode)?.scheme ?? BASE_SCHEMES.get(mode) ?? 'dark'
 }

@@ -38,7 +38,9 @@ describe('theme-boot.js', () => {
     ['lovable', 'lovable'],
     ['black', 'lovable'],
     ['claude-light', 'claude-light'],
-    ['dark', 'dark'],
+    // Default is gone: its schemes paint Lovable's.
+    ['dark', 'lovable'],
+    ['light', 'lovable-light'],
   ])('paints a scheme saved alone (%s) as ThemeProvider will show it', (saved, shown) => {
     localStorage.setItem('openmanager-theme', saved)
     expect(boot()).toEqual({ painted: shown, provider: shown })
@@ -53,6 +55,12 @@ describe('theme-boot.js', () => {
     [
       'Default with Black, on its light side',
       { mode: 'light', family: 'default', light: 'light', dark: 'black' },
+      'lovable-light',
+    ],
+    ['Default, dark', { mode: 'dark', family: 'default', light: 'light', dark: 'dark' }, 'lovable'],
+    [
+      'Default, light',
+      { mode: 'light', family: 'default', light: 'light', dark: 'dark' },
       'lovable-light',
     ],
     [
@@ -79,6 +87,11 @@ describe('theme-boot.js', () => {
     localStorage.setItem('openmanager-appearance', JSON.stringify({ ...saved, picks: {} }))
     localStorage.setItem('openmanager-theme', saved[saved.mode as 'light' | 'dark'])
     expect(boot()).toEqual({ painted: shown, provider: shown })
+  })
+
+  it('paints Lovable on a first visit, on the system side', () => {
+    expect(boot(false)).toEqual({ painted: 'lovable', provider: 'lovable' })
+    expect(boot(true)).toEqual({ painted: 'lovable-light', provider: 'lovable-light' })
   })
 
   it('follows the system for a system appearance', () => {

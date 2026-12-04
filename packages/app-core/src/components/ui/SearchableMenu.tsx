@@ -229,7 +229,7 @@ export function SearchableMenu({
                 <div
                   className={cn(
                     'flex items-center gap-1.5 text-[10px] font-medium tracking-[var(--tracking-normal)] text-[var(--basis-text-faint)]',
-                    island ? 'px-2.5 pb-1 pt-1' : 'px-2.5 pb-0.5 pt-1 uppercase tracking-[0.08em]',
+                    island ? 'px-2.5 pb-1 pt-1' : 'px-2.5 pb-0.5 pt-1',
                   )}
                 >
                   {section.icon}

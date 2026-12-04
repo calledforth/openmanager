@@ -2,6 +2,7 @@ import {
   useState,
   useRef,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useSyncExternalStore,
@@ -23,7 +24,9 @@ import {
   ListChecksIcon,
   PencilSimpleIcon,
   SparkleIcon,
+  CheckIcon,
 } from '@phosphor-icons/react'
+import { createPortal } from 'react-dom'
 import { cn } from '../../lib/utils'
 import type { ProviderId, SessionConfigOption } from '@agentpack/contract'
 import { ImageViewer } from '../parts/GeneratedImagePart'
@@ -60,7 +63,17 @@ import {
   type SlashCommandItem,
 } from './slashCommands'
 import { ProviderModelPicker, type ProviderModelGroup } from './ProviderModelPicker'
-import { CommandMenuShortcut } from '../fluid/ui/command-menu'
+import {
+  CommandMenu,
+  CommandMenuEmpty,
+  CommandMenuInput,
+  CommandMenuItem,
+  CommandMenuList,
+  CommandMenuShortcut,
+  type CommandMenuItemData,
+} from '../fluid/ui/command-menu'
+import { useHoldFocus } from '../command/pickerRegistry'
+import { usePortaledMenu } from '../ui/usePortaledMenu'
 import type { FollowUpAction } from './enterWhileRunning'
 
 export type { ProviderModelGroup }
@@ -100,7 +113,6 @@ function useNarrowScreen() {
   )
 }
 
-/** Mode / misc select. Menu is portaled — avoids overflow-x-auto / overflow-hidden clipping. */
 /** Each access level's glyph. Full access is the only one tinted: it is
  * the one that runs everything without asking, and should read so. */
 const ACCESS_ICONS: Record<string, { Icon: typeof LightningIcon; tint?: string }> = {
@@ -154,62 +166,16 @@ function AccessControl({
     lastLevel.current = currentModeId
   const level =
     levels.find((option) => option.id === (isPlan ? lastLevel.current : currentModeId)) ?? levels[0]
-  const sections = useMemo<SearchableMenuSection[]>(
-    () => [
-      {
-        id: 'access',
-        label: 'Access',
-        options: levels.map((option) => ({
-          id: option.id,
-          label: option.name,
-          icon: <AccessGlyph modeId={option.id} size={14} />,
-          // Four rows: the line under each is short enough to always show,
-          // and says what the level lets through.
-          ...(option.disabledReason
-            ? { disabled: true, description: option.disabledReason }
-            : option.description
-              ? { description: option.description }
-              : {}),
-        })),
-      },
-    ],
-    [levels],
-  )
 
   return (
     <>
       {level && (
-        <SearchableMenu
-          sections={sections}
-          value={isPlan ? undefined : level.id}
-          onSelect={(optionId) => onChange(optionId)}
+        <AccessMenu
+          levels={levels}
+          level={level}
+          isPlan={isPlan}
           disabled={disabled}
-          minWidth={320}
-          maxHeight={320}
-          aria-label="Access"
-          trigger={({ ref, open, toggle, disabled: isDisabled }) => (
-            <button
-              ref={ref}
-              type="button"
-              onClick={toggle}
-              disabled={isDisabled}
-              title={level.description}
-              className={cn(
-                composerChip,
-                'max-w-[220px] gap-1.5 bg-transparent max-sm:max-w-[8.5rem]',
-                open && 'bg-active text-[var(--basis-text-strong)]',
-                isPlan && 'opacity-60',
-              )}
-            >
-              <AccessGlyph modeId={level.id} size={12} />
-              <span className="truncate">{level.name}</span>
-              <CaretDownIcon
-                size={9}
-                weight="light"
-                className="shrink-0 text-[var(--basis-text-faint)]"
-              />
-            </button>
-          )}
+          onChange={onChange}
         />
       )}
       {plan && (
@@ -234,6 +200,162 @@ function AccessControl({
         </Tooltip>
       )}
     </>
+  )
+}
+
+const ACCESS_MENU_WIDTH = 350
+
+/** The access level picker, in the same panel as the model, project and
+ * environment pickers: a search field over one row per level. */
+function AccessMenu({
+  levels,
+  level,
+  isPlan,
+  disabled,
+  onChange,
+}: {
+  levels: ModeChoice[]
+  level: ModeChoice
+  isPlan: boolean
+  disabled?: boolean
+  onChange: (id: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const { open, toggle, close, menuCoords, wrapRef, triggerRef, menuRef } = usePortaledMenu({
+    placement: 'above',
+    minWidth: ACCESS_MENU_WIDTH,
+  })
+  const items = useMemo<CommandMenuItemData[]>(
+    () =>
+      levels.map((option) => {
+        const description = option.disabledReason ?? option.description
+        return {
+          value: option.id,
+          label: option.name,
+          ...(description ? { description } : {}),
+          ...(option.disabledReason ? { disabled: true } : {}),
+        }
+      }),
+    [levels],
+  )
+
+  useEffect(() => {
+    if (!open) setQuery('')
+  }, [open])
+
+  const searchRef = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    if (open && menuCoords) searchRef.current?.focus()
+  }, [open, menuCoords])
+
+  const releaseFocus = useHoldFocus(open, menuRef, searchRef)
+
+  const dismiss = useCallback(() => {
+    releaseFocus()
+    close()
+    triggerRef.current?.focus()
+  }, [releaseFocus, close, triggerRef])
+
+  const pick = (id: string) => {
+    releaseFocus()
+    close()
+    // While planning, picking the level it would return to still leaves plan.
+    if (id !== level.id || isPlan) onChange(id)
+  }
+
+  const menu =
+    open &&
+    menuCoords &&
+    createPortal(
+      <div
+        ref={menuRef}
+        role="dialog"
+        aria-label="Choose access"
+        className="fixed z-[200] flex max-h-[min(400px,60vh)] flex-col overflow-hidden rounded-float bg-float text-left shadow-float"
+        style={{ left: menuCoords.left, bottom: menuCoords.bottom, width: menuCoords.width }}
+      >
+        <CommandMenu
+          items={items}
+          query={query}
+          onQueryChange={setQuery}
+          onSelect={(item) => pick(item.value)}
+          defaultHighlight={level.id}
+        >
+          <CommandMenuInput
+            ref={searchRef}
+            placeholder="Search access…"
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return
+              event.preventDefault()
+              dismiss()
+            }}
+          />
+          <CommandMenuList
+            className="gap-0 px-1.5 pb-1.5 pt-0.5"
+            renderItem={(item) => (
+              <AccessRow item={item} current={!isPlan && item.value === level.id} />
+            )}
+          >
+            <CommandMenuEmpty>No access levels match</CommandMenuEmpty>
+          </CommandMenuList>
+        </CommandMenu>
+      </div>,
+      document.body,
+    )
+
+  return (
+    <div ref={wrapRef} className="relative inline-flex min-w-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={toggle}
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`Access: ${level.name}. Choose access`}
+        title={level.description}
+        className={cn(
+          composerChip,
+          'max-w-[220px] gap-1.5 bg-transparent max-sm:max-w-[8.5rem]',
+          open && 'bg-active text-[var(--basis-text-strong)]',
+          isPlan && 'opacity-60',
+        )}
+      >
+        <AccessGlyph modeId={level.id} size={12} />
+        <span className="truncate">{level.name}</span>
+        <CaretDownIcon
+          size={9}
+          weight="light"
+          className="shrink-0 text-[var(--basis-text-faint)]"
+        />
+      </button>
+      {menu}
+    </div>
+  )
+}
+
+/** One access level, laid out as the model picker's rows are. */
+function AccessRow({ item, current }: { item: CommandMenuItemData; current: boolean }) {
+  return (
+    <CommandMenuItem
+      value={item.value}
+      className="h-auto min-h-9 gap-2.5 px-2.5 py-1.5 text-[13px] text-foreground"
+    >
+      <span className="flex w-3.5 shrink-0 justify-center">
+        <AccessGlyph modeId={item.value} size={14} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate leading-[18px]">{item.label}</span>
+        {item.description && (
+          <span className="truncate text-[11.5px] leading-4 text-muted-foreground/70">
+            {item.description}
+          </span>
+        )}
+      </span>
+      <span className="flex w-3.5 shrink-0 justify-center">
+        {current && <CheckIcon aria-label="Current access" size={14} className="text-foreground" />}
+      </span>
+    </CommandMenuItem>
   )
 }
 
