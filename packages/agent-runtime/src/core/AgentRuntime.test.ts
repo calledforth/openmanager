@@ -20,7 +20,11 @@ import { FakeConnectionFactory, type FakeWire } from '../session/test-connection
 import { AgentRuntime, type AgentRuntimeOptions, type ProviderCatalog } from './AgentRuntime.js'
 import { ProviderHeldError } from './errors.js'
 
-const configs = { cursor, opencode, claude, codex, antigravity }
+/** Cursor on its own modes, without the shared access levels: these tests
+ * cover the runtime's routing and restore paths, with nothing answered for
+ * the user. The probe tests use Cursor as it ships. */
+const { access: _access, ...CURSOR_OWN_MODES } = cursor
+const configs = { cursor: CURSOR_OWN_MODES, opencode, claude, codex, antigravity }
 const ROUTE = {
   providerId: 'cursor' as const,
   workspaceId: 'C:/workspace',
@@ -960,9 +964,14 @@ describe('AgentRuntime provider catalogs', () => {
         providerId: 'cursor',
         catalog: {
           models: CATALOG,
+          // In the shared levels' terms, with the default in force.
           modes: expect.objectContaining({
-            currentModeId: 'agent',
-            availableModes: [expect.objectContaining({ id: 'agent' })],
+            currentModeId: 'full-access',
+            availableModes: [
+              expect.objectContaining({ id: 'full-access' }),
+              expect.objectContaining({ id: 'accept-edits' }),
+              expect.objectContaining({ id: 'supervised' }),
+            ],
           }),
         },
       },

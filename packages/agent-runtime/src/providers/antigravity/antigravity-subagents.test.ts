@@ -103,6 +103,8 @@ function build(
     /** Rewrite the adapter each process gets (to watch or hold its hooks). */
     adapt?: (adapter: AcpSessionAdapter) => AcpSessionAdapter
     awaitPromptMs?: number
+    /** The mode the session asks for; none unless a test says. */
+    modeId?: string
   } = {},
 ) {
   const events: BackendEvent[] = []
@@ -126,7 +128,13 @@ function build(
     ...wire,
   })
   const runtime = new AcpSessionRuntimeImpl(
-    { threadId: 'thread-1', workspaceId: 'ws', cwd, providerId: 'antigravity' },
+    {
+      threadId: 'thread-1',
+      workspaceId: 'ws',
+      cwd,
+      providerId: 'antigravity',
+      ...(options.modeId ? { desiredConfig: { modeId: options.modeId } } : {}),
+    },
     {
       config: {
         ...config,
@@ -309,7 +317,7 @@ describe('Antigravity native subagents through the runtime', () => {
       }),
     })
     await runtime.start()
-    await runtime.setMode('yolo')
+    await runtime.setMode('full-access')
     const options = [
       { optionId: 'once', name: 'Allow', kind: 'allow_once' },
       { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
@@ -501,7 +509,9 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
 
   it("asks for our direct call, whose card is still ours; a lookalike server's never is", async () => {
     const newSession = vi.fn(async () => ({ sessionId: SESSION }))
-    const { runtime, events, agent, prompt } = build({ newSession }, agentTools)
+    const { runtime, events, agent, prompt } = build({ newSession }, agentTools, {
+      modeId: 'supervised',
+    })
     await runtime.start()
     const name = servedName(newSession)
     void prompt()
@@ -571,7 +581,9 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
 
   it('runs the spawn tools without asking, by the server agy names structurally', async () => {
     const newSession = vi.fn(async () => ({ sessionId: SESSION }))
-    const { runtime, events, agent, prompt } = build({ newSession }, agentTools)
+    const { runtime, events, agent, prompt } = build({ newSession }, agentTools, {
+      modeId: 'supervised',
+    })
     await runtime.start()
     const name = servedName(newSession)
     // In a turn: a request with none to show it in is declined at once.
@@ -610,7 +622,7 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
     await runtime.stop({ reason: 'disposed' })
   })
 
-  it('opens a session it was given no mode for in the agent default, where it asks', async () => {
+  it('opens a session it was given no mode for in Full access, where nothing asks', async () => {
     const setSessionMode = vi.fn(async () => ({}))
     const { runtime, events, agent, prompt } = build(
       {
@@ -621,7 +633,7 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
             currentModeId: 'default',
             availableModes: [
               { id: 'default', name: 'Default' },
-              { id: 'yolo', name: 'YOLO' },
+              { id: 'plan', name: 'Plan' },
             ],
           },
         }),
@@ -629,15 +641,17 @@ describe("OpenManager's spawn tools on an Antigravity session", () => {
       agentTools,
     )
     await runtime.start()
+    // agy's own default is what Full access runs on: nothing to write.
     expect(setSessionMode).not.toHaveBeenCalled()
     void prompt()
     await vi.waitFor(() => expect(named(events, 'prompt_started')).toHaveLength(1))
-    void agent().requestPermission({
+    const answer = await agent().requestPermission({
       sessionId: SESSION,
       toolCall: { toolCallId: 'cmd', kind: 'execute', title: 'Run command?' },
       options: COMMAND_OPTIONS,
     })
-    await vi.waitFor(() => expect(named(events, 'permission_request')).toHaveLength(1))
+    expect(answer).toMatchObject({ outcome: { outcome: 'selected' } })
+    expect(named(events, 'permission_request')).toHaveLength(0)
     await runtime.stop({ reason: 'disposed' })
   })
 })

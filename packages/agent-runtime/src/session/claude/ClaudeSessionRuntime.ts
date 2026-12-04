@@ -72,6 +72,7 @@ import {
   claudeContextWindowOf,
   claudeModeListing,
   claudeModelCatalog,
+  claudeModeId,
   claudePermissionMode,
   claudeSupportsContextChoice,
   isClaudeContextWindow,
@@ -400,9 +401,10 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
       options.set('mode', {
         type: 'select',
         id: 'mode',
-        name: 'Permission mode',
+        name: 'Access',
         category: 'mode',
-        currentValue: this.appliedModeId,
+        // In the host's terms, as every mode id leaving this runtime is.
+        currentValue: claudeModeId(this.appliedModeId) ?? this.appliedModeId,
         options: [],
       })
     // Everything past model and mode. Gated on the selected model inside
@@ -529,7 +531,8 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     const sessionId = resumeId ?? crypto.randomUUID()
     const desiredModel = this.spec.desiredConfig?.modelId
     // Always a mode, and always sent: left out, the CLI starts in its own
-    // `default`, which OpenManager does not offer (see `CLAUDE_PERMISSION_MODES`).
+    // `default`, which asks before every tool and stalls an agent nobody is
+    // watching. Ask first is only ever a pick the user made.
     const desiredMode = claudePermissionMode(this.spec.desiredConfig?.modeId) ?? CLAUDE_DEFAULT_MODE
     const desiredValues = this.spec.desiredConfig?.values ?? {}
     const rawEffort = desiredValues[CLAUDE_CONFIG.effort]
@@ -846,10 +849,11 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     const raw = (message as { permissionMode?: string }).permissionMode
     if (!raw || raw === 'plan') return
     this.leavingPlan = false
-    const reported = claudePermissionMode(raw)
+    // The CLI leaves plan for its own `default` whatever the session ran in
+    // before, which is not a pick anyone made.
+    const reported = raw === 'default' ? undefined : claudePermissionMode(raw)
     if (!reported) {
-      // The CLI leaves plan for its own `default`, which OpenManager does not
-      // offer: the approved plan is built in `CLAUDE_DEFAULT_MODE` instead.
+      // The approved plan is built in `CLAUDE_DEFAULT_MODE` instead.
       // Noted before the switch lands, so a tool the CLI asks about in the
       // meantime is already answered from the new mode, not prompted for.
       this.noteApplied({ modeId: CLAUDE_DEFAULT_MODE })
@@ -1837,7 +1841,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     this.leavingPlan = false
     const sessionId = await this.ready()
     const mode = claudePermissionMode(modeId)
-    if (!mode) throw new Error(`${this.providerId} has no permission mode "${modeId}"`)
+    if (!mode) throw new Error(`${this.providerId} has no access mode "${modeId}"`)
     await this.queryOrThrow().setPermissionMode(mode)
     this.noteApplied({ modeId: mode })
     this.emit(

@@ -128,7 +128,12 @@ describe('host tools on ACP agents', () => {
       },
     })
     const runtime = new AcpSessionRuntimeImpl(
-      { threadId: 'thread-1', providerId: cursor.id, cwd: 'C:/workspace' },
+      {
+        threadId: 'thread-1',
+        providerId: cursor.id,
+        cwd: 'C:/workspace',
+        desiredConfig: { modeId: 'supervised' },
+      },
       { config: cursor, host: { log: vi.fn(), agentTools }, ...brokers(), connections },
     )
     await runtime.start()
@@ -167,7 +172,12 @@ describe('host tools on ACP agents', () => {
     })
     const permissions = new PermissionBroker(() => undefined)
     const runtime = new AcpSessionRuntimeImpl(
-      { threadId: 'thread-1', providerId: cursor.id, cwd: 'C:/workspace' },
+      {
+        threadId: 'thread-1',
+        providerId: cursor.id,
+        cwd: 'C:/workspace',
+        desiredConfig: { modeId: 'supervised' },
+      },
       {
         config: cursor,
         host: { log: vi.fn(), agentTools },
@@ -218,7 +228,12 @@ describe('host tools on ACP agents', () => {
       newSession: async () => ({ sessionId: 'session-1' }),
     })
     const runtime = new AcpSessionRuntimeImpl(
-      { threadId: 'thread-1', providerId: opencode.id, cwd: 'C:/workspace' },
+      {
+        threadId: 'thread-1',
+        providerId: opencode.id,
+        cwd: 'C:/workspace',
+        desiredConfig: { modeId: 'supervised' },
+      },
       {
         config: { ...cursor, id: opencode.id, allowHostTools: opencodeAllowHostTools },
         host: { log: vi.fn(), agentTools },

@@ -357,9 +357,9 @@ export function deriveComposerControls({
         ? `${currentProviderName} is unavailable. Pick another model, or retry it from Settings.`
         : null
 
-  const planBuildModeId =
-    modeOptions.find((mode) => mode.id === 'agent')?.id ??
-    modeOptions.find((mode) => mode.id !== 'plan')?.id
+  // The access level a plan is built in: the first listed, which is the
+  // default (Full access) wherever it is offered.
+  const planBuildModeId = modeOptions.find((mode) => mode.id !== 'plan' && !mode.disabledReason)?.id
 
   return {
     runtimeState,

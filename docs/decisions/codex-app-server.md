@@ -286,15 +286,16 @@ The composer's mode control for Codex is **Access**, with four presets. Each map
 
 | Preset | `approvalPolicy` | `approvalsReviewer` | `sandbox` (thread) | `sandboxPolicy` (turn) |
 | -- | -- | -- | -- | -- |
-| Supervised | `untrusted` | `user` | `read-only` | `readOnly` |
-| **Auto-accept edits** (default) | `on-request` | `user` | `workspace-write` | `workspaceWrite` |
+| **Full access** (default) | `never` | `user` | `danger-full-access` | `dangerFullAccess` |
 | Auto | `on-request` | `auto_review` | `workspace-write` | `workspaceWrite` |
-| Full access | `never` | `user` | `danger-full-access` | `dangerFullAccess` |
+| Accept edits | `on-request` | `user` | `workspace-write` | `workspaceWrite` |
+| Ask first | `untrusted` | `user` | `read-only` | `readOnly` |
+
+The presets are the shared access levels (`@agentpack/contract`'s `access.ts`: `full-access`, `auto`, `accept-edits`, `supervised`), the same ids and labels every provider shows. A preset remembered under an older id (`auto-accept-edits`) is read as its level.
 
 Built in [CAL-260](https://linear.app/calledforth/issue/CAL-260/codex-models-reasoning-speed-and-access-in-the-composer): the presets are Codex's modes (`codex-access.ts`), listed by the probe with the default as the profile's `defaultModeId`, restored from the session when a process starts (a draft's mode is seeded at create, so its process starts in it), applied when a prompt names one (a draft's first turn), and changed through `thread/settings/update`. A restored preset the policy now rules out starts in the default, or the first allowed one. The mode shown is the preset Codex's read-back matches. A preset the managed policy, the permission profiles or the `guardian_approval` flag rules out is listed but disabled with the reason, and the runtime refuses it too (the session reads `permissionProfile/list` as the probe does). Codex model rows say `supportsAutoMode: true` (the reviewer serves every model), so the composer's filter for Claude's `auto` mode leaves Codex's Auto alone. Approvals themselves are still declined until [CAL-258](https://linear.app/calledforth/issue/CAL-258).
 
-- **Default: Auto-accept edits.** Edits inside the workspace go through, and anything that leaves the sandbox asks. It is the closest match to Claude Code's `acceptEdits`, and it keeps the sandbox on.
-- **On native Windows the default is Full access**, with a notice in the composer saying why, until [CAL-273](https://linear.app/calledforth/issue/CAL-273/make-the-codex-sandbox-work-on-windows) makes the sandbox usable. The Windows sandbox runs commands as a separate user, which breaks Git and `%TEMP%`, so a sandboxed default would fail in ways that look like Codex bugs. WSL and Linux keep the sandboxed default.
+- **Default: Full access, on every platform**, as for every provider: nothing asks until the user picks a narrower level. A session or subagent that names no preset starts in it. (It was Auto-accept edits outside native Windows; that made Codex subagents stop for approvals Claude's never asked for.) A managed policy that rules Full access out starts in the first preset it allows.
 
 ### No plan mode
 

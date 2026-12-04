@@ -13,36 +13,39 @@ try {
 
 // Schemes since gone, for a value saved before then (until ThemeProvider next
 // saves): each paints the scheme that replaced it, as
-// lib/theme-families.ts maps them. Black moved from Default to Lovable, so a
-// Default appearance that picked it now paints Lovable, either side.
-var replaced = { 'neutral-light-soft': 'neutral-light', 'lovable-light-inverse': 'lovable-light' }
+// lib/theme-families.ts maps them. The Default family is gone: its `dark`,
+// `light` and `black` paint Lovable's, and so does a first visit.
+var replaced = {
+  'neutral-light-soft': 'neutral-light',
+  'lovable-light-inverse': 'lovable-light',
+  black: 'lovable',
+  dark: 'lovable',
+  light: 'lovable-light',
+}
+
+var systemScheme = 'dark'
+try {
+  if (window.matchMedia('(prefers-color-scheme: light)').matches) systemScheme = 'light'
+} catch (error) {
+  /* ignore */
+}
 
 var theme = null
 try {
   theme = localStorage.getItem('openmanager-theme')
-  if (theme === 'black') theme = 'lovable'
 } catch (error) {
   /* ignore */
 }
 try {
   var appearance = JSON.parse(localStorage.getItem('openmanager-appearance') || 'null')
   if (appearance && typeof appearance === 'object') {
-    var scheme =
-      appearance.mode === 'system'
-        ? window.matchMedia('(prefers-color-scheme: light)').matches
-          ? 'light'
-          : 'dark'
-        : appearance.mode
+    var scheme = appearance.mode === 'system' ? systemScheme : appearance.mode
     var resolved = appearance[scheme]
-    if (appearance.family === 'default' && appearance.dark === 'black') {
-      resolved = scheme === 'dark' ? 'lovable' : 'lovable-light'
-    }
     if (typeof resolved === 'string') theme = resolved
   }
 } catch (error) {
   /* unreadable: keep the single saved scheme */
 }
-if (theme && Object.prototype.hasOwnProperty.call(replaced, theme)) theme = replaced[theme]
-if (theme && theme !== 'dark' && /^[a-z-]+$/.test(theme)) {
-  document.documentElement.dataset.theme = theme
-}
+if (!theme) theme = systemScheme
+if (Object.prototype.hasOwnProperty.call(replaced, theme)) theme = replaced[theme]
+if (/^[a-z-]+$/.test(theme)) document.documentElement.dataset.theme = theme

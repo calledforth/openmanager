@@ -159,7 +159,15 @@ function build(
   })
   const log = vi.fn()
   const runtime = new AcpSessionRuntimeImpl(
-    { threadId: 'thread-1', workspaceId: 'ws', cwd, providerId: 'antigravity', ...options.spec },
+    {
+      threadId: 'thread-1',
+      workspaceId: 'ws',
+      cwd,
+      providerId: 'antigravity',
+      // Ask first, so what agy asks reaches the user; tests of a level pick it.
+      desiredConfig: { modeId: 'supervised' },
+      ...options.spec,
+    },
     {
       config: options.config ?? antigravity,
       host: {
@@ -418,18 +426,58 @@ describe('Antigravity modes and permissions', () => {
     setSessionConfigOption.mockClear()
   })
 
-  it('lists Full access beside agy’s own modes, and no second Accept edits', async () => {
+  it('lists the shared access levels agy can run, and its own plan, in place of its modes', async () => {
     const { runtime, events } = build({})
     await runtime.start()
     const created = of(events, 'session_created')[0]?.data as {
       modes: { availableModes: Array<{ id: string }> }
     }
+    // No Auto: this agy lists no `auto` mode of its own.
     expect(created.modes.availableModes.map((mode) => mode.id)).toEqual([
-      'default',
+      'full-access',
       'accept-edits',
+      'supervised',
       'plan',
-      'yolo',
     ])
+  })
+
+  it('starts a session that asked for no mode in Full access, and allows what agy asks', async () => {
+    const turn = hangingPrompt()
+    const harness = build(
+      { setSessionConfigOption, prompt: turn.prompt },
+      { spec: { desiredConfig: {} } },
+    )
+    await harness.runtime.start()
+    // agy starts in its own default, which is what Full access runs on.
+    expect(setSessionConfigOption).not.toHaveBeenCalled()
+    const created = of(harness.events, 'session_created')[0]?.data as {
+      modes: { currentModeId: string }
+    }
+    expect(created.modes.currentModeId).toBe('full-access')
+    await inTurn(harness, turn.started)
+    const answer = await harness.child().requestPermission({ sessionId: 'session-1', ...COMMAND })
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+    expect(of(harness.events, 'permission_request')).toHaveLength(0)
+  })
+
+  it('comes back into Full access when agy leaves plan for its default', async () => {
+    const turn = hangingPrompt()
+    const harness = build({ setSessionConfigOption, prompt: turn.prompt })
+    await harness.runtime.start()
+    await harness.runtime.setMode('full-access')
+    for (const currentModeId of ['plan', 'default']) {
+      await harness.child().sessionUpdate({
+        sessionId: 'session-1',
+        update: { sessionUpdate: 'current_mode_update', currentModeId },
+      })
+    }
+    const reported = of(harness.events, 'current_mode_update').map(
+      (event) => (event.data as { currentModeId: string }).currentModeId,
+    )
+    expect(reported.slice(-2)).toEqual(['plan', 'full-access'])
+    await inTurn(harness, turn.started)
+    const answer = await harness.child().requestPermission({ sessionId: 'session-1', ...COMMAND })
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
   })
 
   it('runs agy’s own accept-edits as it is, answering nothing for it', async () => {
@@ -461,13 +509,13 @@ describe('Antigravity modes and permissions', () => {
     const turn = hangingPrompt()
     const harness = build({ setSessionConfigOption, prompt: turn.prompt })
     await harness.runtime.start()
-    await harness.runtime.setMode('yolo')
+    await harness.runtime.setMode('full-access')
     // Already in default: nothing to write, but the composer is told.
     expect(setSessionConfigOption).not.toHaveBeenCalled()
     const reported = of(harness.events, 'current_mode_update').at(-1)?.data as {
       currentModeId: string
     }
-    expect(reported.currentModeId).toBe('yolo')
+    expect(reported.currentModeId).toBe('full-access')
     await inTurn(harness, turn.started)
     const answer = await harness.child().requestPermission({ sessionId: 'session-1', ...COMMAND })
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
@@ -478,7 +526,7 @@ describe('Antigravity modes and permissions', () => {
     const turn = hangingPrompt()
     const harness = build({ setSessionConfigOption, prompt: turn.prompt })
     await harness.runtime.start()
-    await harness.runtime.setMode('yolo')
+    await harness.runtime.setMode('full-access')
     await harness.child().sessionUpdate({
       sessionId: 'session-1',
       update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
@@ -494,7 +542,7 @@ describe('Antigravity modes and permissions', () => {
     const turn = hangingPrompt()
     const harness = build({ setSessionConfigOption, prompt: turn.prompt })
     await harness.runtime.start()
-    await harness.runtime.setMode('yolo')
+    await harness.runtime.setMode('full-access')
     await harness.child().sessionUpdate({
       sessionId: 'session-1',
       update: {
@@ -515,7 +563,7 @@ describe('Antigravity modes and permissions', () => {
     const turn = hangingPrompt()
     const harness = build({ setSessionConfigOption, prompt: turn.prompt })
     await harness.runtime.start()
-    await harness.runtime.setMode('yolo')
+    await harness.runtime.setMode('full-access')
     await harness.child().sessionUpdate({
       sessionId: 'session-1',
       update: {
@@ -543,7 +591,7 @@ describe('Antigravity modes and permissions', () => {
   it('declines outside a turn even what it would allow unasked in one', async () => {
     const yolo = build({ setSessionConfigOption })
     await yolo.runtime.start()
-    await yolo.runtime.setMode('yolo')
+    await yolo.runtime.setMode('full-access')
     await expect(
       yolo.child().requestPermission({ sessionId: 'session-1', ...COMMAND }),
     ).resolves.toEqual({ outcome: { outcome: 'cancelled' } })
@@ -596,7 +644,7 @@ describe('Antigravity modes and permissions', () => {
     const turn = hangingPrompt()
     const harness = build({ setSessionConfigOption, prompt: turn.prompt })
     await harness.runtime.start()
-    await harness.runtime.setMode('yolo')
+    await harness.runtime.setMode('full-access')
     await inTurn(harness, turn.started)
     const answer = harness.child().requestPermission({
       sessionId: 'session-1',
@@ -631,7 +679,7 @@ describe('Antigravity modes and permissions', () => {
     const turn = hangingPrompt()
     const harness = build({ setSessionConfigOption, prompt: turn.prompt })
     await harness.runtime.start()
-    await harness.runtime.setMode('yolo')
+    await harness.runtime.setMode('full-access')
     await inTurn(harness, turn.started)
     const answer = harness.child().requestPermission({
       sessionId: 'session-1',
@@ -752,7 +800,7 @@ describe('Antigravity modes and permissions', () => {
     const yoloTurn = hangingPrompt()
     const yolo = build({ setSessionConfigOption, prompt: yoloTurn.prompt })
     await yolo.runtime.start()
-    await yolo.runtime.setMode('yolo')
+    await yolo.runtime.setMode('full-access')
     await inTurn(yolo, yoloTurn.started)
     void yolo.child().requestPermission({
       sessionId: 'session-1',
@@ -1567,7 +1615,7 @@ async function outcomeOf(
   const turn = hangingPrompt()
   const harness = build({ prompt: turn.prompt }, { agentTools: forgeAgentTools() })
   await harness.runtime.start()
-  if (opts.yolo) await harness.runtime.setMode('yolo')
+  if (opts.yolo) await harness.runtime.setMode('full-access')
   await inTurn(harness, turn.started)
   await setup(harness)
   let result: unknown

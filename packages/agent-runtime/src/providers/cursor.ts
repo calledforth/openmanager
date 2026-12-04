@@ -194,6 +194,15 @@ export const cursor: AcpProviderConfig = {
   // toolCallId but no sessionId. One process owns one session, so the
   // correlation target is unambiguous and no quirk is needed.
   quirks: { hostToolMark: 'providerIdentifier', autoAllowAlways: true },
+  // Cursor's own modes are agent (asks before commands), ask (read-only
+  // answers) and plan. The levels all run in agent, with the host answering
+  // what it asks as far as the level goes; ask is not offered. It has no
+  // reviewer of its own, so there is no Auto.
+  access: {
+    'full-access': { agentMode: 'agent', approve: 'all' },
+    'accept-edits': { agentMode: 'agent', approve: 'edits' },
+    supervised: { agentMode: 'agent', approve: 'none' },
+  },
   capabilities: {
     canSetModel: true,
     canSetMode: true,

@@ -654,7 +654,21 @@ describe('ClaudeSessionRuntime config', () => {
   it('refuses a permission mode Claude Code does not have', async () => {
     const { runtime } = build()
     await runtime.start()
-    await expect(runtime.setMode('yolo')).rejects.toThrow(/permission mode/)
+    await expect(runtime.setMode('warp-speed')).rejects.toThrow(/access mode/)
+  })
+
+  it('refuses dontAsk, which no access level means', async () => {
+    const { runtime } = build()
+    await runtime.start()
+    await expect(runtime.setMode('dontAsk')).rejects.toThrow(/access mode/)
+  })
+
+  it('takes the ids it offered before the levels were shared', async () => {
+    const { runtime, sdk } = build()
+    await runtime.start()
+    await runtime.setMode('acceptEdits')
+    await runtime.setMode('bypassPermissions')
+    expect(sdk.last.modes).toEqual(['acceptEdits', 'bypassPermissions'])
   })
 
   it('throws a typed error behind the capabilities it does not have', async () => {
@@ -860,20 +874,27 @@ describe('ClaudeSessionRuntime permissions', () => {
     expect(sdk.last.options.allowDangerouslySkipPermissions).toBe(true)
   })
 
-  /** `dontAsk` is "don't prompt for permissions, DENY if not pre-approved" —
-   * the most restrictive no-prompt mode, not the most permissive. It was
-   * grouped with `bypassPermissions` in the auto-allow branch, which turned it
-   * into allow-all: a user who asked to be protected without being interrupted
-   * got every tool call approved silently instead. */
-  it('denies rather than allows under dontAsk', async () => {
-    const { runtime, events, sdk } = build({ desiredConfig: { modeId: 'dontAsk' } })
+  /** Ask first runs as the CLI's own `default`, which puts every tool it
+   * has not pre-approved to the user. */
+  it('asks under Ask first', async () => {
+    const { runtime, events, sdk } = build({ desiredConfig: { modeId: 'supervised' } })
     await runtime.start()
 
-    expect(await sdk.last.useTool('Bash', { command: 'rm -rf /' }).result).toMatchObject({
-      behavior: 'deny',
+    expect(sdk.last.options.permissionMode).toBe('default')
+    void sdk.last.useTool('Bash', { command: 'rm -rf /' })
+    await vi.waitFor(() => expect(names(events)).toContain('permission_request'))
+  })
+
+  /** A session that names no mode (a new chat, a `spawn_agent` child) runs
+   * every tool without asking. */
+  it('starts a session that asked for no mode in Full access', async () => {
+    const { runtime, events, sdk } = build()
+    await runtime.start()
+
+    expect(sdk.last.options.permissionMode).toBe('bypassPermissions')
+    expect(await sdk.last.useTool('Bash', { command: 'ls' }).result).toMatchObject({
+      behavior: 'allow',
     })
-    // Still no prompt — that half of the mode was always right. Anything the
-    // user pre-approved is resolved by the CLI and never reaches the callback.
     expect(names(events)).not.toContain('permission_request')
   })
 })
@@ -967,9 +988,9 @@ describe('ClaudeSessionRuntime questions', () => {
   })
 
   it('asks even under a full-access mode', async () => {
-    // `bypassPermissions` and `dontAsk` are statements about permission, not
-    // about whether the user wants to be talked to.
-    const { runtime, events, sdk } = build({ desiredConfig: { modeId: 'dontAsk' } })
+    // Full access is a statement about permission, not about whether the
+    // user wants to be talked to.
+    const { runtime, events, sdk } = build({ desiredConfig: { modeId: 'full-access' } })
     await runtime.start()
 
     sdk.last.useTool('AskUserQuestion', askInput([oneQuestion('A?', ['x'])]))
@@ -1077,7 +1098,7 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
     const { runtime, events, sdk } = await approvedPlan()
     sdk.last.emitSystem('status', runtime.sessionId!, { status: null, permissionMode: 'default' })
 
-    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['bypassPermissions']))
+    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['full-access']))
     expect(sdk.last.modes).toEqual(['bypassPermissions'])
     // Applied state moved too, so the next reconcile compares against the
     // truth instead of skipping a write because it still thinks "plan".
@@ -1092,7 +1113,7 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
       permissionMode: 'acceptEdits',
     })
 
-    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['acceptEdits']))
+    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['accept-edits']))
     expect(sdk.last.modes).toEqual([])
   })
 
@@ -1102,7 +1123,7 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
     sdk.last.emitSystem('status', runtime.sessionId!, { status: null, permissionMode: 'default' })
 
     // The composer and a restart learn the mode the session really behaves in.
-    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['bypassPermissions']))
+    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['full-access']))
     const { result } = sdk.last.useTool('Bash', { command: 'ls' })
     expect(await result).toMatchObject({ behavior: 'allow' })
     expect(names(events)).not.toContain('permission_request')
@@ -1125,7 +1146,7 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
     await switching
 
     expect(written).toEqual(['acceptEdits'])
-    expect(modeUpdates(events)).toEqual(['acceptEdits'])
+    expect(modeUpdates(events)).toEqual(['accept-edits'])
   })
 
   it('ignores a stale plan frame and adopts the next real report', async () => {
@@ -1133,7 +1154,7 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
     sdk.last.emitSystem('status', runtime.sessionId!, { status: null, permissionMode: 'plan' })
     sdk.last.emitSystem('init', runtime.sessionId!, { permissionMode: 'acceptEdits' })
 
-    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['acceptEdits']))
+    await vi.waitFor(() => expect(modeUpdates(events)).toEqual(['accept-edits']))
   })
 
   it('never lets a report override a mode the user picked', async () => {
@@ -1146,7 +1167,7 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
     sdk.last.emitText('flush')
 
     await vi.waitFor(() => expect(names(events)).toContain('agent_message_chunk'))
-    expect(modeUpdates(events)).toEqual(['bypassPermissions'])
+    expect(modeUpdates(events)).toEqual(['full-access'])
   })
 
   it('lets the user switch after approving a plan the CLI has not reported leaving', async () => {
@@ -1156,7 +1177,7 @@ describe('ClaudeSessionRuntime mode reported by the CLI', () => {
     sdk.last.emitText('flush')
 
     await vi.waitFor(() => expect(names(events)).toContain('agent_message_chunk'))
-    expect(modeUpdates(events)).toEqual(['bypassPermissions'])
+    expect(modeUpdates(events)).toEqual(['full-access'])
   })
 })
 
@@ -1876,16 +1897,16 @@ describe('ClaudeSessionRuntime catalogs', () => {
     expect(created.models.currentModelId).toBe('default')
     // The mode is never left to the CLI: its `default` asks before every
     // tool, so a session nobody picked a mode for starts in bypass.
-    expect(created.modes.currentModeId).toBe('bypassPermissions')
+    expect(created.modes.currentModeId).toBe('full-access')
     expect(sdk.last.options.permissionMode).toBe('bypassPermissions')
-    // The `default` row supports the classifier, so nothing is filtered; the
-    // CLI's `default` mode is not offered at all.
+    // The `default` row supports the classifier, so nothing is filtered: the
+    // four shared levels, then plan.
     expect(created.modes.availableModes.map((m: { id: string }) => m.id)).toEqual([
-      'bypassPermissions',
-      'acceptEdits',
-      'plan',
+      'full-access',
       'auto',
-      'dontAsk',
+      'accept-edits',
+      'supervised',
+      'plan',
     ])
   })
 
@@ -1918,9 +1939,7 @@ describe('ClaudeSessionRuntime catalogs', () => {
     expect(model.availableModels).toHaveLength(3)
     const mode = dataFor(events, 'current_mode_update')
     expect(mode.currentModeId).toBe('plan')
-    expect(mode.availableModes?.map((entry: { id: string }) => entry.id)).toContain(
-      'bypassPermissions',
-    )
+    expect(mode.availableModes?.map((entry: { id: string }) => entry.id)).toContain('full-access')
   })
 
   it('reports an empty model catalog rather than inventing one', async () => {

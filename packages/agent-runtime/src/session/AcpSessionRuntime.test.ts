@@ -101,12 +101,16 @@ async function started(
   return { ...harness, result, child: harness.connections.last as FakeAcpConnection }
 }
 
+/** OpenCode on its own modes, without the shared access levels: the
+ * runtime's generic paths, with nothing answered for the user. */
+const { access: _access, ...OWN_MODES } = opencode
+
 const requestIdOf = (event: BackendEvent | undefined): string =>
   (event?.data as { requestId: string }).requestId
 
 describe('AcpSessionRuntime permission round-trip', () => {
   async function setupWithPermission() {
-    const harness = await started()
+    const harness = await started({}, OWN_MODES)
     const responsePromise = harness.child.requestPermission({
       sessionId: 'session-1',
       toolCall: { toolCallId: 'tool-1', title: 'Write file', kind: 'edit' },
@@ -682,7 +686,7 @@ describe('AcpSessionRuntime model and config', () => {
   it('falls back to legacy model and mode methods without config options', async () => {
     const request = vi.fn(async () => ({}))
     const setSessionMode = vi.fn(async () => ({}))
-    const { runtime } = await started({ request, setSessionMode })
+    const { runtime } = await started({ request, setSessionMode }, OWN_MODES)
 
     await runtime.setModel('legacy-model')
     await runtime.setMode('legacy-mode')

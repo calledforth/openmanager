@@ -16,8 +16,8 @@ function ThemeProbe() {
   return (
     <div>
       <span data-testid="theme-value">{theme}</span>
-      <button type="button" onClick={() => setTheme('light')}>
-        Light
+      <button type="button" onClick={() => setTheme('carbon-light')}>
+        Carbon light
       </button>
       <button type="button" onClick={() => setTheme('lovable')}>
         Lovable
@@ -27,16 +27,16 @@ function ThemeProbe() {
 }
 
 describe('ThemeProvider', () => {
-  it('defaults to dark and applies light and Lovable tokens', async () => {
+  it('defaults to Lovable and applies other schemes', async () => {
     const user = userEvent.setup()
     renderWithTheme(<ThemeProbe />)
 
-    expect(screen.getByTestId('theme-value').textContent).toBe('dark')
-    expect(document.documentElement.dataset.theme).toBeUndefined()
+    expect(screen.getByTestId('theme-value').textContent).toBe('lovable')
+    expect(document.documentElement.dataset.theme).toBe('lovable')
 
-    await user.click(screen.getByRole('button', { name: 'Light' }))
-    expect(document.documentElement.dataset.theme).toBe('light')
-    expect(localStorage.getItem('openmanager-theme')).toBe('light')
+    await user.click(screen.getByRole('button', { name: 'Carbon light' }))
+    expect(document.documentElement.dataset.theme).toBe('carbon-light')
+    expect(localStorage.getItem('openmanager-theme')).toBe('carbon-light')
 
     await user.click(screen.getByRole('button', { name: 'Lovable' }))
     expect(document.documentElement.dataset.theme).toBe('lovable')

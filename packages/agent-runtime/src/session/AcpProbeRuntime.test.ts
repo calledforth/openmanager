@@ -187,6 +187,17 @@ describe('AcpProbeRuntime model catalog', () => {
       { id: 'ask', name: 'Ask' },
     ],
   }
+  /** What a probe says of Cursor's modes before any session lists them:
+   * the access levels it runs on agent, with the default in force. */
+  const LEVELS = {
+    currentModeId: 'full-access',
+    availableModes: [
+      expect.objectContaining({ id: 'full-access', displayName: 'Full access' }),
+      expect.objectContaining({ id: 'accept-edits', displayName: 'Accept edits' }),
+      expect.objectContaining({ id: 'supervised', displayName: 'Ask first' }),
+    ],
+  }
+  const withLevels = { ...CATALOG, modes: LEVELS }
   const withoutModes = { ...cursor, models: { catalog: { ...cursor.models!.catalog!, modesFromSession: false } } } as AcpProviderConfig
 
   it("reads Cursor's catalog from its own listing, without opening a session", async () => {
@@ -194,7 +205,7 @@ describe('AcpProbeRuntime model catalog', () => {
     const newSession = vi.fn()
     const { probe } = build({ ...HANDSHAKE, request, newSession }, withoutModes)
 
-    await expect(probe.listModels('C:/workspace')).resolves.toEqual(CATALOG)
+    await expect(probe.listModels('C:/workspace')).resolves.toEqual(withLevels)
     expect(request).toHaveBeenCalledWith('cursor/list_available_models', {})
     expect(newSession).not.toHaveBeenCalled()
   })
@@ -206,8 +217,15 @@ describe('AcpProbeRuntime model catalog', () => {
 
     const listing = await probe.listModels('C:/workspace')
     expect(listing).toMatchObject(CATALOG)
-    expect(listing.modes?.currentModeId).toBe('agent')
-    expect(listing.modes?.availableModes?.map((mode) => mode.id)).toEqual(['agent', 'plan', 'ask'])
+    // In the shared levels' terms: Cursor's agent runs them, plan stays
+    // itself, and ask is not offered.
+    expect(listing.modes?.currentModeId).toBe('full-access')
+    expect(listing.modes?.availableModes?.map((mode) => mode.id)).toEqual([
+      'full-access',
+      'accept-edits',
+      'supervised',
+      'plan',
+    ])
     expect(newSession).toHaveBeenCalledTimes(1)
     expect(request).toHaveBeenCalledTimes(1)
   })
@@ -219,7 +237,7 @@ describe('AcpProbeRuntime model catalog', () => {
     })
     const { probe } = build({ ...HANDSHAKE, request, newSession })
 
-    await expect(probe.listModels('C:/workspace')).resolves.toEqual(CATALOG)
+    await expect(probe.listModels('C:/workspace')).resolves.toEqual(withLevels)
   })
 
   it('opens a session only when the listing will not answer without one', async () => {
@@ -230,7 +248,7 @@ describe('AcpProbeRuntime model catalog', () => {
     const newSession = vi.fn(async () => ({ sessionId: 'probe-session', configOptions: [] }))
     const { probe } = build({ ...HANDSHAKE, request, newSession })
 
-    await expect(probe.listModels('C:/workspace')).resolves.toEqual(CATALOG)
+    await expect(probe.listModels('C:/workspace')).resolves.toEqual(withLevels)
     expect(newSession).toHaveBeenCalledWith({ cwd: 'C:/workspace', mcpServers: [] })
     expect(request).toHaveBeenCalledTimes(2)
   })
@@ -257,6 +275,7 @@ describe('AcpProbeRuntime model catalog', () => {
     await expect(probe.listModels('C:/workspace')).resolves.toEqual({
       currentModelId: 'composer-2.5',
       availableModels: [{ id: 'composer-2.5', displayName: 'Composer 2.5' }],
+      modes: LEVELS,
     })
   })
 
@@ -268,7 +287,7 @@ describe('AcpProbeRuntime model catalog', () => {
       { ...opencode, models: { catalog: { via: 'cli', list } } },
     )
 
-    await expect(probe.listModels('C:/workspace')).resolves.toEqual(CATALOG)
+    await expect(probe.listModels('C:/workspace')).resolves.toEqual(withLevels)
     // Asked where a session would be opened: a provider can be configured
     // per folder.
     expect(list).toHaveBeenCalledWith(
@@ -311,7 +330,8 @@ describe('AcpProbeRuntime model catalog', () => {
     const { models: _models, ...silent } = cursor
     const { probe, connections } = build({ ...HANDSHAKE, request, newSession }, silent)
 
-    await expect(probe.listModels('C:/workspace')).resolves.toEqual({})
+    // No catalog, but the levels need no asking.
+    await expect(probe.listModels('C:/workspace')).resolves.toEqual({ modes: LEVELS })
     expect(request).not.toHaveBeenCalled()
     expect(newSession).not.toHaveBeenCalled()
     expect(connections.connections).toHaveLength(0)

@@ -1,4 +1,11 @@
 import type { ModelInfo, PermissionMode } from '@anthropic-ai/claude-agent-sdk'
+import {
+  ACCESS_MODE_IDS,
+  DEFAULT_ACCESS_MODE,
+  accessModeOptions,
+  normalizeModeId,
+  type AccessModeId,
+} from '@agentpack/contract'
 import type {
   ModeListing,
   ModelListing,
@@ -7,90 +14,62 @@ import type {
   SessionConfigOption,
 } from '@agentpack/contract'
 
-/** Claude Code's permission modes, as a catalog the composer can render.
+/** Claude Code's permission modes behind the shared access levels
+ * (`@agentpack/contract`'s `access.ts`).
  *
- * Unlike models, this list is NOT on the wire. `initialize` answers commands,
- * models, agents and output styles, but never modes — the CLI's own picker is
- * built from a compiled-in union, and `PermissionMode` is that union. So this
- * file is the catalog, and it is the one hand-maintained list in the provider.
- * That is only defensible because the SDK's type makes drift a *compile* error:
- * a mode added to `PermissionMode` and not to `MODE_DETAIL` fails to build.
+ * Modes are not on the wire: `initialize` answers commands, models, agents
+ * and output styles, but never modes, so the mapping below is the catalog.
+ * The SDK's `PermissionMode` union keeps it honest: a level mapped to a mode
+ * the CLI dropped fails to build.
  *
- * Descriptions are the SDK's own doc comments, condensed. They matter more here
- * than they do for models: `dontAsk` and `auto` are not self-explanatory, and
- * choosing wrong silently changes whether a tool call can run at all. */
-const MODE_DETAIL: Record<PermissionMode, { displayName: string; description: string }> = {
-  default: {
-    displayName: 'Default',
-    description: 'Asks before anything dangerous.',
-  },
-  acceptEdits: {
-    displayName: 'Accept edits',
-    description: 'Auto-accepts file edits; still asks for everything else.',
-  },
-  plan: {
-    displayName: 'Plan',
-    description: 'Explores and proposes a plan. Runs no tools.',
-  },
-  auto: {
-    displayName: 'Auto',
-    description: 'A model classifier approves or denies each prompt.',
-  },
-  dontAsk: {
-    displayName: "Don't ask",
-    description: 'Never prompts — denies anything not already pre-approved.',
-  },
-  bypassPermissions: {
-    displayName: 'Bypass permissions',
-    description: 'Runs every tool without asking. Use with care.',
-  },
+ * `dontAsk` is not offered: no level means "deny whatever is not
+ * pre-approved", and it reads as "allow" to anyone who has not read the SDK.
+ * A CLI that reports it reads as no level at all. */
+const LEVEL_TO_MODE: Record<AccessModeId | 'plan', PermissionMode> = {
+  'full-access': 'bypassPermissions',
+  auto: 'auto',
+  'accept-edits': 'acceptEdits',
+  supervised: 'default',
+  plan: 'plan',
 }
 
-/** The modes OpenManager offers. `bypassPermissions` leads: it is what every
- * session starts in, and the composer falls back to the first entry whenever
- * it has no better answer.
- *
- * The CLI's own `default` is left out on purpose. A session that stops to ask
- * before each tool stalls every agent nobody is watching — a `spawn_agent`
- * child, a scheduled prompt — and the user never wants it. Leaving it out of
- * this list is what refuses it everywhere: a remembered or stale `default`
- * fails `claudePermissionMode` and the session starts in
- * `CLAUDE_DEFAULT_MODE` instead. `MODE_DETAIL` keeps its entry only because
- * the SDK's type requires one per mode. */
-export const CLAUDE_PERMISSION_MODES: readonly PermissionMode[] = [
-  'bypassPermissions',
-  'acceptEdits',
-  'plan',
-  'auto',
-  'dontAsk',
-]
-
-/** The composer-facing catalog. Static, so the probe answers it without a
- * session and the mode picker renders before Claude has ever been run — the
- * same reason the model catalog is hoisted onto provider metadata. */
-export const CLAUDE_MODE_OPTIONS: readonly ModeOption[] = CLAUDE_PERMISSION_MODES.map(
-  (mode): ModeOption => ({ id: mode, ...MODE_DETAIL[mode] }),
-)
+/** Every level, plus plan: Claude Code runs them all. */
+const CLAUDE_MODE_OPTIONS: readonly ModeOption[] = accessModeOptions(ACCESS_MODE_IDS, {
+  plan: true,
+})
 
 /** What a session runs in when nothing asked for another mode: a new chat in
  * a workspace with no remembered pick, a `spawn_agent` child, a session whose
  * remembered mode is no longer offered, and a plan the user approved (the CLI
  * leaves plan for its own `default`). Always sent at launch, so the CLI's
- * `default` is never in force. */
-export const CLAUDE_DEFAULT_MODE: PermissionMode = 'bypassPermissions'
+ * own default is never in force unless the user picked Ask first. */
+export const CLAUDE_DEFAULT_MODE: PermissionMode = LEVEL_TO_MODE[DEFAULT_ACCESS_MODE]
 
-/** Narrow an opaque composer string to a mode the CLI accepts.
+/** Narrow a mode id (a level, `plan`, or an id remembered from before the
+ * levels were shared) to the permission mode the CLI runs it as.
  *
  * Refused here rather than sent on: `setPermissionMode` rejects an unknown mode
  * asynchronously, with the turn already dispatched. */
 export function claudePermissionMode(modeId: string | undefined): PermissionMode | undefined {
-  return CLAUDE_PERMISSION_MODES.find((mode) => mode === modeId)
+  const normalized = normalizeModeId(modeId)
+  return normalized === undefined
+    ? undefined
+    : LEVEL_TO_MODE[normalized as keyof typeof LEVEL_TO_MODE]
 }
 
-/** The catalog plus whichever mode is currently in force, narrowed to what the
- * given model supports. Omit the model — as the probe does, before anything is
- * selected — to get the unfiltered list. */
-export function claudeModeListing(currentModeId?: string, model?: ModelOption): ModeListing {
+/** The level (or `plan`) a permission mode is shown as. */
+export function claudeModeId(mode: string | undefined): string | undefined {
+  return (Object.keys(LEVEL_TO_MODE) as Array<keyof typeof LEVEL_TO_MODE>).find(
+    (id) => LEVEL_TO_MODE[id] === mode,
+  )
+}
+
+/** The catalog plus whichever mode is currently in force (a permission mode,
+ * shown as its level), narrowed to what the given model supports. Omit the
+ * model, as the probe does before anything is selected, to get the
+ * unfiltered list. */
+export function claudeModeListing(currentMode?: string, model?: ModelOption): ModeListing {
+  const currentModeId = claudeModeId(currentMode)
   return {
     availableModes: claudeModeOptionsFor(model),
     ...(currentModeId ? { currentModeId } : {}),
@@ -157,7 +136,7 @@ export function claudeModelCatalog(
 
 /** What Claude Code offers for a model's context window.
  *
- * Hand-maintained, like `MODE_DETAIL` above, because nothing on the wire says
+ * Hand-maintained, like the mode mapping above, because nothing on the wire says
  * it: `ModelInfo` carries no window size and lists no `[1m]` variants. The
  * CLI accepts a `[1m]` suffix on any model id and trusts it blindly (Haiku
  * with `[1m]` reports a 1M window it does not have), so offering the choice

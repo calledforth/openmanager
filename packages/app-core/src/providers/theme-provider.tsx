@@ -89,15 +89,10 @@ export function readStoredAppearance(): Appearance {
     const parsed: unknown = raw ? JSON.parse(raw) : null
     if (parsed && typeof parsed === 'object') {
       const saved = parsed as Record<string, unknown>
-      const family = isThemeFamilyId(saved.family) ? saved.family : DEFAULT_APPEARANCE.family
-      // Black was Default's other dark and is Lovable's dark now: whoever
-      // picked it keeps the black they chose, in Lovable.
-      const picks = saved.picks as { default?: { dark?: unknown } } | undefined
-      const pickedBlack =
-        family === 'default' && (saved.dark === 'black' || picks?.default?.dark === 'black')
+      // A family since gone (Default) is read as the default family, Lovable.
       return {
         mode: isAppearanceMode(saved.mode) ? saved.mode : DEFAULT_APPEARANCE.mode,
-        family: pickedBlack ? 'lovable' : family,
+        family: isThemeFamilyId(saved.family) ? saved.family : DEFAULT_APPEARANCE.family,
       }
     }
   } catch {

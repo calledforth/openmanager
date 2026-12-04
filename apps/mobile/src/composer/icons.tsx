@@ -40,16 +40,38 @@ export function BypassGlyph({ size = 13, color }: GlyphProps) {
   )
 }
 
-/** Which glyph a mode takes: plan, the ones that run without asking, the rest. */
+/** Accept edits: a pencil. */
+export function EditsGlyph({ size = 13, color }: GlyphProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path
+        d="M4 20l4-1 10-10-3-3L5 16zM14 7l3 3"
+        fill="none"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+    </Svg>
+  )
+}
+
+/** Auto: a four-point spark, the reviewer deciding. */
+export function AutoGlyph({ size = 13, color }: GlyphProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z" fill={color} />
+    </Svg>
+  )
+}
+
+/** Which glyph a mode takes: plan, Full access, Auto, Accept edits; Ask
+ * first and anything else the hexagon. */
 export function ModeIcon({ modeId, size, color }: GlyphProps & { modeId: string }) {
   if (modeId === 'plan') return <PlanGlyph size={size} color={color} />
-  if (
-    modeId === 'bypassPermissions' ||
-    modeId === 'dontAsk' ||
-    modeId === 'yolo' ||
-    modeId === 'full-access'
-  )
-    return <BypassGlyph size={size} color={color} />
+  if (modeId === 'full-access') return <BypassGlyph size={size} color={color} />
+  if (modeId === 'auto') return <AutoGlyph size={size} color={color} />
+  if (modeId === 'accept-edits') return <EditsGlyph size={size} color={color} />
   return <ModeGlyph size={size} color={color} />
 }
 

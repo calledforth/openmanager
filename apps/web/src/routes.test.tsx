@@ -297,14 +297,14 @@ describe('web routes', () => {
     await user.click(screen.getByRole('tab', { name: 'Appearance' }))
     await user.click(screen.getByRole('radio', { name: 'Light' }))
     expect(screen.getByRole('radio', { name: 'Light' })).toBeChecked()
-    expect(document.documentElement.dataset.theme).toBe('light')
-    expect(localStorage.getItem('openmanager-theme')).toBe('light')
+    expect(document.documentElement.dataset.theme).toBe('lovable-light')
+    expect(localStorage.getItem('openmanager-theme')).toBe('lovable-light')
 
     // Clicked, not arrowed to: the mode icons' tooltips stall jsdom's focus
     // move for seconds (a real browser takes ~300 ms).
     await user.click(screen.getByRole('radio', { name: 'Dark' }))
     expect(screen.getByRole('radio', { name: 'Dark' })).toBeChecked()
-    expect(document.documentElement.dataset.theme).toBeUndefined()
+    expect(document.documentElement.dataset.theme).toBe('lovable')
   })
 
   it('picks a theme family whose one light or dark scheme follows the mode', async () => {

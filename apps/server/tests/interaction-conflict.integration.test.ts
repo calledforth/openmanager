@@ -36,7 +36,7 @@ describe.each(['permission', 'question', 'plan'] as const)('%s answered by two c
     ['first', [0, 1]],
     ['second', [1, 0]],
   ] as const)('lets one answer win when the %s device sends first', async (_, order) => {
-    const stub = gatedFirstPrompt({ prefix: 'Waiting', suffix: '' })
+    const stub = gatedFirstPrompt({ prefix: 'Waiting', suffix: '', modes: true })
     let workspaceRoot = ''
     const host = await startProtocolHost({
       runtimeOptions: {
@@ -73,6 +73,12 @@ describe.each(['permission', 'question', 'plan'] as const)('%s answered by two c
       ...target,
     }
     const subscriptions = [await subscribe(clients[0], scope), await subscribe(clients[1], scope)]
+    // Ask first: a session in the default Full access is never asked.
+    const askFirst = clients[0].command('composer.mode.set', {
+      sessionId: target.sessionId,
+      modeId: 'supervised',
+    })
+    expect(await nextResponse(clients[0], askFirst)).toMatchObject({ type: 'response' })
     await expectCommand(clients[0], 'turn.send', { ...target, text: 'Ask me' }, 'send')
 
     const child = stub.connections.last

@@ -4,6 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk'
 import { RequestError } from '@agentclientprotocol/sdk'
+import {
+  DEFAULT_ACCESS_MODE,
+  PLAN_MODE_ID,
+  isAccessModeId,
+  normalizeModeId,
+  type AccessModeId,
+} from '@agentpack/contract'
 import type {
   AuthMethod,
   ExtensionOutcome,
@@ -66,6 +73,15 @@ import {
   type ResolvedAcpLaunch,
 } from '../providers/acp-launch.js'
 import type { AcpConnection, AcpConnectionFactory } from './AcpConnection.js'
+import {
+  accessApproves,
+  accessLevelOf,
+  agentModeForAccess,
+  initialAccessLevel,
+  presentAccessModes,
+  presentedAccessMode,
+  type AcpAccessLevel,
+} from './access-modes.js'
 import type { SessionRuntime, SessionRuntimeFactory, SessionRuntimeSpec } from './SessionRuntime.js'
 import {
   AppliedConfigCache,
@@ -244,10 +260,12 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   private initializeResponse: Record<string, unknown> = {}
   /** Whether `initialize` advertised `sessionCapabilities.resume`. */
   private resumeAdvertised = false
-  /** The host mode in force when it is one the agent cannot run itself
-   * (`emulatedModes`): the agent runs that mode's `agentMode`, and this
-   * runtime answers its permission requests. */
-  private emulatedMode: string | undefined
+  /** The access level the user is on, for an agent that runs the shared
+   * levels (`config.access`): it is in force while the agent runs the
+   * level's own mode, and comes back into force when the agent returns to
+   * that mode (out of plan, say). Starts as the level the session asked for,
+   * else the default. */
+  private accessLevel: AccessModeId | undefined
   /** The turn in flight, settled however it ends. */
   private inFlightPrompt: Promise<unknown> | undefined
   /** Prompts called but not yet written to the wire. */
@@ -298,6 +316,9 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     this.threadIdValue = spec.threadId
     this.workspaceIdValue = spec.workspaceId
     this.config = deps.config
+    this.accessLevel = deps.config.access
+      ? initialAccessLevel(deps.config.access, spec.desiredConfig?.modeId)
+      : undefined
     this.host = deps.host
     this.permissions = deps.permissions
     this.interactions = deps.interactions
@@ -463,7 +484,15 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     // process, and this is where that gets corrected.
     const { modeId, ...rest } = this.spec.desiredConfig ?? {}
     if (Object.keys(rest).length > 0) await this.applyDesiredConfig(rest)
-    if (modeId !== undefined) await this.restoreMode(modeId)
+    // An agent on the shared levels is always put in one, so a session that
+    // asked for none (a new chat, a `spawn_agent` child) runs in the default
+    // rather than in whatever the agent itself starts in.
+    // An agent that lists no modes at all has none to put it in; its level
+    // still decides what the host answers for it.
+    const listsModes =
+      (modeListingFromConfig(this.configOptions()) ?? this.reportedModes) !== undefined
+    const startMode = modeId ?? (listsModes ? this.accessLevel : undefined)
+    if (startMode !== undefined) await this.restoreMode(startMode)
     return result
   }
 
@@ -494,6 +523,17 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     try {
       await this.applyDesiredConfig({ modeId })
     } catch (error) {
+      // A level this agent no longer runs falls back to the default once.
+      if (this.config.access && modeId !== DEFAULT_ACCESS_MODE) {
+        this.host.log({
+          scope: 'acp',
+          level: 'warn',
+          message: "Could not restore the session's mode; using the default access",
+          data: { providerId: this.providerId, modeId, error: String(error) },
+        })
+        await this.restoreMode(DEFAULT_ACCESS_MODE)
+        return
+      }
       this.host.log({
         scope: 'acp',
         level: 'warn',
@@ -517,70 +557,81 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
 
   /** The agent's mode as last read back: its mode option when it has one,
    * otherwise the listing its session response and notifications carried.
-   * In the host's terms: an emulated mode reads as itself, not as the mode
+   * In the host's terms: an access level reads as itself, not as the mode
    * the agent runs under it. */
   private currentModes(): ModeListing | undefined {
     const listing = modeListingFromConfig(this.configOptions()) ?? this.reportedModes
     return listing ? this.presentModes(listing) : undefined
   }
 
-  /** A mode listing as the host shows it: the emulated modes offered beside
-   * the agent's own, and the one in force named when the agent is running
-   * the mode beneath it. */
+  /** A mode listing as the host shows it: the shared access levels in place
+   * of the agent's own modes, for an agent that runs them. */
   private presentModes(listing: ModeListing): ModeListing {
-    const emulated = this.config.emulatedModes
-    if (!emulated) return listing
-    const listed = listing.availableModes
-    const extra = Object.entries(emulated)
-      .filter(([id]) => !listed?.some((mode) => mode.id === id))
-      .map(([id, mode]) => ({
-        id,
-        displayName: mode.displayName,
-        ...(mode.description ? { description: mode.description } : {}),
-      }))
-    const current =
-      this.emulatedMode !== undefined &&
-      listing.currentModeId === emulated[this.emulatedMode]?.agentMode
-        ? this.emulatedMode
-        : listing.currentModeId
-    return {
-      ...(listed ? { availableModes: [...listed, ...extra] } : {}),
-      ...(current !== undefined ? { currentModeId: current } : {}),
-    }
+    const access = this.config.access
+    return access ? presentAccessModes(access, this.accessLevel, listing) : listing
+  }
+
+  /** The level in force, if any: the user's while the agent runs its mode. */
+  private levelInForce(): AcpAccessLevel | undefined {
+    const access = this.config.access
+    const level = this.accessLevel
+    if (!access || level === undefined) return undefined
+    const agentMode = (modeListingFromConfig(this.configOptions()) ?? this.reportedModes)
+      ?.currentModeId
+    const presented = presentedAccessMode(access, level, agentMode)
+    return isAccessModeId(presented) ? access[presented] : undefined
   }
 
   /** The mode to write to the agent for a host mode, and remembers which
    * host mode that was once the write has landed (`noteModeApplied`). */
   private agentModeFor(modeId: string): string {
-    return this.config.emulatedModes?.[modeId]?.agentMode ?? modeId
+    const access = this.config.access
+    return access ? agentModeForAccess(access, modeId) : modeId
+  }
+
+  /** A mode id as this runtime takes it. For an agent on the shared levels:
+   * a level it offers, or `plan`, in today's spelling; a level it does not
+   * offer is refused; anything else (an agent's own mode remembered from
+   * before the levels, a mode it no longer has) is the level the session is
+   * on, so a stale pick never leaves the session asking for everything. */
+  private hostModeId(modeId: string): string {
+    const access = this.config.access
+    if (!access) return modeId
+    const level = accessLevelOf(access, modeId)
+    if (level) return level
+    const normalized = normalizeModeId(modeId)
+    if (normalized === PLAN_MODE_ID) return PLAN_MODE_ID
+    if (isAccessModeId(normalized))
+      throw new Error(`${this.providerId} does not offer the access mode ${modeId}`)
+    return this.accessLevel ?? DEFAULT_ACCESS_MODE
   }
 
   private noteModeApplied(modeId: string): void {
-    this.emulatedMode = this.config.emulatedModes?.[modeId] ? modeId : undefined
+    const access = this.config.access
+    if (!access) return
+    const level = accessLevelOf(access, modeId)
+    if (level) this.accessLevel = level
   }
 
-  /** The agent says which of its own modes it is in, however it says it
-   * (`current_mode_update`, its mode config option): off the mode an
-   * emulated one runs under (into plan, say), the emulation is over, and its
-   * approvals with it. */
-  private noteAgentMode(modeId: string | undefined): void {
-    const emulated = this.emulatedMode
-    if (
-      emulated !== undefined &&
-      modeId !== undefined &&
-      modeId !== this.config.emulatedModes?.[emulated]?.agentMode
-    ) {
-      this.emulatedMode = undefined
-    }
+  /** For an agent on the shared levels: whether it has already said it runs
+   * `agentMode`, so a legacy `session/set_mode` (which reads nothing back)
+   * has nothing to change. Spares every start an RPC: a session goes into
+   * its level, and the default runs on the mode the agent starts in. */
+  private alreadyInAgentMode(agentMode: string): boolean {
+    return this.config.access !== undefined && this.reportedModes?.currentModeId === agentMode
   }
 
   private reportMode(modeId: string): void {
     const sessionId = this.sessionIdValue
     if (!sessionId) return
-    const available = this.currentModes()?.availableModes
+    // Kept in the agent's own terms, as every listing it sends is: the
+    // agent's own modes, and the mode it runs for the host's `modeId`.
+    const available = (modeListingFromConfig(this.configOptions()) ?? this.reportedModes)
+      ?.availableModes
+    const access = this.config.access
     this.reportedModes = {
       ...(available ? { availableModes: available } : {}),
-      currentModeId: modeId,
+      currentModeId: access ? agentModeForAccess(access, modeId) : modeId,
     }
     this.emit(
       routeEvent(
@@ -860,7 +911,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
   }
 
   /** A session response's state as the host shows it: modes with the
-   * emulated ones (`presentModes`). Remembers the agent's own listing. */
+   * access levels (`presentModes`). Remembers the agent's own listing. */
   private presentState(state: SessionInitialState): SessionInitialState {
     this.reportedModes = state.modes
     return state.modes ? { ...state, modes: this.presentModes(state.modes) } : state
@@ -1487,16 +1538,17 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     throw this.rpcError(sessionId, 'session/set_config_option', new Error(answer.refuse))
   }
 
-  private async writeMode(sessionId: string, modeId: string): Promise<void> {
+  private async writeMode(sessionId: string, asked: string): Promise<void> {
+    const modeId = this.hostModeId(asked)
     const agentMode = this.agentModeFor(modeId)
     const configId = this.appliedCache.modeConfigId
     if (!configId) {
-      const before = this.emulatedMode
-      await this.legacySetMode(sessionId, agentMode)
+      const before = this.accessLevel
+      if (!this.alreadyInAgentMode(agentMode)) await this.legacySetMode(sessionId, agentMode)
       this.noteModeApplied(modeId)
       // Nothing is reported for a plain legacy write, as before; only a
-      // change of emulation, which the composer cannot infer.
-      if (before !== this.emulatedMode) this.reportMode(modeId)
+      // change of access level, which the composer cannot infer.
+      if (before !== this.accessLevel) this.reportMode(modeId)
       return
     }
     await this.applyOption(sessionId, configId, agentMode)
@@ -1509,7 +1561,11 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
    * a precondition, so there is exactly one place the gate can be acquired
    * per public entry point and no path can acquire it twice. */
   private async reconcile(sessionId: string, asked: DesiredSessionConfig): Promise<void> {
-    const desired = this.withoutPlaceholderModel(asked)
+    const unplaced = this.withoutPlaceholderModel(asked)
+    const desired =
+      unplaced.modeId === undefined
+        ? unplaced
+        : { ...unplaced, modeId: this.hostModeId(unplaced.modeId) }
     if (!this.hasAppliedState()) {
       // The agent advertised no config options on this session's own wire, so
       // there is nothing to compare against and nothing to prune. Apply
@@ -1521,7 +1577,7 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       return
     }
 
-    // The agent is asked for what it can run: an emulated mode's own mode.
+    // The agent is asked for what it can run: an access level's own mode.
     const agentDesired =
       desired.modeId === undefined
         ? desired
@@ -1544,16 +1600,18 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     if (plan.staleAfterModelChange) plan = this.appliedCache.plan(agentDesired)
 
     if (desired.modeId !== undefined && agentDesired.modeId !== undefined) {
-      const before = this.emulatedMode
-      // As before emulation: a mode option written is reported, a legacy
-      // `session/set_mode` (which reads nothing back) is not.
-      const reported = plan.legacySetMode
-        ? (await this.legacySetMode(sessionId, agentDesired.modeId), false)
-        : await this.applyPlanned(sessionId, plan.mode, agentDesired.modeId, 'mode')
+      const before = this.accessLevel
+      // A mode option written is reported, a legacy `session/set_mode`
+      // (which reads nothing back) is not.
+      let reported = false
+      if (!plan.legacySetMode)
+        reported = await this.applyPlanned(sessionId, plan.mode, agentDesired.modeId, 'mode')
+      else if (!this.alreadyInAgentMode(agentDesired.modeId))
+        await this.legacySetMode(sessionId, agentDesired.modeId)
       this.noteModeApplied(desired.modeId)
-      // An emulated mode over a mode the agent was already in changes nothing
-      // on the wire, but it does change what the composer must show.
-      if (reported || before !== this.emulatedMode) this.emitMode(sessionId, desired.modeId)
+      // A level over a mode the agent was already in changes nothing on the
+      // wire, but it does change what the composer must show.
+      if (reported || before !== this.accessLevel) this.emitMode(sessionId, desired.modeId)
     }
     for (const decision of plan.values) {
       const value = desired.values?.[decision.configId]
@@ -1570,7 +1628,6 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
    * against the write's response, which repairs it. */
   private noteExternalChange(configId: string | undefined, currentValue: string | undefined): void {
     if (!configId || currentValue === undefined) return
-    if (configId === this.appliedCache.modeConfigId) this.noteAgentMode(currentValue)
     const state = this.appliedCache.state
     const option = state?.options.get(configId)
     if (!state || !option || configValueMatches(option, currentValue)) return
@@ -1910,12 +1967,8 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
       const allowed = allowOnce()
       if (allowed) return allowed
     }
-    // A mode the agent cannot run itself is the host answering for it.
-    const approve =
-      this.emulatedMode !== undefined && !asksUser
-        ? this.config.emulatedModes?.[this.emulatedMode]?.approve
-        : undefined
-    if (approve === 'all') {
+    // The access level in force answers for the user where it says to.
+    if (!asksUser && accessApproves(this.levelInForce(), string(tool.kind))) {
       const allowed = allowOnce()
       if (allowed) return allowed
     }
@@ -2231,7 +2284,6 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
         ...(modes.availableModes ? { availableModes: modes.availableModes } : {}),
         ...(modes.currentModeId !== undefined ? { currentModeId: modes.currentModeId } : {}),
       }
-      this.noteAgentMode(modes.currentModeId)
       this.emit(
         routeEvent(
           this.route(),
@@ -2257,10 +2309,6 @@ export class AcpSessionRuntimeImpl implements ManagedSessionRuntime {
     if (kind === 'config_option_update') {
       const configOptions = (update.configOptions ?? []) as SessionConfigOption[]
       this.appliedCache.refresh(configOptions, 'config_option_update')
-      // Its mode option, if it sent one: the agent may move itself this way.
-      const modeConfigId = this.appliedCache.modeConfigId
-      const mode = configOptions.find((option) => option.id === modeConfigId)
-      if (mode && typeof mode.currentValue === 'string') this.noteAgentMode(mode.currentValue)
       this.emit(
         routeEvent(this.route(), sessionId, 'session', 'config_option_update', { configOptions }),
       )

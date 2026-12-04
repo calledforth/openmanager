@@ -120,9 +120,11 @@ describe('a provider nobody has opened', () => {
           ],
         },
       ])
+      // Cursor's own modes as the shared access levels, plan kept, ask not offered.
       expect(
         host.server.composerStore.getProfile('cursor')?.availableModes?.map((mode) => mode.id),
-      ).toEqual(['agent', 'plan', 'ask'])
+      ).toEqual(['full-access', 'accept-edits', 'supervised', 'plan'])
+      expect(host.server.composerStore.getProfile('cursor')?.defaultModeId).toBe('full-access')
     })
     // No client named a folder, and nothing was opened to find any of it out.
     // The registry's own spelling of the root: a temp directory can reach the

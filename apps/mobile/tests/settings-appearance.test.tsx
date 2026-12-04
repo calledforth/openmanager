@@ -51,10 +51,10 @@ afterEach(() => {
 const flush = () => act(() => new Promise<void>((done) => setTimeout(done, 0)))
 
 describe('appearance on Settings', () => {
-  it('shows the six families, painted on the side in use, the chosen one marked', () => {
+  it('shows the five families, painted on the side in use, the chosen one marked', () => {
     const dark = familySwatches('dark', 'neutral')
     expect(dark.map((swatch) => swatch.label)).toEqual(THEME_FAMILIES.map((family) => family.label))
-    expect(dark).toHaveLength(6)
+    expect(dark).toHaveLength(5)
     expect(dark.filter((swatch) => swatch.selected).map((swatch) => swatch.id)).toEqual(['neutral'])
     expect(dark.find((swatch) => swatch.id === 'neutral')!.canvas).toBe('#171717')
     expect(familySwatches('light', 'neutral').find((s) => s.id === 'neutral')!.canvas).toBe(

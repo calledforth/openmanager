@@ -21,7 +21,14 @@ function build(
   const events: BackendEvent[] = []
   const connections = new FakeConnectionFactory(wire)
   const runtime = new AcpSessionRuntimeImpl(
-    { threadId: 't', cwd: 'C:/w', providerId: config.id, ...spec },
+    {
+      threadId: 't',
+      cwd: 'C:/w',
+      providerId: config.id,
+      // Ask first: what is not the host's own tool must reach the user.
+      desiredConfig: { modeId: 'supervised' },
+      ...spec,
+    },
     {
       config,
       host: { log: vi.fn(), onSessionTitle: vi.fn(), ...(agentTools ? { agentTools } : {}) },
@@ -254,5 +261,100 @@ describe('allow_always on requests the runtime answers itself', () => {
     expect(await answer({ ...cursor, quirks: { ...cursor.quirks, autoAllowAlways: false } })).toBe(
       'asked',
     )
+  })
+})
+
+describe('Cursor and OpenCode on the shared access levels', () => {
+  const OPTIONS = [
+    { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+  const MODES = {
+    currentModeId: 'agent',
+    availableModes: [
+      { id: 'agent', name: 'Agent' },
+      { id: 'plan', name: 'Plan' },
+      { id: 'ask', name: 'Ask' },
+    ],
+  }
+  async function answer(
+    config: AcpProviderConfig,
+    spec: Partial<SessionRuntimeSpec>,
+    kind: string,
+  ): Promise<'asked' | 'allowed'> {
+    const setSessionMode = vi.fn(async () => ({}))
+    const { runtime, events, connections } = build(
+      config,
+      { newSession: async () => ({ sessionId: 's', modes: MODES }), setSessionMode },
+      spec,
+    )
+    await runtime.start()
+    // Every level runs on Cursor's agent, which the session is already in.
+    expect(setSessionMode).not.toHaveBeenCalled()
+    let result: unknown
+    void connections.last
+      .requestPermission({
+        sessionId: 's',
+        toolCall: { toolCallId: 'c', title: 'Do it', kind },
+        options: OPTIONS,
+      } as never)
+      .then((r) => (result = r))
+    await new Promise((r) => setTimeout(r, 20))
+    if (events.some((event) => event.event === 'permission_request')) return 'asked'
+    expect(result).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } })
+    return 'allowed'
+  }
+
+  it('starts a session that asked for no mode in Full access, where nothing asks', async () => {
+    const { runtime, events } = build(
+      cursor,
+      { newSession: async () => ({ sessionId: 's', modes: MODES }) },
+      { desiredConfig: {} },
+    )
+    await runtime.start()
+    const created = events.find((event) => event.event === 'session_created')?.data as {
+      modes: { currentModeId: string; availableModes: Array<{ id: string }> }
+    }
+    expect(created.modes.currentModeId).toBe('full-access')
+    expect(created.modes.availableModes.map((mode) => mode.id)).toEqual([
+      'full-access',
+      'accept-edits',
+      'supervised',
+      'plan',
+    ])
+    expect(await answer(cursor, { desiredConfig: {} }, 'execute')).toBe('allowed')
+  })
+
+  it('lets edits through and asks for commands in Accept edits', async () => {
+    const acceptEdits = { desiredConfig: { modeId: 'accept-edits' } }
+    expect(await answer(cursor, acceptEdits, 'edit')).toBe('allowed')
+    expect(await answer(cursor, acceptEdits, 'execute')).toBe('asked')
+  })
+
+  it('asks for everything in Ask first', async () => {
+    expect(await answer(cursor, {}, 'edit')).toBe('asked')
+  })
+
+  it('switches between levels on the same agent mode without a write, and says so', async () => {
+    const setSessionMode = vi.fn(async () => ({}))
+    const { runtime, events } = build(cursor, {
+      newSession: async () => ({ sessionId: 's', modes: MODES }),
+      setSessionMode,
+    })
+    await runtime.start()
+    await runtime.setMode('full-access')
+    expect(setSessionMode).not.toHaveBeenCalled()
+    const reported = events
+      .filter((event) => event.event === 'current_mode_update')
+      .map((event) => (event.data as { currentModeId?: string }).currentModeId)
+    expect(reported.at(-1)).toBe('full-access')
+  })
+
+  it('refuses a level Cursor does not run', async () => {
+    const { runtime } = build(cursor, {
+      newSession: async () => ({ sessionId: 's', modes: MODES }),
+    })
+    await runtime.start()
+    await expect(runtime.setMode('auto')).rejects.toThrow(/does not offer/)
   })
 })

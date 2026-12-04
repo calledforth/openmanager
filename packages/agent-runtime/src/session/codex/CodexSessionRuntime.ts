@@ -43,7 +43,7 @@ import {
   codexAccessPresetOf,
   codexModeListing,
   defaultCodexAccessPreset,
-  isCodexAccessPreset,
+  codexAccessPresetFor,
   type CodexAccess,
   type CodexAccessPreset,
 } from './codex-access.js'
@@ -393,9 +393,7 @@ export class CodexSessionRuntime implements ManagedSessionRuntime {
     const serviceTier = text(values[CODEX_CONFIG.serviceTier])
     const webSearch = values[CODEX_CONFIG.webSearch]
     this.desired = {
-      preset: isCodexAccessPreset(desired?.modeId)
-        ? desired.modeId
-        : defaultCodexAccessPreset(deps.platform),
+      preset: codexAccessPresetFor(desired?.modeId) ?? defaultCodexAccessPreset(deps.platform),
       ...(effort ? { effort } : {}),
       ...(serviceTier ? { serviceTier } : {}),
       ...(isCodexWebSearchMode(webSearch) ? { webSearch } : {}),
@@ -2171,19 +2169,20 @@ export class CodexSessionRuntime implements ManagedSessionRuntime {
   async setMode(modeId: string): Promise<void> {
     await this.ready()
     return this.serialized(async () => {
-      if (!isCodexAccessPreset(modeId)) throw new Error(`Codex has no access preset ${modeId}`)
-      const blocked = this.presetBlocked(modeId)
+      const preset = codexAccessPresetFor(modeId)
+      if (!preset) throw new Error(`Codex has no access preset ${modeId}`)
+      const blocked = this.presetBlocked(preset)
       if (blocked) throw new Error(blocked)
       if (
-        modeId === this.desired.preset &&
+        preset === this.desired.preset &&
         !this.queued.has('preset') &&
-        this.readBack?.preset === modeId
+        this.readBack?.preset === preset
       )
         return
       await this.change(['preset'], () => {
-        this.desired.preset = modeId
+        this.desired.preset = preset
       })
-      this.pinned.set('preset', modeId)
+      this.pinned.set('preset', preset)
     })
   }
 
@@ -2268,11 +2267,14 @@ export class CodexSessionRuntime implements ManagedSessionRuntime {
         })
       }
     }
-    if (desired.modeId && fresh('preset', desired.modeId) && desired.modeId !== this.desired.preset) {
-      const blocked = isCodexAccessPreset(desired.modeId)
-        ? this.presetBlocked(desired.modeId)
-        : 'not an access preset'
-      if (blocked || !isCodexAccessPreset(desired.modeId)) {
+    const desiredPreset = codexAccessPresetFor(desired.modeId)
+    if (
+      desired.modeId &&
+      fresh('preset', desiredPreset ?? desired.modeId) &&
+      desiredPreset !== this.desired.preset
+    ) {
+      const blocked = desiredPreset ? this.presetBlocked(desiredPreset) : 'not an access preset'
+      if (blocked || !desiredPreset) {
         this.deps.host.log({
           scope: 'codex',
           level: 'warn',
@@ -2280,7 +2282,7 @@ export class CodexSessionRuntime implements ManagedSessionRuntime {
           data: { modeId: desired.modeId, reason: blocked },
         })
       } else {
-        this.desired.preset = desired.modeId
+        this.desired.preset = desiredPreset
         changed.add('preset')
       }
     }

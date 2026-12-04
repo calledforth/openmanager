@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { ACCESS_MODE_IDS, DEFAULT_ACCESS_MODE, accessModeOptions } from '@agentpack/contract'
 import { MessageInputView } from '../../components/chat/MessageInputView'
 import { ThemeProvider } from '../../providers/theme-provider'
 
@@ -125,12 +126,15 @@ const meta = {
         ],
       },
     ],
+    // The shared access levels every provider offers, then plan.
     modeOptions: [
-      { id: 'default', name: 'Default' },
-      { id: 'plan', name: 'Plan' },
-      { id: 'debug', name: 'Debug' },
+      ...accessModeOptions(ACCESS_MODE_IDS, { plan: true }).map((mode) => ({
+        id: mode.id,
+        name: mode.displayName,
+        ...(mode.description ? { description: mode.description } : {}),
+      })),
     ],
-    currentModeId: 'default',
+    currentModeId: DEFAULT_ACCESS_MODE,
     // The five levels Claude Code reports for an effort-capable model.
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     currentEffort: 'high',
@@ -173,5 +177,11 @@ export const Disconnected: Story = {
 export const PlanMode: Story = {
   args: {
     currentModeId: 'plan',
+  },
+}
+
+export const AcceptEdits: Story = {
+  args: {
+    currentModeId: 'accept-edits',
   },
 }

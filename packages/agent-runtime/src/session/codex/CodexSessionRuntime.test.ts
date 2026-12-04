@@ -81,7 +81,15 @@ function build(
   }
   const events: BackendEvent[] = []
   const runtime = new CodexSessionRuntime(
-    { threadId: 'thread-1', providerId: 'codex', cwd: '/work', ...options.spec },
+    {
+      threadId: 'thread-1',
+      providerId: 'codex',
+      cwd: '/work',
+      // Sandboxed, so these tests see a change of access go out; a thread
+      // that asks for no mode opens in Full access (its own test).
+      desiredConfig: { modeId: 'accept-edits' },
+      ...options.spec,
+    },
     {
       config: codex,
       host: {
@@ -126,6 +134,30 @@ const texts = (events: BackendEvent[]) =>
     .join('')
 
 describe('CodexSessionRuntime start', () => {
+  it('opens a thread that asked for no mode in Full access', async () => {
+    const { server, runtime, events } = build({ spec: { desiredConfig: {} } })
+    await runtime.start()
+
+    const [request] = server.requests('thread/start')
+    expect(request!.params).toMatchObject({
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandbox: 'danger-full-access',
+    })
+    const created = events.find((event) => event.event === 'session_created')?.data as {
+      modes: { currentModeId: string }
+    }
+    expect(created.modes.currentModeId).toBe('full-access')
+  })
+
+  it('takes the Access id it used before the levels were shared', async () => {
+    const { server, runtime } = build({ spec: { desiredConfig: { modeId: 'auto-accept-edits' } } })
+    await runtime.start()
+
+    const [request] = server.requests('thread/start')
+    expect(request!.params).toMatchObject({ sandbox: 'workspace-write' })
+  })
+
   it('opens a thread with the access preset and our thread config, then announces it', async () => {
     const { server, runtime, events } = build({ spec: { instructions: 'Be brief.' } })
     const result = await runtime.start()
@@ -2197,12 +2229,12 @@ describe('CodexSessionRuntime composer settings', () => {
     const created = events.find((e) => e.event === 'session_created')!
     expect(created.data).toMatchObject({
       modes: {
-        currentModeId: 'auto-accept-edits',
+        currentModeId: 'accept-edits',
         availableModes: [
-          { id: 'supervised', displayName: 'Supervised' },
-          { id: 'auto-accept-edits', displayName: 'Auto-accept edits' },
-          { id: 'auto', displayName: 'Auto' },
           { id: 'full-access', displayName: 'Full access' },
+          { id: 'auto', displayName: 'Auto' },
+          { id: 'accept-edits', displayName: 'Accept edits' },
+          { id: 'supervised', displayName: 'Ask first' },
         ],
       },
       configOptions: [
@@ -2614,9 +2646,10 @@ describe('CodexSessionRuntime composer settings', () => {
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
     })
-    // Said outright: a load keeps the session's remembered mode otherwise.
+    // The most access the profiles allow, said outright: a load keeps the
+    // session's remembered mode otherwise.
     expect(restored.events.filter((e) => e.event === 'current_mode_update').at(-1)).toMatchObject({
-      data: { currentModeId: 'auto-accept-edits' },
+      data: { currentModeId: 'auto' },
     })
   })
 

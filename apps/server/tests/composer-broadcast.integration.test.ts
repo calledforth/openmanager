@@ -83,11 +83,12 @@ describe('composer state across clients', () => {
       'create',
     )
     const sessionId = created.payload.session.sessionId
-    // The provider's own report seeds the selection before anyone touches it.
+    // The provider's own report seeds the selection before anyone touches it:
+    // Cursor's agent, as the default access level.
     const seeded = await collect(second, watching, (records) =>
-      composerOf(records, sessionId).some((composer) => composer.modeId === 'agent'),
+      composerOf(records, sessionId).some((composer) => composer.modeId === 'full-access'),
     )
-    expect(composerOf(seeded, sessionId).at(-1)).toMatchObject({ modeId: 'agent' })
+    expect(composerOf(seeded, sessionId).at(-1)).toMatchObject({ modeId: 'full-access' })
 
     const requestId = first.command('composer.mode.set', { sessionId, modeId: 'plan' })
     expect(await nextResponse(first, requestId)).toMatchObject({
@@ -107,15 +108,16 @@ describe('composer state across clients', () => {
         ),
     )
 
-    // Nobody sent a command for this one: the agent left plan mode on its own.
+    // Nobody sent a command for this one: the agent left plan mode on its own,
+    // back into the level it was on.
     await connections.last.sessionUpdate({
       sessionId: 'stub-session',
       update: { sessionUpdate: 'current_mode_update', currentModeId: 'agent' },
     })
     const switched = await collect(second, watching, (records) =>
-      composerOf(records, sessionId).some((composer) => composer.modeId === 'agent'),
+      composerOf(records, sessionId).some((composer) => composer.modeId === 'full-access'),
     )
-    expect(composerOf(switched, sessionId).at(-1)).toMatchObject({ modeId: 'agent' })
+    expect(composerOf(switched, sessionId).at(-1)).toMatchObject({ modeId: 'full-access' })
   })
 
   it('tells clients what a provider accepts in a prompt, from the handshake alone', async () => {
@@ -189,7 +191,7 @@ describe('composer state across clients', () => {
     )
     const sessionId = created.payload.session.sessionId
     await collect(first, live(joined), (records) =>
-      composerOf(records, sessionId).some((composer) => composer.modeId === 'agent'),
+      composerOf(records, sessionId).some((composer) => composer.modeId === 'full-access'),
     )
     const requestId = first.command('composer.mode.set', { sessionId, modeId: 'plan' })
     await nextResponse(first, requestId)
