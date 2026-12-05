@@ -420,23 +420,31 @@ async function installVersion(
         `Checksum mismatch for ${archive}: expected ${expected}, got ${actual}. Nothing was changed.`,
       )
     }
-    const unpacked = path.join(staging, 'unpacked')
-    await mkdir(unpacked)
-    await extract(archiveFile, unpacked, deps)
-    const unpackedExecutable = path.join(unpacked, executableName(deps.platform))
-    if (!(await exists(unpackedExecutable))) {
-      throw new CommandError(`${archive} has no ${executableName(deps.platform)}.`)
-    }
-    if (deps.platform !== 'win32') await chmod(unpackedExecutable, 0o755)
-    const reported = await deps.run(unpackedExecutable, ['--version'])
-    if (reported.code !== 0 || reported.stdout.trim() !== version) {
-      throw new CommandError(
-        `The downloaded ${version} does not run here: ${`${reported.stderr}${reported.stdout}`.trim() || `exit ${reported.code}`}`,
-      )
-    }
-    await writeFile(path.join(unpacked, COMPLETE_MARKER), version, 'utf8')
+    // Unpack straight into the version's own folder and check it there, so
+    // nothing is moved after the new executable has run: Windows keeps a file
+    // it just ran locked for a moment (Defender scanning it), and renaming its
+    // folder then failed with EPERM. The marker, written last, is what makes the
+    // folder an install; one without it is a leftover and is replaced.
     await rm(versionDir, { recursive: true, force: true })
-    await rename(unpacked, versionDir)
+    await mkdir(versionDir, { recursive: true })
+    try {
+      await extract(archiveFile, versionDir, deps)
+      if (!(await exists(executable))) {
+        throw new CommandError(`${archive} has no ${executableName(deps.platform)}.`)
+      }
+      if (deps.platform !== 'win32') await chmod(executable, 0o755)
+      const reported = await deps.run(executable, ['--version'])
+      if (reported.code !== 0 || reported.stdout.trim() !== version) {
+        throw new CommandError(
+          `The downloaded ${version} does not run here: ${`${reported.stderr}${reported.stdout}`.trim() || `exit ${reported.code}`}`,
+        )
+      }
+      await writeFile(marker, version, 'utf8')
+    } catch (error) {
+      // Still locked on Windows right after a failed run? Then the next install replaces it.
+      await rm(versionDir, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
     return executable
   } finally {
     await rm(staging, { recursive: true, force: true })

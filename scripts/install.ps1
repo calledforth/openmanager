@@ -96,21 +96,28 @@
       $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
       if ($actual -ne $expected) { Fail "checksum mismatch for $archive (expected $expected, got $actual). Nothing was installed." }
 
+      # Unpack straight into the version's folder and check it there: Windows
+      # keeps an exe it just ran locked for a moment (Defender scanning it), so
+      # moving its folder afterwards could fail. The marker, written last, is
+      # what makes the folder an install; one without it is replaced.
       Step 'Unpacking...'
-      $unpacked = Join-Path $staging 'unpacked'
-      New-Item -ItemType Directory -Path $unpacked | Out-Null
-      $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-      if (Test-Path $tar) {
-        & $tar -xf $zip -C $unpacked
-        if ($LASTEXITCODE -ne 0) { Fail "could not unpack $archive." }
-      } else {
-        Expand-Archive -Path $zip -DestinationPath $unpacked -Force
-      }
-      $reported = (& (Join-Path $unpacked 'openmanager.exe') --version | Out-String).Trim()
-      if ($reported -ne $version) { Fail "the downloaded openmanager.exe reports '$reported', expected $version." }
-      Set-Content -Path (Join-Path $unpacked '.install-complete') -Value $version -NoNewline
       if (Test-Path $versionDir) { Remove-Item $versionDir -Recurse -Force }
-      Move-Item -Path $unpacked -Destination $versionDir
+      New-Item -ItemType Directory -Path $versionDir | Out-Null
+      try {
+        $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+        if (Test-Path $tar) {
+          & $tar -xf $zip -C $versionDir
+          if ($LASTEXITCODE -ne 0) { Fail "could not unpack $archive." }
+        } else {
+          Expand-Archive -Path $zip -DestinationPath $versionDir -Force
+        }
+        $reported = (& $exe --version | Out-String).Trim()
+        if ($reported -ne $version) { Fail "the downloaded openmanager.exe reports '$reported', expected $version." }
+        Set-Content -Path $marker -Value $version -NoNewline
+      } catch {
+        Remove-Item $versionDir -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+      }
     } finally {
       if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
     }

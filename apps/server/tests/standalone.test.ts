@@ -297,11 +297,11 @@ function fakeInstall(options: {
   return { temp, root, binDir, execPath, deps, out, err, attachedCalls, runCalls, serviceCalls }
 }
 
-/** A release archive holding an `openmanager` whose `--version` prints `version`. */
-function buildRelease(version: string): Map<string, Buffer> {
+/** A release archive of `version` holding an `openmanager` whose `--version` prints `reports`. */
+function buildRelease(version: string, reports = version): Map<string, Buffer> {
   const staging = mkdtempSync(join(tmpdir(), 'om-release-'))
   try {
-    writeFileSync(join(staging, exeName), version)
+    writeFileSync(join(staging, exeName), reports)
     const name = archiveName(version, target!)
     const archive = join(staging, name)
     const result =
@@ -401,6 +401,29 @@ describe.skipIf(target === undefined)('standalone commands', () => {
     expect(system.attachedCalls).toEqual([[next, 'service', 'update']])
     // The version moved from stays for a manual rollback.
     expect(existsSync(system.execPath)).toBe(true)
+  })
+
+  it('update checks the new build in its own folder and moves nothing after running it', async () => {
+    const system = fakeInstall({ newest: '0.2.0', release: buildRelease('0.2.0') })
+    cleanups.push(system.temp)
+    expect(await runUpdate([], system.deps)).toBe(0)
+    const next = join(system.root, 'versions', '0.2.0', exeName)
+    // Windows locks a file it just ran for a moment, so its folder must already be in place.
+    expect(system.runCalls).toContainEqual([next, '--version'])
+    expect(readdirSync(join(system.root, 'versions')).sort()).toEqual(['0.1.0', '0.2.0'])
+  })
+
+  it('update replaces a leftover folder without a marker, and removes a build that does not run', async () => {
+    const system = fakeInstall({ newest: '0.2.0', release: buildRelease('0.2.0', '0.1.9') })
+    cleanups.push(system.temp)
+    const leftover = join(system.root, 'versions', '0.2.0')
+    mkdirSync(leftover)
+    writeFileSync(join(leftover, 'half-unpacked'), '')
+    expect(await runUpdate([], system.deps)).toBe(1)
+    expect(system.err[0]).toContain('does not run here')
+    expect(existsSync(leftover)).toBe(false)
+    expect(readdirSync(join(system.root, 'versions'))).toEqual(['0.1.0'])
+    expect(existsSync(join(system.binDir, launcherFile))).toBe(false)
   })
 
   it('update --status-file records each step for the server that asked for it', async () => {
