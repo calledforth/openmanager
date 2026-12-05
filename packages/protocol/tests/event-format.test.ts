@@ -24,6 +24,7 @@ const DIGESTS: Record<number, string> = {
   10: '9df4a23c5b3078b3ef38923e60f7ec1eed00cde1a3a5bfb5626935dffe3b87e2',
   11: '509658b191e4f8cced143329cb6cf05cc97983fc1c0672bd0bfa9b7c29af79db',
   12: '6efc51599496585287b76287a211f1548cdf4cbb4e912b689d4c6b477fce390f',
+  13: 'f76759ede4f47c242c16f29f754cb2f4194e55bbd2ec1f2f039cd7e4c4bdbde9',
 }
 
 function digest(): string {

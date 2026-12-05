@@ -147,11 +147,15 @@ export function claudeModelCatalog(
  *   `applyFlagSettings({env})` switches mid-session in either direction.
  * - Haiku 4.5 is 200K and has no larger window.
  *
+ * Fable 5.2, Sonnet 5.5 and Haiku 5.5 measured the same way on CLI 2.1.332,
+ * 2026-12-02: 1M with no suffix, 200K under the switch.
+ *
  * Keyed by family and version as the CLI names them in ids and labels
  * (`claude-opus-5-5`, "Opus 5.5"). A model missing here gets no control: a
  * new release shows up without one until it is added, which is the safe way
  * round. */
 const CLAUDE_CONTEXT_WINDOWS: Record<string, { choice: true } | { fixedTokens: number }> = {
+  'fable-5-2': { choice: true },
   'fable-5-1': { choice: true },
   'fable-5': { choice: true },
   'opus-5-5': { choice: true },
@@ -159,8 +163,10 @@ const CLAUDE_CONTEXT_WINDOWS: Record<string, { choice: true } | { fixedTokens: n
   'opus-4-8': { choice: true },
   'opus-4-7': { choice: true },
   'opus-4-6': { choice: true },
+  'sonnet-5-5': { choice: true },
   'sonnet-5': { choice: true },
   'sonnet-4-6': { choice: true },
+  'haiku-5-5': { choice: true },
   'haiku-4-5': { fixedTokens: 200_000 },
 }
 

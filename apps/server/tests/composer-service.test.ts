@@ -987,3 +987,176 @@ describe('durable runtime config mapping', () => {
     })
   })
 })
+
+// Claude Code lists Fable 5.2 as `fable` when its own account data is warm and
+// only as `claude-fable-5-2`, last, when it starts cold (CLI 2.1.332). Both
+// shapes, as the environment's event log recorded them on 2026-12-02.
+const row = (id: string, displayName: string, resolvedModel: string) => ({
+  id,
+  displayName,
+  resolvedModel,
+})
+const WARM = [
+  row('default', 'Default (recommended)', 'claude-opus-5-5'),
+  row('opus', 'Opus 5.5', 'claude-opus-5-5'),
+  row('fable', 'Fable 5.2', 'claude-fable-5-2'),
+  row('sonnet', 'Sonnet 5.5', 'claude-sonnet-5-5'),
+  row('claude-fable-5-1', 'Fable 5.1', 'claude-fable-5-1'),
+]
+const COLD = [
+  row('default', 'Default (recommended)', 'claude-opus-5-5'),
+  row('opus', 'Opus 5.5', 'claude-opus-5-5'),
+  row('sonnet', 'Sonnet 5.5', 'claude-sonnet-5-5'),
+  row('claude-fable-5-1', 'Fable 5.1', 'claude-fable-5-1'),
+  row('claude-fable-5-2', 'Fable 5.2', 'claude-fable-5-2'),
+]
+const ids = (store: ComposerStore) =>
+  store.getProfile('cursor')?.availableModels?.map((model) => model.modelId)
+
+describe('one model listed under another id', () => {
+  const sessionHarness = async () => {
+    const { runtime, store } = await harness()
+    const service = createComposerService(
+      runtime,
+      { snapshot: () => [provider], rejection: () => undefined },
+      store,
+      (sessionId) =>
+        Promise.resolve({
+          providerId: 'cursor' as const,
+          threadId: sessionId.replace('session', 'thread'),
+          workspaceId: 'workspace-1',
+          cwd: '/workspace/one',
+          sessionId: `provider-${sessionId}`,
+        }),
+      { sessionForThread: (threadId) => threadId.replace('thread', 'session') },
+    )
+    const listed = (
+      threadId: string,
+      availableModels: ReturnType<typeof row>[],
+      currentModelId: string,
+      event: 'session_created' | 'session_loaded' = 'session_created',
+    ) =>
+      service.onRuntimeEvent({
+        id: `event-${threadId}-${availableModels.length}`,
+        seq: 1,
+        timestamp: '2026-12-02T00:00:00.000Z',
+        providerId: 'cursor',
+        threadId,
+        workspaceId: 'workspace-1',
+        sessionId: `provider-${threadId}`,
+        category: 'lifecycle',
+        event,
+        data: { models: { availableModels, currentModelId } },
+      })
+    return { service, store, listed }
+  }
+
+  it('keeps an alias row, in its place, through a probe that lists it only by its concrete id', async () => {
+    const { service, store } = await harness()
+    service.observeCatalog('cursor', { models: { availableModels: WARM } })
+    service.observeCatalog('cursor', { models: { availableModels: COLD } })
+
+    expect(ids(store)).toEqual(['default', 'opus', 'fable', 'sonnet', 'claude-fable-5-1'])
+    expect(store.getProfile('cursor')?.availableModels?.[2]).toMatchObject({
+      modelId: 'fable',
+      name: 'Fable 5.2',
+      resolvedModel: 'claude-fable-5-2',
+    })
+    // The next warm listing changes nothing.
+    service.observeCatalog('cursor', { models: { availableModels: WARM } })
+    expect(ids(store)).toEqual(['default', 'opus', 'fable', 'sonnet', 'claude-fable-5-1'])
+  })
+
+  it('does the same when a session started cold reports its catalog', async () => {
+    const { store, listed } = await sessionHarness()
+    listed('thread-1', WARM, 'fable')
+    listed('thread-2', COLD, 'opus')
+
+    expect(ids(store)).toEqual(['default', 'opus', 'fable', 'sonnet', 'claude-fable-5-1'])
+  })
+
+  it('puts an alias newly listed for a held concrete id in that row’s place', async () => {
+    const { service, store } = await harness()
+    service.observeCatalog('cursor', { models: { availableModels: COLD } })
+    service.observeCatalog('cursor', { models: { availableModels: WARM } })
+
+    expect(ids(store)).toEqual(['default', 'opus', 'sonnet', 'claude-fable-5-1', 'fable'])
+    expect(store.getProfile('cursor')?.availableModels?.at(-1)?.resolvedModel).toBe(
+      'claude-fable-5-2',
+    )
+  })
+
+  it('follows an alias to the model it runs as after a release', async () => {
+    const { service, store } = await harness()
+    service.observeCatalog('cursor', { models: { availableModels: WARM } })
+    service.observeCatalog('cursor', {
+      models: {
+        availableModels: WARM.map((model) =>
+          model.id === 'fable' ? { ...model, resolvedModel: 'claude-fable-5-3' } : model,
+        ),
+      },
+    })
+
+    expect(store.getProfile('cursor')?.availableModels?.[2]).toMatchObject({
+      modelId: 'fable',
+      resolvedModel: 'claude-fable-5-3',
+    })
+  })
+
+  it('leaves a listing alone when two missing rows run as the model it lists', async () => {
+    const { service, store } = await harness()
+    service.observeCatalog('cursor', { models: { availableModels: WARM } })
+    service.observeCatalog('cursor', {
+      models: {
+        availableModels: [
+          row('claude-opus-5-5', 'Opus 5.5', 'claude-opus-5-5'),
+          ...WARM.slice(2),
+        ],
+      },
+    })
+
+    expect(ids(store)).toEqual(['fable', 'sonnet', 'claude-fable-5-1', 'claude-opus-5-5'])
+  })
+
+  it("records what a session's model runs as, and keeps it when a later catalog lacks the row", async () => {
+    const { service, listed } = await sessionHarness()
+    service.seedSession('session-1', { modelId: 'fable' })
+    listed('thread-1', WARM, 'fable')
+    expect(service.sessionComposer('session-1')).toMatchObject({
+      modelId: 'fable',
+      resolvedModel: 'claude-fable-5-2',
+    })
+
+    listed('thread-1', COLD, 'fable', 'session_loaded')
+    expect(service.sessionComposer('session-1')).toMatchObject({
+      modelId: 'fable',
+      resolvedModel: 'claude-fable-5-2',
+    })
+  })
+
+  it('takes what a newly picked model runs as from the catalog, and forgets the old one', async () => {
+    const { service, listed } = await sessionHarness()
+    service.seedSession('session-1', { modelId: 'fable' })
+    listed('thread-1', WARM, 'fable')
+
+    await service.dispatch({
+      type: 'command',
+      requestId: 'model-1',
+      name: COMPOSER_MODEL_SET_CAPABILITY,
+      payload: { sessionId: 'session-1', modelId: 'opus' },
+    })
+    expect(service.sessionComposer('session-1')).toMatchObject({
+      modelId: 'opus',
+      resolvedModel: 'claude-opus-5-5',
+    })
+
+    await service.dispatch({
+      type: 'command',
+      requestId: 'model-2',
+      name: COMPOSER_MODEL_SET_CAPABILITY,
+      payload: { sessionId: 'session-1', modelId: 'typed-by-hand' },
+    })
+    expect(service.sessionComposer('session-1').modelId).toBe('typed-by-hand')
+    expect(service.sessionComposer('session-1').resolvedModel).toBeUndefined()
+  })
+})

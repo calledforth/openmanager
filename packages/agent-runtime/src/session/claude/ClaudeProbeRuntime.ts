@@ -149,11 +149,9 @@ export class ClaudeProbeRuntime implements ProbeRuntime {
       })),
       // The catalog comes out of the handshake we were already paying for, so
       // the composer can offer Claude models before anybody has run a Claude
-      // session. `resolvedModel` is deliberately dropped: it exists so a host
-      // can match a persisted wire id (`claude-sonnet-5`) back to the alias
-      // row that covers it (`sonnet`), and nothing in openmanager ever learns
-      // a wire id — the only Claude model ids it stores are ones this list
-      // handed the picker. Carry it through the day something else does.
+      // session. Each row keeps `resolvedModel`: the CLI lists one model under
+      // different ids from launch to launch (`fable` warm, `claude-fable-5-2`
+      // cold), and it is what lets the composer find a stored id in either.
       models: {
         availableModels: claudeModelCatalog(init.models, await this.defaultContextWindow(query)),
       },

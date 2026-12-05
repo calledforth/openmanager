@@ -34,7 +34,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { usePortaledMenu } from '../ui/usePortaledMenu'
 import { behindModal } from '../../lib/modal-layers'
 import { useHoldFocus, useRegisterPicker } from '../command/pickerRegistry'
-import { modelHint, modelLabel } from './modelLabel'
+import { modelHint, modelLabel, unlistedModelLabel } from './modelLabel'
 import { contextWindowConfigOption, effortConfigOption } from './modelConfig'
 import type { ProviderModelGroup, ProviderModelOption } from './providerModelGroups'
 import {
@@ -372,11 +372,16 @@ export function ProviderModelPicker<P extends ProviderId = ProviderId>({
   }, [scopedModels, customRow])
 
   const currentGroup = groups.find((group) => group.providerId === currentProviderId)
-  const currentModel =
-    currentGroup?.models.find((model) => model.id === currentModelId) ?? currentGroup?.models[0]
+  // A model the catalog does not list is named for itself, never for the
+  // catalog's first row: that is a different model from the one in use.
+  const currentModel = currentGroup?.models.find((model) => model.id === currentModelId)
   const currentLabel = currentModel
     ? modelLabel(currentModel.name, currentModel.description)
-    : (currentModelId.split('/').pop() ?? 'Model')
+    : currentModelId
+      ? unlistedModelLabel(currentModelId)
+      : currentGroup?.models[0]
+        ? modelLabel(currentGroup.models[0].name, currentGroup.models[0].description)
+        : 'Model'
   const selectedKey = favoriteModelKey(currentProviderId, currentModelId)
 
   const { open, setOpen, toggle, close, menuCoords, wrapRef, triggerRef, menuRef } =

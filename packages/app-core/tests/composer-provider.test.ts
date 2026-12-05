@@ -39,7 +39,11 @@ describe('draft composer settings', () => {
         name: 'Claude Opus 5.5',
         configOptions: [setting('context', ['300k', '1m']), setting('thinking', ['true', 'false'])],
       },
-      { modelId: 'gpt-5.4', name: 'GPT-5.4', configOptions: [setting('reasoning', ['medium', 'high'])] },
+      {
+        modelId: 'gpt-5.4',
+        name: 'GPT-5.4',
+        configOptions: [setting('reasoning', ['medium', 'high'])],
+      },
       { modelId: 'default', name: 'Auto', configOptions: [] },
     ],
     updatedAt: 1,
@@ -73,7 +77,10 @@ describe('draft composer settings', () => {
     // session may not have them.
     expect(
       draftConfigOptions(
-        [...catalog.availableModels!.map((model) => ({ ...model })), { modelId: 'new', name: 'New' }],
+        [
+          ...catalog.availableModels!.map((model) => ({ ...model })),
+          { modelId: 'new', name: 'New' },
+        ],
         'new',
         borrowed,
       )?.map((option) => option.id),
@@ -318,5 +325,69 @@ describe('composer gating on provider health', () => {
     expect(providerBlocksComposer('auth_required')).toBe(true)
     expect(providerBlocksComposer('binary_missing')).toBe(true)
     expect(providerBlocksComposer('failed')).toBe(true)
+  })
+})
+
+describe('a model listed under another id', () => {
+  // Claude Code's cold catalog (CLI 2.1.332) lists Fable 5.2 only by its
+  // concrete id, and its warm one only as the alias `fable`.
+  const cold: ProviderComposerProfile = {
+    availableModels: [
+      { modelId: 'default', name: 'Default (recommended)', resolvedModel: 'claude-opus-5-5' },
+      { modelId: 'opus', name: 'Opus 5.5', resolvedModel: 'claude-opus-5-5' },
+      { modelId: 'claude-fable-5-2', name: 'Fable 5.2', resolvedModel: 'claude-fable-5-2' },
+    ],
+    defaultModelId: 'opus',
+    updatedAt: 1,
+  }
+  const warm: ProviderComposerProfile = {
+    ...cold,
+    availableModels: [
+      cold.availableModels![0]!,
+      cold.availableModels![1]!,
+      { modelId: 'fable', name: 'Fable 5.2', resolvedModel: 'claude-fable-5-2' },
+    ],
+  }
+  const session = (models: { currentModelId: string; currentResolvedModel?: string }) =>
+    resolveSessionComposerRuntime(
+      { sessionId: 'session-1', providerId: 'claude', models },
+      { modelId: 'opus' },
+      cold,
+      { modelOwner: 'session' },
+    )
+
+  it("shows a session's alias as the row it ran as, not the provider default", () => {
+    expect(
+      session({ currentModelId: 'fable', currentResolvedModel: 'claude-fable-5-2' }).models
+        ?.currentModelId,
+    ).toBe('claude-fable-5-2')
+  })
+
+  it("shows a session's own model as itself when no row is it, never the default", () => {
+    expect(session({ currentModelId: 'fable' }).models?.currentModelId).toBe('fable')
+  })
+
+  it('shows a stored concrete id as the alias row that runs as it', () => {
+    const resolved = resolveSessionComposerRuntime(
+      {
+        sessionId: 'session-1',
+        providerId: 'claude',
+        models: { currentModelId: 'claude-fable-5-2' },
+      },
+      undefined,
+      warm,
+      { modelOwner: 'session' },
+    )
+    expect(resolved.models?.currentModelId).toBe('fable')
+  })
+
+  it('shows a draft preference as the row that runs as it', () => {
+    const draft = resolveDraftComposerRuntime({
+      workspacePath: '/repos/alpha',
+      providerId: 'claude',
+      preference: { modelId: 'claude-fable-5-2' },
+      profile: warm,
+    })
+    expect(draft.models?.currentModelId).toBe('fable')
   })
 })

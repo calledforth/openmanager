@@ -11,6 +11,7 @@ import {
   modelHint,
   modelLabel,
   slashQueryFromText,
+  unlistedModelLabel,
   type AcpSessionRuntimeState,
   type ComposerChoice,
   type FavoriteModelKey,
@@ -228,8 +229,13 @@ export function currentModelLabel(
   modelId: string,
 ): string {
   const group = groups.find((entry) => entry.providerId === providerId)
-  const model = group?.models.find((entry) => entry.id === modelId) ?? group?.models[0]
-  return model ? modelLabel(model.name, model.description) : modelId.split('/').pop() || 'Model'
+  // A model the catalog does not list is named for itself, never for the
+  // first row: that is a different model from the one in use.
+  const model = group?.models.find((entry) => entry.id === modelId)
+  if (model) return modelLabel(model.name, model.description)
+  if (modelId) return unlistedModelLabel(modelId)
+  const first = group?.models[0]
+  return first ? modelLabel(first.name, first.description) : 'Model'
 }
 
 /** The label a choice list gives `id`, or the id's last segment, as web's pill does. */

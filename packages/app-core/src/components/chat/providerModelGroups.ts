@@ -134,6 +134,7 @@ export function buildProviderModelGroups(args: {
       id: model.modelId,
       name: model.name,
       ...(model.description ? { description: model.description } : {}),
+      ...(model.resolvedModel ? { resolvedModel: model.resolvedModel } : {}),
       ...(model.effortLevels?.length ? { effortLevels: model.effortLevels } : {}),
       ...(model.supportsFastMode ? { supportsFastMode: true } : {}),
       ...(model.supportsAutoMode ? { supportsAutoMode: true } : {}),
