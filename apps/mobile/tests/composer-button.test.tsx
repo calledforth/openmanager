@@ -19,6 +19,8 @@ import type { ComposerModel } from '../src/composer/model'
 // own glyphs and its own wiring to the composer's send and stop.
 // @ts-expect-error -- react-native-web ships no types; it stands in for react-native here.
 vi.mock('react-native', async () => await import('react-native-web'))
+// The phone's image files need React Native's runtime; a sent photo kept there is not under test here.
+vi.mock('../src/lib/image-cache', () => ({ keepSentImage: vi.fn() }))
 vi.mock('react-native-svg', () => {
   const Stub = ({ children }: { children?: unknown }) => children ?? null
   return { default: Stub, Path: Stub, Rect: Stub }

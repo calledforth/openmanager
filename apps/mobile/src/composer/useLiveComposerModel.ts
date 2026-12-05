@@ -26,6 +26,7 @@ import {
 import { selectActiveTurn, type EnvironmentState } from '@openmanager/environment-client'
 
 import { usePageConnectionStatus } from '../environment/PhoneEnvironmentProvider'
+import { keepSentImage } from '../lib/image-cache'
 import { choiceLabel, primaryAction, stopAction, whileBusyOf, type ComposerModel } from './model'
 import { effortChoicesOf, modeChoicesOf, picksOf } from './controls-view'
 import { useThreadPort, type ThreadPort } from './thread-port'
@@ -236,13 +237,27 @@ export function useLiveComposerModel(sessionId: string | null): {
   // As web's "Not synced" mark: said only once an edit is at risk, never
   // while it waits out the pause in typing or is on the wire.
   const syncStatus = useDraftSyncStatus(useComposerDraftStore(), draftKey)
+  const keepSent = useCallback(
+    (stored: UploadedImageAttachment[]) => {
+      const environmentId = client.getState().environment?.environmentId
+      if (environmentId) {
+        for (const image of stored) keepSentImage(environmentId, image.id, image.previewUrl)
+      }
+      return stored
+    },
+    [client],
+  )
   const draft = useComposerDraft({
     draftKey,
     imageUploadEnabled,
     imageSupportMessage,
     ports: useMemo(
       () => ({
-        uploadAttachments,
+        // What the phone sends is kept on it as it is stored: the transcript
+        // shows it from disk, not read back over the tunnel.
+        uploadAttachments: uploadAttachments
+          ? async (drafts: DraftImageAttachment[]) => keepSent(await uploadAttachments(drafts))
+          : undefined,
         send,
         uploadOwner: () => ownerRef.current,
         // The environment's uploader, with the session named: the one the
@@ -250,30 +265,33 @@ export function useLiveComposerModel(sessionId: string | null): {
         // draft's go through the shared uploader, held for its project.
         ...(!isDraft && uploadAttachments && client.uploadArtifact
           ? {
-              uploadFor: async (owner: string, drafts: DraftImageAttachment[]) => {
-                const stored: UploadedImageAttachment[] = []
-                for (const draft of drafts) {
-                  const artifact = await client.uploadArtifact!({
-                    sessionId: owner,
-                    name: draft.file.name,
-                    mimeType: draft.file.type,
-                    bytes: draft.file,
-                  })
-                  stored.push({
-                    id: artifact.artifactId,
-                    name: artifact.name,
-                    mimeType: artifact.mimeType,
-                    size: artifact.sizeBytes,
-                    previewUrl: draft.previewUrl,
-                    sessionId: owner,
-                  })
-                }
-                return stored
-              },
+              // All at once, in the order attached: one at a time over the
+              // tunnel costs a round trip each.
+              uploadFor: async (owner: string, drafts: DraftImageAttachment[]) =>
+                keepSent(
+                  await Promise.all(
+                    drafts.map(async (draft): Promise<UploadedImageAttachment> => {
+                      const artifact = await client.uploadArtifact!({
+                        sessionId: owner,
+                        name: draft.file.name,
+                        mimeType: draft.file.type,
+                        bytes: draft.file,
+                      })
+                      return {
+                        id: artifact.artifactId,
+                        name: artifact.name,
+                        mimeType: artifact.mimeType,
+                        size: artifact.sizeBytes,
+                        previewUrl: draft.previewUrl,
+                        sessionId: owner,
+                      }
+                    }),
+                  ),
+                ),
             }
           : {}),
       }),
-      [client, isDraft, send, uploadAttachments],
+      [client, isDraft, keepSent, send, uploadAttachments],
     ),
   })
 

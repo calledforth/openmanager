@@ -68,6 +68,30 @@ export function keepImage(
   }
 }
 
+/**
+ * Keep a photo this phone sent, from the file it was picked from, under the
+ * artifact the environment stored it as: the transcript shows it from disk
+ * rather than reading back over the tunnel what the phone just uploaded.
+ * Only a `file://` photo is copied; anything else is read when shown.
+ */
+export function keepSentImage(environmentId: string, artifactId: string, localUri: string) {
+  if (!localUri.startsWith('file://')) return
+  try {
+    const file = fileOf(environmentId, artifactId)
+    if (!file || file.exists) return
+    const source = new File(localUri)
+    if (!source.exists || source.size <= 0) return
+    folderOf(environmentId).create({ intermediates: true, idempotent: true })
+    // Copied aside and moved in whole, as `keepImage` writes.
+    const partial = new File(folderOf(environmentId), `${artifactId}.part`)
+    if (partial.exists) partial.delete()
+    source.copy(partial)
+    partial.move(file)
+  } catch {
+    // Read from the environment when shown, as any other image.
+  }
+}
+
 /** Drop the oldest kept images until all of them fit `budget`. */
 export function trimKeptImages(budget: number = IMAGE_CACHE_BUDGET_BYTES) {
   try {

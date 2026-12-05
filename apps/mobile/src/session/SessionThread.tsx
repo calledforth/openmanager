@@ -39,6 +39,7 @@ import { GlassContent } from '../ui/Glass'
 import { IconButton } from '../ui/IconButton'
 import { Screen } from '../ui/Screen'
 import { ChildSessionCards } from './ChildSessionCards'
+import { usePrefetchImages } from './prefetch-images'
 import { countRender } from './render-probe'
 import { createScrollFollower, flingsDown, flingsUp, MAINTAIN_POSITION } from './scroll-anchor'
 import { DockSlotContext, ReadOnlyBar, SessionDock, type DockSlot } from './SessionDock'
@@ -220,6 +221,8 @@ export const SessionThread = memo(function SessionThread({
   composer,
 }: SessionThreadProps) {
   countRender('SessionThread')
+  // Every image of the transcript, read onto the phone before the reader gets to it.
+  usePrefetchImages(messages)
   const insets = useSafeAreaInsets()
   const theme = usePhoneTheme()
   const listRef = useRef<FlatList<UIMessage>>(null)

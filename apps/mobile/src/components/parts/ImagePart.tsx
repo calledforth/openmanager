@@ -3,8 +3,7 @@ import { useEffect, useState } from 'react'
 import { Image, type ImageLoadEventData, type NativeSyntheticEvent } from 'react-native'
 import { useEnvironmentClientOptional, type ArtifactSource } from '@openmanager/app-core/logic'
 
-import { readAsDataUri } from '../../lib/dataUri'
-import { keepImage, keptImageUri } from '../../lib/image-cache'
+import { artifactKey, loadImage, shownImage } from '../../lib/image-loader'
 import { usePhoneTheme } from '../../theme/ThemeProvider'
 import { tap } from '../../ui/haptics'
 import { Press } from '../../ui/Press'
@@ -23,31 +22,6 @@ export const imageKey = (image: GalleryImage) =>
 
 export const imageName = (image: GalleryImage) => image.name?.trim() || 'Image'
 
-/*
- * Stored bytes once read, by what the native image view is handed: the kept
- * file's URI (`image-cache.ts`), or the data URI when it could not be kept,
- * up to a budget of characters, oldest out first. A row that remounts (the
- * list opens anew, the page comes back) and the viewer over a gallery show
- * the image at once. A read that failed is not kept, so a remount tries again.
- */
-const CACHE_BUDGET = 48 * 1024 * 1024
-const cache = new Map<string, string>()
-let cacheSize = 0
-
-const artifactKey = (artifact: ArtifactSource) =>
-  `${artifact.draftId !== undefined ? `draft:${artifact.draftId}` : `session:${artifact.sessionId}`}:${artifact.artifactId}`
-
-function remember(key: string, uri: string) {
-  if (cache.has(key)) return
-  cache.set(key, uri)
-  cacheSize += uri.length
-  for (const [oldest, value] of cache) {
-    if (cacheSize <= CACHE_BUDGET || cache.size <= 1) break
-    cache.delete(oldest)
-    cacheSize -= value.length
-  }
-}
-
 export interface ImageSource {
   /** Something the native image view can show; undefined while on its way or when it cannot be read. */
   uri: string | undefined
@@ -59,8 +33,9 @@ const WAITING: ImageSource = { uri: undefined, failed: false }
 const UNREADABLE: ImageSource = { uri: undefined, failed: true }
 
 /**
- * What an image shows: its own URL, or its stored bytes fetched through the
- * environment client (`fetchArtifact`) while it is on screen, and remembered.
+ * What an image shows: its own URL, or its stored bytes, from the phone when
+ * they are here (`image-loader.ts`) and else read through the environment
+ * ahead of any image only read ahead of the reader.
  */
 export function useImageSource(image: Pick<GalleryImage, 'url' | 'artifact'>): ImageSource {
   const client = useEnvironmentClientOptional()
@@ -71,40 +46,33 @@ export function useImageSource(image: Pick<GalleryImage, 'url' | 'artifact'>): I
   const draftId = artifact?.draftId
   const artifactId = artifact?.artifactId
   const [fetched, setFetched] = useState<{ key: string; uri: string | null } | null>(null)
-  // Read on this phone before, in this run or an earlier one: shown from disk at once.
-  if (key && artifactId && environmentId && !cache.has(key)) {
-    const kept = keptImageUri(environmentId, artifactId)
-    if (kept) remember(key, kept)
-  }
+  // Read before, in this run or an earlier one: shown at once.
+  const here = artifact ? shownImage(environmentId, artifact) : undefined
   useEffect(() => {
-    if (!key || !artifactId || cache.has(key)) return
-    if (!client?.fetchArtifact) {
-      setFetched({ key, uri: null })
-      return
-    }
-    const controller = new AbortController()
+    if (!key || !artifactId || here !== undefined) return
     const target: ArtifactSource =
       draftId !== undefined ? { draftId, artifactId } : { sessionId: sessionId!, artifactId }
-    client
-      .fetchArtifact(target, { signal: controller.signal })
-      .then(readAsDataUri)
-      .then(
-        (dataUri) => {
-          const uri = (environmentId && keepImage(environmentId, artifactId, dataUri)) || dataUri
-          remember(key, uri)
-          if (!controller.signal.aborted) setFetched({ key, uri })
-        },
-        () => {
-          if (!controller.signal.aborted) setFetched({ key, uri: null })
-        },
-      )
-    return () => controller.abort()
-  }, [artifactId, client, draftId, environmentId, key, sessionId])
+    const fetchArtifact = client?.fetchArtifact
+      ? (input: ArtifactSource) => client.fetchArtifact!(input)
+      : undefined
+    // Not called off when the tile goes: the read lands on the phone for next time.
+    let live = true
+    loadImage(fetchArtifact, environmentId, target, 'now').then(
+      (uri) => {
+        if (live) setFetched({ key, uri })
+      },
+      () => {
+        if (live) setFetched({ key, uri: null })
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [artifactId, client, draftId, environmentId, here, key, sessionId])
 
   if (image.url) return { uri: image.url, failed: false }
   if (!key) return UNREADABLE
-  const cached = cache.get(key)
-  if (cached !== undefined) return { uri: cached, failed: false }
+  if (here !== undefined) return { uri: here, failed: false }
   if (fetched?.key === key)
     return fetched.uri === null ? UNREADABLE : { uri: fetched.uri, failed: false }
   return WAITING
