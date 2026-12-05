@@ -18,6 +18,8 @@ import type { ComposerModel } from '../src/composer/model'
 // The button as the dock draws it, on react-native-web: its own Press, its
 // own glyphs and its own wiring to the composer's send and stop.
 // @ts-expect-error -- react-native-web ships no types; it stands in for react-native here.
+// The phone's image files need React Native's runtime; a sent photo kept there is not under test here.
+vi.mock('../src/lib/image-cache', () => ({ keepSentImage: vi.fn() }))
 vi.mock('react-native', async () => await import('react-native-web'))
 vi.mock('react-native-svg', () => {
   const Stub = ({ children }: { children?: unknown }) => children ?? null
