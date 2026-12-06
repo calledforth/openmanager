@@ -1,15 +1,9 @@
-import {
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Worker } from 'node:worker_threads'
 import { decode as decodeJpeg, encode as encodeJpeg } from 'jpeg-js'
 import { PNG } from 'pngjs'
+import type { PreviewAnswer, PreviewJob } from './image-preview-worker.ts'
 import type { Logger } from './logger.ts'
 
 /*
@@ -328,7 +322,7 @@ function encode(picture: Shrunk, originalBytes: number): PreviewImage | undefine
  * The preview of an image's bytes, or undefined when the original should be
  * sent: a format this cannot read (WebP, GIF), a picture too large to decode
  * here, or one whose preview would not be much smaller. Synchronous and
- * CPU-bound; `createImagePreviews` runs it in steps, one image at a time.
+ * CPU-bound; `createImagePreviews` runs it on a worker thread, one image at a time.
  */
 export function renderPreview(bytes: Buffer, mimeType: string): PreviewImage | undefined {
   const type = mimeType.toLowerCase()
@@ -336,18 +330,99 @@ export function renderPreview(bytes: Buffer, mimeType: string): PreviewImage | u
   return decoded ? encode(shrink(decoded, bytes, type), bytes.length) : undefined
 }
 
-/** `renderPreview`, giving the event loop a turn between decoding, scaling and encoding. */
-async function renderPreviewInSteps(bytes: Buffer, mimeType: string) {
-  const type = mimeType.toLowerCase()
-  const decoded = decodeSource(bytes, type)
-  if (!decoded) return undefined
-  await nextTurn()
-  const shrunk = shrink(decoded, bytes, type)
-  await nextTurn()
-  return encode(shrunk, bytes.length)
+/**
+ * Where previews are made: a worker thread, so decoding a photo (a second or
+ * more of script) never holds the event loop every client's connection runs
+ * on. Started on the first image and stopped after a quiet spell, which hands
+ * back the memory a large picture took. One image at a time.
+ */
+const WORKER_IDLE_MS = 30_000
+
+/** The worker could not make it: not the image's fault, so nothing is kept for it. */
+class WorkerUnavailable extends Error {}
+
+/**
+ * The worker's code. The standalone build bundles it in as a string (one
+ * file, no worker script beside it); otherwise it is the module beside this
+ * one, `.ts` when run from source and `.js` when built.
+ */
+declare const __IMAGE_PREVIEW_WORKER__: string | undefined
+
+function spawnPreviewWorker(): Worker {
+  if (typeof __IMAGE_PREVIEW_WORKER__ === 'string') {
+    return new Worker(__IMAGE_PREVIEW_WORKER__, { eval: true })
+  }
+  const extension = import.meta.url.endsWith('.ts') ? '.ts' : '.js'
+  return new Worker(new URL(`./image-preview-worker${extension}`, import.meta.url))
 }
 
-const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
+function createPreviewWorker() {
+  let worker: Worker | undefined
+  let idle: NodeJS.Timeout | undefined
+  let nextId = 0
+  const pending = new Map<
+    number,
+    { resolve: (answer: PreviewAnswer) => void; reject: (error: Error) => void }
+  >()
+
+  const failAll = (error: Error) => {
+    for (const job of pending.values()) job.reject(error)
+    pending.clear()
+  }
+  const start = () => {
+    const started = spawnPreviewWorker()
+    started.unref()
+    started.on('message', (answer: PreviewAnswer) => {
+      const job = pending.get(answer.id)
+      pending.delete(answer.id)
+      job?.resolve(answer)
+    })
+    started.on('error', (error) => {
+      failAll(new WorkerUnavailable(error.message))
+    })
+    started.on('exit', () => {
+      if (worker === started) worker = undefined
+      failAll(new WorkerUnavailable('The preview worker stopped.'))
+    })
+    return started
+  }
+
+  return {
+    render(path: string, mimeType: string): Promise<PreviewAnswer> {
+      clearTimeout(idle)
+      worker ??= start()
+      const id = (nextId += 1)
+      const answered = new Promise<PreviewAnswer>((resolve, reject) => {
+        pending.set(id, { resolve, reject })
+      })
+      worker.postMessage({ id, path, mimeType } satisfies PreviewJob)
+      const settle = () => {
+        if (pending.size > 0 || !worker) return
+        const stopping = worker
+        idle = setTimeout(() => {
+          if (worker === stopping && pending.size === 0) {
+            worker = undefined
+            void stopping.terminate()
+          }
+        }, WORKER_IDLE_MS)
+        idle.unref()
+      }
+      answered.then(settle, settle)
+      return answered
+    },
+  }
+}
+
+const previewWorker = createPreviewWorker()
+
+/** `renderPreview` of a stored file, run on the worker. */
+async function renderPreviewOffThread(path: string, mimeType: string) {
+  const answer = await previewWorker.render(path, mimeType)
+  if ('error' in answer) throw new Error(answer.error)
+  if (!answer.bytes) return undefined
+  const bytes = Buffer.from(answer.bytes.buffer, answer.bytes.byteOffset, answer.bytes.byteLength)
+  return { bytes, mimeType: answer.mimeType } satisfies PreviewImage
+}
 
 function isOpaque(rgba: Uint8Array) {
   for (let at = 3; at < rgba.length; at += 4) if (rgba[at] !== 255) return false
@@ -361,13 +436,15 @@ const NONE = 'none'
 /**
  * Previews kept beside the store's bytes, in `<directory>/previews`, made the
  * first time one is asked for (or ahead, `warm`) and never again: an
- * artifact's bytes never change. One is made at a time, off the request that
- * asked, so a burst of tiles cannot hold the event loop for long.
+ * artifact's bytes never change. One is made at a time, on a worker thread,
+ * so a burst of tiles never holds the event loop.
  */
 export function createImagePreviews(options: { directory: string; log?: Logger }) {
   const folder = join(options.directory, 'previews')
   mkdirSync(folder, { recursive: true })
   const making = new Map<string, Promise<PreviewFile | undefined>>()
+  /** Images the worker could not make a preview of in this run. */
+  const unavailable = new Set<string>()
   let queue: Promise<unknown> = Promise.resolve()
 
   const kept = (artifactId: string): PreviewFile | undefined | null => {
@@ -395,15 +472,20 @@ export function createImagePreviews(options: { directory: string; log?: Logger }
     source: { path: string; mimeType: string },
   ): Promise<PreviewFile | undefined> => {
     const run = queue.then(async () => {
-      // Whatever else waits on the loop goes first.
-      await nextTurn()
       let preview: PreviewImage | undefined
       try {
-        preview = await renderPreviewInSteps(readFileSync(source.path), source.mimeType)
+        preview = await renderPreviewOffThread(source.path, source.mimeType)
       } catch (error) {
         options.log?.('debug', 'image preview could not be made', {
           reason: error instanceof Error ? error.message : 'unknown',
         })
+        // The worker went (a picture too large for its memory, or no worker
+        // at all): the original is sent this time, and this run does not try
+        // that image again.
+        if (error instanceof WorkerUnavailable) {
+          unavailable.add(artifactId)
+          return undefined
+        }
         preview = undefined
       }
       const name = preview
@@ -439,6 +521,7 @@ export function createImagePreviews(options: { directory: string; log?: Logger }
     if (!/^[0-9a-f-]{36}$/i.test(artifactId)) return Promise.resolve(undefined)
     const found = kept(artifactId)
     if (found !== null) return Promise.resolve(found)
+    if (unavailable.has(artifactId)) return Promise.resolve(undefined)
     const pending = making.get(artifactId)
     if (pending) return pending
     const made = make(artifactId, source).finally(() => making.delete(artifactId))

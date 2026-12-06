@@ -125,6 +125,9 @@ export async function faststart(path: string): Promise<boolean> {
     if (index.start < firstMedia.start || index.size > MAX_MOOV_BYTES) return false
     moov = await read(index.start, index.size)
     if (moov.length !== index.size || moov.includes('cmov', 0, 'latin1')) return false
+    // A last box may give its size as 0, "to the end of the file". Moved in
+    // front of the media it would swallow it, so it says its own size now.
+    if (index.header === 8 && moov.readUInt32BE(0) === 0) moov.writeUInt32BE(index.size, 0)
     // Everything from the first media box up to the index moves down by the index's size.
     if (!shiftChunkOffsets(moov, index.size, firstMedia.start, index.start)) return false
     proceed = true

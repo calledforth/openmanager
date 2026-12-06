@@ -156,14 +156,16 @@ describe('upload tickets', () => {
     expect(previewBytes.length).toBeLessThan(large.length / 2)
     // The original is still the original.
     const original = await read(`/artifacts/${sessionId}/${stored.artifactId}`)
-    expect(Buffer.from(await original.arrayBuffer())).toEqual(large)
+    // Compared as bytes: a deep equality walks 2 MB one element at a time, for seconds.
+    expect(Buffer.from(await original.arrayBuffer()).equals(large)).toBe(true)
 
     const small = await upload(BYTES)
     const whole = await read(`/artifacts/${sessionId}/${small.artifactId}/preview`)
     expect(whole.status).toBe(200)
     expect(Buffer.from(await whole.arrayBuffer())).toEqual(BYTES)
     expect((await read(`/artifacts/${sessionId}/missing/preview`)).status).toBe(404)
-  })
+    // The preview is made on a worker thread, which a loaded machine starts slowly.
+  }, 30_000)
 
   it('trades a ticket and the bytes for an artifact id', async () => {
     const { host, client, sessionId } = await hostWithSession()

@@ -103,6 +103,21 @@ describe('faststart', () => {
     expect(at(videoTwo!, chunks[2]!)).toBe('VIDEO-TWO')
   })
 
+  it('gives an index sized "to the end of the file" its own size once it is first', async () => {
+    const { file, chunks, moovSize } = lateIndexMp4()
+    const sizedToEnd = Buffer.from(file)
+    sizedToEnd.writeUInt32BE(0, file.length - moovSize)
+    const path = fileWith(sizedToEnd)
+    expect(await faststart(path)).toBe(true)
+    const fixed = readFileSync(path)
+    const moovAt = fixed.indexOf('moov', 0, 'latin1') - 4
+    expect(fixed.readUInt32BE(moovAt)).toBe(moovSize)
+    // The media follows the index as a box of its own.
+    expect(fixed.toString('latin1', moovAt + moovSize + 4, moovAt + moovSize + 8)).toBe('mdat')
+    const [videoOne] = chunkOffsets(fixed)
+    expect(fixed.subarray(videoOne!, videoOne! + chunks[0]!.length).toString()).toBe('VIDEO-ONE')
+  })
+
   it('leaves a file whose index is already first, or that is not an MP4, as it was', async () => {
     const { file } = lateIndexMp4()
     const path = fileWith(file)
