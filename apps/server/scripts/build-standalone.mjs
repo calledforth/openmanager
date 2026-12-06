@@ -56,6 +56,21 @@ mkdirSync(outDir, { recursive: true })
 const bundle = join(outDir, 'openmanager.mjs')
 const executable = join(outDir, process.platform === 'win32' ? 'openmanager.exe' : 'openmanager')
 
+// Image previews are made on a worker thread (src/image-preview.ts). An
+// executable has no worker script beside it, so the worker and what it uses
+// are bundled into a string the server starts it from.
+const previewWorker = await build({
+  entryPoints: [join(serverDir, 'src', 'image-preview-worker.ts')],
+  write: false,
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+  logLevel: 'warning',
+  // Read only where the server starts the worker, never inside it.
+  define: { 'import.meta.url': '""' },
+})
+
 await build({
   entryPoints: [join(serverDir, 'src', 'main.ts')],
   outfile: bundle,
@@ -64,7 +79,10 @@ await build({
   format: 'esm',
   target: 'node24',
   logLevel: 'warning',
-  define: { __OPENMANAGER_VERSION__: JSON.stringify(version) },
+  define: {
+    __OPENMANAGER_VERSION__: JSON.stringify(version),
+    __IMAGE_PREVIEW_WORKER__: JSON.stringify(previewWorker.outputFiles[0].text),
+  },
   // CommonJS dependencies call require(); an ES module bundle has none.
   banner: {
     js: "import { createRequire as __openmanagerRequire } from 'node:module'; const require = __openmanagerRequire(import.meta.url);",

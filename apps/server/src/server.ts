@@ -30,6 +30,7 @@ import {
   SEARCH_MESSAGES_CAPABILITY,
   SESSION_CREATE_EXPLICIT_CAPABILITY,
   UPLOAD_TICKET_CAPABILITY,
+  ARTIFACT_PREVIEW_CAPABILITY,
   PROVIDER_CATALOG_CAPABILITY,
   PROVIDER_DISCOVERY_CAPABILITY,
   PROVIDER_HEALTH_CAPABILITY,
@@ -171,6 +172,7 @@ export const SERVER_CAPABILITIES = [
   'workspace.remove',
   'workspace.icon',
   UPLOAD_TICKET_CAPABILITY,
+  ARTIFACT_PREVIEW_CAPABILITY,
   FILESYSTEM_BROWSE_CAPABILITY,
   ENVIRONMENT_SETTINGS_GET_CAPABILITY,
   ENVIRONMENT_SETTINGS_SET_CAPABILITY,
@@ -591,7 +593,7 @@ export async function startServer(config: ServerConfig) {
     sessionId: string,
     selection: Pick<WorkspaceComposerPreference, 'modelId' | 'modeId' | 'configValues'>,
   ) => void = () => undefined
-  const artifacts = createArtifactStore(eventDatabase, config.dataDir)
+  const artifacts = createArtifactStore(eventDatabase, config.dataDir, { log })
   const drafts = createDraftService({
     database: eventDatabase,
     environmentId: () => identity.environmentId,

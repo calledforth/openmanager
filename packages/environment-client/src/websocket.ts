@@ -21,7 +21,9 @@ import {
   SubscriptionLaggingSchema,
   SubscriptionTransientSchema,
   advanceClientLiveness,
+  ARTIFACT_PREVIEW_CAPABILITY,
   artifactPath,
+  artifactPreviewPath,
   artifactStreamPath,
   ArtifactStreamGrantSchema,
   createClientLivenessState,
@@ -98,6 +100,7 @@ import {
 import { createEnvironmentStore, type EnvironmentStore } from './store'
 import type {
   ArtifactCache,
+  ArtifactTarget,
   ComposerPreferenceTarget,
   ConnectionFailure,
   EnvironmentClient,
@@ -414,6 +417,14 @@ export function createWebSocketEnvironmentClient(
   let assembler = new FragmentAssembler()
   let environmentId = options.environmentId ?? null
   let capabilities = new Set<string>()
+  /** An artifact's bytes, or its preview, on this environment's HTTP origin. */
+  const artifactUrl = (input: ArtifactTarget, preview: boolean) => {
+    const path =
+      input.draftId !== undefined
+        ? draftArtifactPath(input.draftId, input.artifactId)
+        : artifactPath(input.sessionId, input.artifactId)
+    return environmentHttpUrl(options.url, preview ? artifactPreviewPath(path) : path)
+  }
   /** The id each unacknowledged interaction answer went out under. */
   const answerIds = new Map<string, { answer: string; commandId: string }>()
   /** Bumped on every handshake and close so a stale resync stops after its awaits. */
@@ -2247,7 +2258,8 @@ export function createWebSocketEnvironmentClient(
     },
     async fetchArtifact(input, init) {
       const cache = options.artifactCache
-      // A kept copy needs no token, so it answers offline too.
+      // A kept copy needs no token, so it answers offline too. The original
+      // serves for its preview as well.
       const kept = await cache?.read(input.artifactId).catch(() => undefined)
       if (kept) return kept
       // The token goes in this request, so it goes only where a handshake is
@@ -2255,21 +2267,14 @@ export function createWebSocketEnvironmentClient(
       if (!ready) {
         throw new EnvironmentClientError('unavailable', 'Not connected to the environment.')
       }
+      const preview = init?.preview === true && capabilities.has(ARTIFACT_PREVIEW_CAPABILITY)
       const fetchBytes = options.fetch ?? globalThis.fetch
       let response: Response
       try {
-        response = await fetchBytes(
-          environmentHttpUrl(
-            options.url,
-            input.draftId !== undefined
-              ? draftArtifactPath(input.draftId, input.artifactId)
-              : artifactPath(input.sessionId, input.artifactId),
-          ),
-          {
-            headers: options.credential ? { authorization: `Bearer ${options.credential}` } : {},
-            signal: init?.signal,
-          },
-        )
+        response = await fetchBytes(artifactUrl(input, preview), {
+          headers: options.credential ? { authorization: `Bearer ${options.credential}` } : {},
+          signal: init?.signal,
+        })
       } catch (error) {
         if (init?.signal?.aborted) throw error
         throw new EnvironmentClientError('unavailable', 'The environment could not be reached.')
@@ -2278,11 +2283,27 @@ export function createWebSocketEnvironmentClient(
         throw await artifactTransferError(response, 'The artifact could not be read.')
       }
       const bytes = await response.blob()
-      // Images only: a video is streamed in ranges, never kept whole.
-      if (cache && bytes.type.startsWith('image/') && bytes.size <= MAX_CACHED_ARTIFACT_BYTES) {
+      // Images only: a video is streamed in ranges, never kept whole. A
+      // preview is not the original the cache keeps.
+      if (
+        cache &&
+        !preview &&
+        bytes.type.startsWith('image/') &&
+        bytes.size <= MAX_CACHED_ARTIFACT_BYTES
+      ) {
         void cache.write(input.artifactId, bytes).catch(() => undefined)
       }
       return bytes
+    },
+    artifactRequest(input, request) {
+      // As for `fetchArtifact`: the credential goes only where a handshake holds.
+      if (!ready) {
+        throw new EnvironmentClientError('unavailable', 'Not connected to the environment.')
+      }
+      const preview = request?.preview === true && capabilities.has(ARTIFACT_PREVIEW_CAPABILITY)
+      const headers: Record<string, string> = {}
+      if (options.credential) headers.authorization = `Bearer ${options.credential}`
+      return { url: artifactUrl(input, preview), headers, preview }
     },
     async artifactStreamUrl(input, init) {
       // The credential goes only where a handshake is holding, as for bytes.

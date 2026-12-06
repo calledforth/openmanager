@@ -912,7 +912,30 @@ export interface EnvironmentClient {
    * Bytes never travel on the command channel. Clients that have no such
    * route leave this out, and views show the image as unavailable.
    */
-  fetchArtifact?(input: ArtifactTarget, init?: { signal?: AbortSignal }): Promise<Blob>
+  fetchArtifact?(
+    input: ArtifactTarget,
+    init?: {
+      signal?: AbortSignal
+      /**
+       * Read the image's preview (`artifact.preview`): scaled to fit a phone's
+       * screen, a fraction of the bytes. Asked of an environment without
+       * previews, the original is read.
+       */
+      preview?: boolean
+    },
+  ): Promise<Blob>
+  /**
+   * Where to read an artifact's bytes, and the headers to send, for a reader
+   * that writes them straight to a file (a phone's native download) rather
+   * than through `fetchArtifact`. Throws while no handshake holds, as
+   * `fetchArtifact` does: the credential goes only where one is held now.
+   * `preview` is honoured only where the environment has previews; the
+   * answer's `preview` says whether the URL leads to one or to the original.
+   */
+  artifactRequest?(
+    input: ArtifactTarget,
+    options?: { preview?: boolean },
+  ): { url: string; headers: Record<string, string>; preview: boolean }
   /**
    * A URL a media player can stream a session's artifact from, in byte
    * ranges, with no headers of its own: a `<video>` element, or a phone's

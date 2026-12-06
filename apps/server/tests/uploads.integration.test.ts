@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, writeFile } from 'node:fs
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PNG } from 'pngjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeConnectionFactory } from '@agentpack/runtime/testing'
 import {
@@ -94,7 +95,9 @@ function put(
 }
 
 const blobs = async (host: ProtocolHost) =>
-  (await readdir(join(host.dataDir, 'uploads'))).filter((entry) => entry !== 'partial')
+  (await readdir(join(host.dataDir, 'uploads'))).filter(
+    (entry) => entry !== 'partial' && entry !== 'previews',
+  )
 const partials = (host: ProtocolHost) => readdir(join(host.dataDir, 'uploads', 'partial'))
 
 function attachmentRows(host: ProtocolHost) {
@@ -117,6 +120,52 @@ describe('upload tickets', () => {
     }
     expect(bootstrap.capabilities).toContain('upload.ticket.create')
   })
+
+  it('answers a smaller preview of a large image, and the original of a small one', async () => {
+    const { host, client, sessionId } = await hostWithSession()
+    const bootstrap = (await (await fetch(`${host.server.url}/bootstrap`)).json()) as {
+      capabilities: string[]
+    }
+    expect(bootstrap.capabilities).toContain('artifact.preview')
+    // A noisy 2000 by 1200 picture: megabytes of PNG.
+    const width = 2000
+    const height = 1200
+    const data = Buffer.alloc(width * height * 4)
+    for (let at = 0; at < data.length; at += 4) {
+      data[at] = (at * 7) % 251
+      data[at + 1] = (at * 13) % 241
+      data[at + 2] = 200
+      data[at + 3] = 255
+    }
+    const large = PNG.sync.write(Object.assign(new PNG({ width, height }), { data }))
+    const upload = async (bytes: Buffer) => {
+      const ticket = UploadResponseSchemas['upload.ticket.create'].parse(
+        await requestTicket(client, sessionId, { sizeBytes: bytes.byteLength }),
+      ).payload
+      return UploadResultSchema.parse(await (await put(host, ticket.uploadPath, bytes)).json())
+    }
+    const read = (path: string) =>
+      fetch(`${host.server.url}${path}`, { headers: { authorization: `Bearer ${host.token}` } })
+
+    const stored = await upload(large)
+    const preview = await read(`/artifacts/${sessionId}/${stored.artifactId}/preview`)
+    expect(preview.status).toBe(200)
+    expect(preview.headers.get('content-type')).toBe('image/jpeg')
+    expect(preview.headers.get('cache-control')).toBe('no-store')
+    const previewBytes = Buffer.from(await preview.arrayBuffer())
+    expect(previewBytes.length).toBeLessThan(large.length / 2)
+    // The original is still the original.
+    const original = await read(`/artifacts/${sessionId}/${stored.artifactId}`)
+    // Compared as bytes: a deep equality walks 2 MB one element at a time, for seconds.
+    expect(Buffer.from(await original.arrayBuffer()).equals(large)).toBe(true)
+
+    const small = await upload(BYTES)
+    const whole = await read(`/artifacts/${sessionId}/${small.artifactId}/preview`)
+    expect(whole.status).toBe(200)
+    expect(Buffer.from(await whole.arrayBuffer())).toEqual(BYTES)
+    expect((await read(`/artifacts/${sessionId}/missing/preview`)).status).toBe(404)
+    // The preview is made on a worker thread, which a loaded machine starts slowly.
+  }, 30_000)
 
   it('trades a ticket and the bytes for an artifact id', async () => {
     const { host, client, sessionId } = await hostWithSession()
@@ -521,7 +570,7 @@ describe('upload service', () => {
     create()
     expect(await readdir(partial)).toEqual([])
     // A crash between the rename and the insert leaves a blob no row names.
-    expect(await readdir(join(dataDir, 'uploads'))).toEqual(['partial'])
+    expect(await readdir(join(dataDir, 'uploads'))).toEqual(['partial', 'previews'])
     database.close()
   })
 
@@ -549,12 +598,12 @@ describe('upload service', () => {
     await hold(RECENT, now.value)
 
     const service = create()
-    expect(await readdir(join(dataDir, 'uploads'))).toEqual(['partial', RECENT].sort())
+    expect(await readdir(join(dataDir, 'uploads'))).toEqual(['partial', 'previews', RECENT].sort())
 
     // A day later, issuing a ticket sweeps the one that has aged out since.
     now.value += HELD_UPLOAD_TTL_MS + 1
     service.dispatch(ticketCommand('sweep'), context)
-    expect(await readdir(join(dataDir, 'uploads'))).toEqual(['partial'])
+    expect(await readdir(join(dataDir, 'uploads'))).toEqual(['partial', 'previews'])
     expect(database.prepare('SELECT count(*) AS count FROM attachments').get()).toEqual({
       count: 0,
     })
