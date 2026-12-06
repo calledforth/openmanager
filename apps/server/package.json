@@ -20,12 +20,15 @@
   "dependencies": {
     "@agentpack/runtime": "workspace:*",
     "@openmanager/protocol": "workspace:*",
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0",
     "ws": "8.21.0",
     "zod": "4.4.3"
   },
   "devDependencies": {
     "@openmanager/environment-client": "workspace:*",
     "@types/node": "24.13.3",
+    "@types/pngjs": "6.0.5",
     "@types/ws": "8.18.1",
     "esbuild": "0.28.2",
     "eslint": "^9.39.4",

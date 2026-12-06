@@ -3,6 +3,9 @@ import { constants, mkdirSync, readFileSync, statSync, renameSync, rmSync, write
 import { copyFile, open, stat, statfs } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { createImagePreviews } from './image-preview.ts'
+import { faststart } from './mp4-faststart.ts'
+import type { Logger } from './logger.ts'
 import { extensionOf, sniffMedia, SNIFF_BYTES } from './media-sniff.ts'
 import {
   isAllowedUploadType,
@@ -79,11 +82,13 @@ export function createArtifactStore(
   database: DatabaseSync,
   dataDir: string,
   /** What one session may share in all; tests lower it. */
-  limits: { sharedBytesPerSession?: number } = {},
+  limits: { sharedBytesPerSession?: number; log?: Logger } = {},
 ) {
   const sessionQuota = limits.sharedBytesPerSession ?? MAX_SHARED_BYTES_PER_SESSION
   const directory = join(dataDir, 'uploads')
   mkdirSync(directory, { recursive: true })
+  /** Smaller copies of stored images, for tiles read over a slow link (`image-preview.ts`). */
+  const previews = createImagePreviews({ directory, log: limits.log })
   const lookup = database.prepare(`
     SELECT attachment_id AS artifactId, session_id AS sessionId, workspace_id AS workspaceId,
       name, mime_type AS mimeType, size_bytes AS sizeBytes, created_at AS createdAt, source
@@ -250,6 +255,7 @@ export function createArtifactStore(
   const removeBytes = (artifactId: string) => {
     try {
       rmSync(path(artifactId), { force: true })
+      previews.remove(artifactId)
     } catch {
       // An id this store did not mint names no file; startup sweeps strays.
     }
@@ -295,6 +301,7 @@ export function createArtifactStore(
     getHeld,
     discardHeld,
     imagesOf,
+    previews,
     reference(metadata: ArtifactMetadata) {
       return { type: 'artifact' as const, artifactId: metadata.artifactId,
         mimeType: metadata.mimeType, name: metadata.name, sizeBytes: metadata.sizeBytes }
@@ -412,6 +419,11 @@ export function createArtifactStore(
             `${sourcePath} is an image larger than ${megabytes(MAX_SHARED_IMAGE_BYTES)}, the most a shared image may be. Shrink or compress it and share it again.`,
           )
         }
+        // A video's index goes first, so a player over a slow link starts
+        // without jumping to the end of the file and back. Same bytes, same size.
+        if (mimeType === 'video/mp4' || mimeType === 'video/quicktime') {
+          await faststart(partialPath).catch(() => false)
+        }
         // The original's name, for the viewer and a download; never a path here.
         const stem = basename(sourcePath).replace(/\.[^.]*$/, '').slice(0, 200) || 'shared'
         const metadata: ArtifactMetadata = {
@@ -421,6 +433,8 @@ export function createArtifactStore(
         }
         renameSync(partialPath, finalPath)
         record(metadata)
+        // Made now, while the agent works, so the first device finds it ready.
+        previews.warm(artifactId, { path: finalPath, mimeType })
         return metadata
       } catch (error) {
         rmSync(partialPath, { force: true })

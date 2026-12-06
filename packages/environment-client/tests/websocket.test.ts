@@ -1835,6 +1835,48 @@ describe('websocket environment client', () => {
     client.dispose()
   })
 
+  it('reads an image preview where the environment has previews, the original elsewhere', async () => {
+    const urls: string[] = []
+    const fetchBytes = async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(new Blob(['x'], { type: 'image/jpeg' }))
+    }
+    const target = { sessionId: 's', artifactId: 'a' }
+    const withPreviews = await connected(
+      [...FULL_CAPABILITIES, 'artifact.preview'],
+      {},
+      { url: 'wss://tunnel.example/ws', credential: 'secret', fetch: fetchBytes },
+    )
+    await withPreviews.client.fetchArtifact!(target, { preview: true })
+    expect(withPreviews.client.artifactRequest!(target, { preview: true })).toEqual({
+      url: 'https://tunnel.example/artifacts/s/a/preview',
+      headers: { authorization: 'Bearer secret' },
+      preview: true,
+    })
+    expect(withPreviews.client.artifactRequest!({ draftId: 'd', artifactId: 'a' }).url).toBe(
+      'https://tunnel.example/draft-artifacts/d/a',
+    )
+    withPreviews.client.dispose()
+    const without = await connected(
+      FULL_CAPABILITIES,
+      {},
+      { url: 'wss://tunnel.example/ws', credential: 'secret', fetch: fetchBytes },
+    )
+    await without.client.fetchArtifact!(target, { preview: true })
+    expect(without.client.artifactRequest!(target, { preview: true }).url).toBe(
+      'https://tunnel.example/artifacts/s/a',
+    )
+    expect(urls).toEqual([
+      'https://tunnel.example/artifacts/s/a/preview',
+      'https://tunnel.example/artifacts/s/a',
+    ])
+    // No handshake, no credential handed out.
+    without.socket.close(1006)
+    await flush()
+    expect(() => without.client.artifactRequest!(target)).toThrow()
+    without.client.dispose()
+  })
+
   it('keeps images it read in the host cache, and answers from it offline', async () => {
     const kept = new Map<string, Blob>()
     const artifactCache = {

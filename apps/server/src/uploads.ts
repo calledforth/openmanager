@@ -153,6 +153,8 @@ export function createUploadService(options: {
       rmSync(join(blobDirectory, entry.name), { force: true })
     }
   }
+  // A preview whose image went while the server was down goes too.
+  artifacts.previews.sweep((artifactId) => !!recorded.get(`${UPLOAD_DIRECTORY}/${artifactId}`))
 
   const pruneExpired = () => {
     const now = clock()
@@ -573,7 +575,8 @@ export function createUploadService(options: {
         // image at /draft-artifacts/<draft-id>/<artifact-id>[/metadata], which
         // answers only while that draft names it: whoever may list the draft
         // may see its images. No client paths reach disk.
-        const match = /^\/(draft-)?artifacts\/([^/]+)\/([^/]+)(\/metadata|\/stream)?$/.exec(path)
+        const match =
+          /^\/(draft-)?artifacts\/([^/]+)\/([^/]+)(\/metadata|\/stream|\/preview)?$/.exec(path)
         const metadata = !match
           ? undefined
           : draftDownload
@@ -607,6 +610,45 @@ export function createUploadService(options: {
             path: `${MEDIA_PATH_PREFIX}${grant.token}`,
             expiresAt: grant.expiresAt,
           })
+          return true
+        }
+        if (match![4] === '/preview') {
+          // A smaller copy for a tile (`image-preview.ts`), or the original
+          // when it has none: whatever goes wrong here, the image is sent.
+          let original: { path: string; sizeBytes: number }
+          try {
+            original = artifacts.file(metadata)
+          } catch {
+            respond(
+              response,
+              404,
+              errorResult(null, 'not_found', 'Artifact bytes are unavailable.'),
+            )
+            return true
+          }
+          const sendOriginal = () =>
+            sendFile(
+              request,
+              response,
+              { ...original, mimeType: metadata.mimeType },
+              { 'content-disposition': 'inline' },
+            )
+          if (!metadata.mimeType.startsWith('image/')) {
+            sendOriginal()
+            return true
+          }
+          artifacts.previews
+            .get(metadata.artifactId, { path: original.path, mimeType: metadata.mimeType })
+            .then(
+              (preview) => {
+                if (response.destroyed) return
+                if (!preview) return sendOriginal()
+                sendFile(request, response, preview, { 'content-disposition': 'inline' })
+              },
+              () => {
+                if (!response.destroyed) sendOriginal()
+              },
+            )
           return true
         }
         try {

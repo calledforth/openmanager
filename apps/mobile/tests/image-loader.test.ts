@@ -1,15 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactSource, UIMessage } from '@openmanager/app-core/logic'
 
+const downloadImage = vi.fn(
+  async (_environmentId: string, artifactId: string, variant: string) =>
+    `file:///downloaded/${artifactId}.${variant}`,
+)
 vi.mock('../src/lib/image-cache', () => ({
   keepImage: (_environmentId: string, artifactId: string) => `file:///kept/${artifactId}`,
   keptImageUri: () => undefined,
+  downloadImage: (...args: Parameters<typeof downloadImage>) => downloadImage(...args),
 }))
 vi.mock('../src/lib/dataUri', () => ({
   readAsDataUri: async () => 'data:image/png;base64,AA==',
 }))
 
-const { loadImage, prefetchImages, resetImageLoader, shownImage } =
+const { holdReadAhead, loadImage, prefetchImages, resetImageLoader, shownImage } =
   await import('../src/lib/image-loader')
 const { transcriptImages } = await import('../src/session/prefetch-images')
 
@@ -29,7 +34,7 @@ function gatedFetch() {
         })
       }),
   )
-  return { asked, fetchArtifact, gates }
+  return { asked, fetchArtifact, reader: { fetchArtifact }, gates }
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -38,39 +43,86 @@ afterEach(() => resetImageLoader())
 
 describe('image loader', () => {
   it('reads one image once however many ask, and shows it from then on', async () => {
-    const { fetchArtifact, gates } = gatedFetch()
-    const first = loadImage(fetchArtifact, 'env', art('a'), 'soon')
-    const second = loadImage(fetchArtifact, 'env', art('a'), 'now')
+    const { fetchArtifact, reader, gates } = gatedFetch()
+    const first = loadImage(reader, 'env', art('a'), 'soon')
+    const second = loadImage(reader, 'env', art('a'), 'now')
     await settle()
     gates.get('a')!.resolve()
     await expect(first).resolves.toBe('file:///kept/a')
     await expect(second).resolves.toBe('file:///kept/a')
     expect(fetchArtifact).toHaveBeenCalledTimes(1)
-    expect(shownImage('env', art('a'))).toBe('file:///kept/a')
+    expect(fetchArtifact).toHaveBeenCalledWith(art('a'), { preview: true })
+    expect(shownImage('env', art('a'), 'preview')).toBe('file:///kept/a')
   })
 
-  it('reads four at a time, and an image on screen goes ahead of reads ahead', async () => {
-    const { asked, fetchArtifact, gates } = gatedFetch()
-    prefetchImages(fetchArtifact, 'env', ['a', 'b', 'c', 'd', 'e', 'f'].map(art))
+  it('reads ahead two at a time, leaving room for images on screen', async () => {
+    const { asked, reader, gates } = gatedFetch()
+    prefetchImages(reader, 'env', ['a', 'b', 'c', 'd', 'e', 'f'].map(art))
     await settle()
-    expect(asked).toEqual(['a', 'b', 'c', 'd'])
-    void loadImage(fetchArtifact, 'env', art('f'), 'now')
+    expect(asked).toEqual(['a', 'b'])
+    // On screen: starts at once, in a slot reads ahead may not take.
+    void loadImage(reader, 'env', art('x'), 'now')
+    // Asked ahead and now on screen: goes too.
+    void loadImage(reader, 'env', art('f'), 'now')
+    await settle()
+    expect(asked).toEqual(['a', 'b', 'x', 'f'])
     gates.get('a')!.resolve()
     await settle()
     await settle()
-    expect(asked).toEqual(['a', 'b', 'c', 'd', 'f'])
+    expect(asked).toEqual(['a', 'b', 'x', 'f', 'c'])
+  })
+
+  it('holds reads ahead while a video plays, not images on screen', async () => {
+    const { asked, reader } = gatedFetch()
+    const release = holdReadAhead()
+    prefetchImages(reader, 'env', ['a', 'b'].map(art))
+    void loadImage(reader, 'env', art('x'), 'now')
+    await settle()
+    expect(asked).toEqual(['x'])
+    release()
+    await settle()
+    expect(asked).toEqual(['x', 'a', 'b'])
+  })
+
+  it('downloads natively when the client gives a URL, kept as what it got', async () => {
+    const request = vi.fn((_input: ArtifactSource, options: { preview: boolean }) => ({
+      url: 'https://env/artifacts/s1/a/preview',
+      headers: { authorization: 'Bearer t' },
+      preview: options.preview,
+    }))
+    const uri = await loadImage({ request }, 'env', art('a'), 'now')
+    expect(uri).toBe('file:///downloaded/a.preview')
+    expect(downloadImage).toHaveBeenCalledWith(
+      'env',
+      'a',
+      'preview',
+      'https://env/artifacts/s1/a/preview',
+      { authorization: 'Bearer t' },
+    )
+    // The viewer still reads the original; its preview stands in meanwhile.
+    expect(shownImage('env', art('a'), 'original')).toBeUndefined()
+    // An environment without previews hands back the original: kept as one.
+    const original = await loadImage(
+      { request: () => ({ url: 'https://env/artifacts/s1/b', headers: {}, preview: false }) },
+      'env',
+      art('b'),
+      'now',
+    )
+    expect(original).toBe('file:///downloaded/b.original')
+    expect(shownImage('env', art('b'), 'original')).toBe(original)
+    expect(shownImage('env', art('b'), 'preview')).toBe(original)
   })
 
   it('does not keep a failed read: a tile asks again, a read ahead waits a while', async () => {
-    const { fetchArtifact, gates } = gatedFetch()
-    const failed = loadImage(fetchArtifact, 'env', art('a'), 'now')
+    const { fetchArtifact, reader, gates } = gatedFetch()
+    const failed = loadImage(reader, 'env', art('a'), 'now')
     await settle()
     gates.get('a')!.reject()
     await expect(failed).rejects.toThrow()
-    expect(shownImage('env', art('a'))).toBeUndefined()
-    prefetchImages(fetchArtifact, 'env', [art('a')])
+    expect(shownImage('env', art('a'), 'preview')).toBeUndefined()
+    prefetchImages(reader, 'env', [art('a')])
     expect(fetchArtifact).toHaveBeenCalledTimes(1)
-    void loadImage(fetchArtifact, 'env', art('a'), 'now')
+    void loadImage(reader, 'env', art('a'), 'now')
     await settle()
     expect(fetchArtifact).toHaveBeenCalledTimes(2)
   })

@@ -9,7 +9,7 @@ import {
   type UIMessage,
 } from '@openmanager/app-core/logic'
 
-import { prefetchImages } from '../lib/image-loader'
+import { imageReader, prefetchImages } from '../lib/image-loader'
 
 type ThreadStores = {
   streamingStore: StreamingMessageSource
@@ -59,7 +59,7 @@ export function transcriptImages(
 }
 
 /**
- * Reads the transcript's images onto the phone as soon as they are
+ * Reads the previews of the transcript's images onto the phone as soon as they are
  * known, not when their rows scroll into view: the rows above the tail are not
  * even drawn until the reader nears them, and over the tunnel each image
  * takes about a second. Run again only when the set of images changes, not
@@ -74,7 +74,7 @@ export function usePrefetchImages(messages: readonly UIMessage[]) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature names the images
   const wanted = useMemo(() => images, [signature])
   useEffect(() => {
-    if (!client?.fetchArtifact || wanted.length === 0) return
-    prefetchImages((input) => client.fetchArtifact!(input), environmentId, wanted)
+    if (!client || wanted.length === 0) return
+    prefetchImages(imageReader(client), environmentId, wanted)
   }, [client, environmentId, wanted])
 }

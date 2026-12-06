@@ -52,6 +52,19 @@ export const DRAFT_ARTIFACT_PATH_PREFIX = '/draft-artifacts/' as const
 export const draftArtifactPath = (draftId: string, artifactId: string) =>
   `${DRAFT_ARTIFACT_PATH_PREFIX}${encodeURIComponent(draftId)}/${encodeURIComponent(artifactId)}`
 
+/**
+ * Advertised by an environment that answers `<artifact path>/preview`: the
+ * image scaled to fit a phone's screen and re-encoded, a fraction of the
+ * bytes, or the original when it has no smaller copy. For tiles read over a
+ * slow link; the viewer still reads the original. Not a command: an
+ * environment without it answers the route 404, and a client reads the
+ * original instead. Needs no protocol version: nothing on the wire changes.
+ */
+export const ARTIFACT_PREVIEW_CAPABILITY = 'artifact.preview' as const
+
+/** Where an artifact's preview is read, for either of the two paths above. */
+export const artifactPreviewPath = (artifactPath: string) => `${artifactPath}/preview`
+
 const command = <N extends string, P extends z.ZodType>(name: N, payload: P) =>
   CommandEnvelopeSchema.extend({ name: z.literal(name), payload })
 const response = <P extends z.ZodType>(payload: P) => ResponseEnvelopeSchema.extend({ payload })
