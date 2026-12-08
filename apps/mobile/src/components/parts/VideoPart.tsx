@@ -4,7 +4,6 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, View } from 'react-native'
 import { playbackMemory, useArtifactStream } from '@openmanager/app-core/logic'
 
-import { holdReadAhead } from '../../lib/image-loader'
 import { usePhoneTheme } from '../../theme/ThemeProvider'
 import { AppText } from '../ui/AppText'
 
@@ -24,14 +23,6 @@ const CARD_MAX_WIDTH = 360
 const DEFAULT_RATIO = 16 / 9
 /** Portrait recordings (a phone's screen) stay this tall at most. */
 const CARD_MAX_HEIGHT = 420
-/**
- * Seconds of video the player gathers before it starts, and again after it
- * ran dry. The player's own 1 (2 after a stall) suits a link faster than the
- * video; over a tunnel slower than the video's bitrate it plays a second or
- * two, stops for several, and repeats. Gathering more first trades that for
- * fewer, longer waits. Android only; iOS judges this itself.
- */
-const BUFFER_FOR_PLAYBACK_S = 4
 
 /**
  * A video the agent shared (`share_file`), played in the transcript by the
@@ -56,18 +47,11 @@ export const VideoPart = memo(function VideoPart({
 
   // Nothing plays until asked; the player only reads the first ranges, so
   // the card can show its first frame and length.
-  // What the player reads it keeps on the phone (by URL, which a grant keeps
-  // for an hour): playing it again, seeking back, or the card mounted anew
-  // as the transcript re-lays out does not read it over the link again.
-  const player = useVideoPlayer(
-    stream.url ? { uri: stream.url, useCaching: true } : null,
-    (created) => {
-      created.loop = false
-      // Where it is, a few times a second, for the position kept below.
-      created.timeUpdateEventInterval = 0.5
-      created.bufferOptions = { minBufferForPlayback: BUFFER_FOR_PLAYBACK_S }
-    },
-  )
+  const player = useVideoPlayer(stream.url ?? null, (created) => {
+    created.loop = false
+    // Where it is, a few times a second, for the position kept below.
+    created.timeUpdateEventInterval = 0.5
+  })
   const resumeAt = useRef<number | null>(null)
   // Set by a retry, cleared once the new source is ready: a second error in
   // between is the file, not the grant. A player renews a few times at most.
@@ -96,16 +80,9 @@ export const VideoPart = memo(function VideoPart({
     const timed = player.addListener('timeUpdate', (event) => {
       position.current.time = event.currentTime
     })
-    // While it plays, the chat's images wait to be read ahead: the link is the video's.
-    let release: (() => void) | undefined
     const playing = player.addListener('playingChange', (event) => {
       position.current.playing = event.isPlaying
       if (event.isPlaying) position.current.ended = false
-      if (event.isPlaying) release ??= holdReadAhead()
-      else {
-        release?.()
-        release = undefined
-      }
     })
     const ended = player.addListener('playToEnd', () => {
       position.current.ended = true
@@ -126,7 +103,6 @@ export const VideoPart = memo(function VideoPart({
       retry()
     })
     return () => {
-      release?.()
       loaded.remove()
       timed.remove()
       playing.remove()

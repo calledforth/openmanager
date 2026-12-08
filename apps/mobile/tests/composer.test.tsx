@@ -28,8 +28,6 @@ vi.mock('../src/environment/PhoneEnvironmentProvider', () => ({
 }))
 // The photo library is the system's picker; the tests hand LibraryPick their own.
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: vi.fn() }))
-// The phone's image files need React Native's runtime; a sent photo kept there is not under test here.
-vi.mock('../src/lib/image-cache', () => ({ keepSentImage: vi.fn() }))
 
 const { useLiveComposerModel } = await import('../src/composer/useLiveComposerModel')
 const { ThreadBridge } = await import('../src/composer/thread-port')

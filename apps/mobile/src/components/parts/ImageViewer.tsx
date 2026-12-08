@@ -84,7 +84,7 @@ function ViewerPage({
   drag: SharedValue<number>
   zoom: Zoom
 }) {
-  const { uri, failed } = useImageSource(image, 'original')
+  const { uri, failed } = useImageSource(image)
   const name = imageName(image)
   const style = useAnimatedStyle(() => {
     const current = page.value === index
