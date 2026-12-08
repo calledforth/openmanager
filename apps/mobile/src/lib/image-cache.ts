@@ -18,32 +18,15 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/
 const root = () => new Directory(Paths.cache, 'images')
 const folderOf = (environmentId: string) => new Directory(root(), environmentId)
 
-/**
- * The original the environment stored, or its preview: the picture scaled to
- * fit the screen, which the transcript's tiles show (`artifact.preview`).
- */
-export type ImageVariant = 'original' | 'preview'
-
-function fileOf(
-  environmentId: string,
-  artifactId: string,
-  variant: ImageVariant = 'original',
-): File | undefined {
+function fileOf(environmentId: string, artifactId: string): File | undefined {
   if (!SAFE_ID.test(environmentId) || !SAFE_ID.test(artifactId)) return undefined
-  return new File(
-    folderOf(environmentId),
-    variant === 'preview' ? `${artifactId}.preview` : artifactId,
-  )
+  return new File(folderOf(environmentId), artifactId)
 }
 
 /** The kept image's `file://` URI, or undefined when it was never kept. Synchronous. */
-export function keptImageUri(
-  environmentId: string,
-  artifactId: string,
-  variant: ImageVariant = 'original',
-): string | undefined {
+export function keptImageUri(environmentId: string, artifactId: string): string | undefined {
   try {
-    const file = fileOf(environmentId, artifactId, variant)
+    const file = fileOf(environmentId, artifactId)
     return file?.exists && file.size > 0 ? file.uri : undefined
   } catch {
     return undefined
@@ -51,50 +34,6 @@ export function keptImageUri(
 }
 
 let trimmed = false
-
-function trimSoon() {
-  if (trimmed) return
-  trimmed = true
-  // Off the image's own path: the first keep of each run checks the budget.
-  setTimeout(() => trimKeptImages(), 5000)
-}
-
-/**
- * Read an image from the environment straight into the kept file, by the
- * phone's own HTTP client: the bytes never pass through script as base64,
- * which for a screenshot of a few megabytes costs the JS thread more than
- * the read itself. Answers the kept file's URI; undefined when the IDs
- * cannot name a file, and the caller reads it some other way. Rejects when
- * the read fails.
- */
-export async function downloadImage(
-  environmentId: string,
-  artifactId: string,
-  variant: ImageVariant,
-  url: string,
-  headers: Record<string, string>,
-): Promise<string | undefined> {
-  const file = fileOf(environmentId, artifactId, variant)
-  if (!file) return undefined
-  folderOf(environmentId).create({ intermediates: true, idempotent: true })
-  // Written aside and moved in whole: a file cut short would show broken for good.
-  const partial = new File(folderOf(environmentId), `${file.name}.part`)
-  try {
-    await File.downloadFileAsync(url, partial, { headers, idempotent: true })
-    if (!partial.exists || partial.size <= 0) throw new Error('The image came back empty.')
-    if (file.exists) file.delete()
-    partial.move(file)
-  } catch (error) {
-    try {
-      if (partial.exists) partial.delete()
-    } catch {
-      // Swept with the cache.
-    }
-    throw error
-  }
-  trimSoon()
-  return file.uri
-}
 
 /**
  * Keep an image read as a base64 data URI, and answer the kept file's URI;
@@ -104,49 +43,28 @@ export function keepImage(
   environmentId: string,
   artifactId: string,
   dataUri: string,
-  variant: ImageVariant = 'original',
 ): string | undefined {
   const comma = dataUri.indexOf(',')
   if (!dataUri.startsWith('data:image/') || !dataUri.slice(0, comma).endsWith(';base64')) {
     return undefined
   }
   try {
-    const file = fileOf(environmentId, artifactId, variant)
+    const file = fileOf(environmentId, artifactId)
     if (!file) return undefined
     folderOf(environmentId).create({ intermediates: true, idempotent: true })
     // Written aside and moved in whole: a file cut short would show broken for good.
-    const partial = new File(folderOf(environmentId), `${file.name}.part`)
+    const partial = new File(folderOf(environmentId), `${artifactId}.part`)
     partial.write(dataUri.slice(comma + 1), { encoding: 'base64' })
     if (file.exists) file.delete()
     partial.move(file)
-    trimSoon()
+    if (!trimmed) {
+      trimmed = true
+      // Off the image's own path: the first keep of each run checks the budget.
+      setTimeout(() => trimKeptImages(), 5000)
+    }
     return file.uri
   } catch {
     return undefined
-  }
-}
-
-/**
- * Keep a photo this phone sent, from the file it was picked from, under the
- * artifact the environment stored it as: the transcript shows it from disk
- * rather than reading back over the tunnel what the phone just uploaded.
- * Only a `file://` photo is copied; anything else is read when shown.
- */
-export function keepSentImage(environmentId: string, artifactId: string, localUri: string) {
-  if (!localUri.startsWith('file://')) return
-  try {
-    const file = fileOf(environmentId, artifactId)
-    if (!file || file.exists) return
-    const source = new File(localUri)
-    if (!source.exists || source.size <= 0) return
-    folderOf(environmentId).create({ intermediates: true, idempotent: true })
-    // Copied aside and moved in whole, as `keepImage` writes.
-    const partial = new File(folderOf(environmentId), `${artifactId}.part`)
-    if (partial.exists) partial.delete()
-    source.copy(partial)
-    partial.move(file)
-  } catch {
-    // Read from the environment when shown, as any other image.
   }
 }
 

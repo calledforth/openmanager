@@ -29,8 +29,6 @@ const connection = {
   activity: 'active',
   network: { online: true },
 } as unknown as PhoneConnectionState
-// The phone's image files need React Native's runtime; a sent photo kept there is not under test here.
-vi.mock('../src/lib/image-cache', () => ({ keepSentImage: vi.fn() }))
 vi.mock('../src/environment/PhoneEnvironmentProvider', () => ({
   usePhoneConnection: () => connection,
   // Every page here is `env-1`'s (`E` below), and it is connected.
