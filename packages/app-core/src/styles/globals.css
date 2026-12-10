@@ -774,6 +774,25 @@ textarea,
   .md .md-link-icon-linear {
     color: var(--basis-text-strong);
   }
+  /* A file on the agent's machine (`[a.ts](file:///…/a.ts#L1-L9)`): read, not
+     followed. Mono name and lines, the full path in its title. */
+  .md .md-file {
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    color: var(--basis-text-strong);
+    overflow-wrap: anywhere;
+  }
+  .md .md-file code {
+    padding: 0;
+    border: 0;
+    font-size: 1em;
+  }
+  .md .md-file .md-link-icon {
+    margin-right: 0.25em;
+  }
+  .md .md-file-lines {
+    color: var(--basis-text-faint);
+  }
 
   /* ── Inline code ────────────────────────────────────── */
   .md :not(pre) > code {

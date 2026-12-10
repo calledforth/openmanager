@@ -5,6 +5,20 @@
  */
 import { urlHeading, webUrl } from '@openmanager/app-core/lib/link-heading'
 
+/**
+ * Which hrefs markdown-it lets be links: its own rule, but `file:` too. Agents
+ * cite code as `[a.ts](file:///…/a.ts#L3)` (Gemini does), and markdown-it's
+ * rule refuses `file:`, so the whole link showed as raw text. TextPart draws a
+ * file link as a file reference and never opens it; scripts stay refused.
+ */
+export function validateLink(url: string): boolean {
+  const scheme = url.trim().toLowerCase()
+  if (/^(?:vbscript|javascript|data):/.test(scheme)) {
+    return /^data:image\/(?:gif|png|jpeg|webp);/.test(scheme)
+  }
+  return true
+}
+
 /** Bare URLs become links only with a scheme (`https://…`, an email): `README.md` stays text. */
 export const LINKIFY_OPTIONS = { fuzzyLink: false } as const
 

@@ -7,6 +7,7 @@ import {
   linkRuns,
   LINKIFY_OPTIONS,
   plainTextOf,
+  validateLink,
   type LinkifyIt,
 } from '../src/components/parts/link-text'
 
@@ -14,10 +15,11 @@ const require = createRequire(import.meta.url)
 const library = dirname(require.resolve('react-native-markdown-display/package.json'))
 const MarkdownIt = createRequire(`${library}/package.json`)('markdown-it') as (
   options: object,
-) => { linkify: LinkifyIt }
+) => { linkify: LinkifyIt; validateLink: (url: string) => boolean }
 // As TextPart makes it.
 const markdownIt = MarkdownIt({ typographer: true, linkify: true })
 markdownIt.linkify.set(LINKIFY_OPTIONS)
+markdownIt.validateLink = validateLink
 
 interface Node {
   type: string
@@ -63,6 +65,17 @@ describe('a reply’s links', () => {
     expect(linksOf('The [release notes](https://example.com/notes) say so.')).toEqual([
       { href: 'https://example.com/notes', reads: 'release notes' },
     ])
+  })
+
+  it('parses a file: link rather than leaving it raw (Gemini cites code so)', () => {
+    expect(
+      linksOf('the harness ([sessions.ts](file:///home/me/lib/sessions.ts#L242-L247)), not prod'),
+    ).toEqual([{ href: 'file:///home/me/lib/sessions.ts#L242-L247', reads: 'sessions.ts' }])
+  })
+
+  it('still refuses script links', () => {
+    expect(linksOf('[x](javascript:alert(1))')).toEqual([])
+    expect(linksOf('[x](data:text/html;base64,AAAA)')).toEqual([])
   })
 
   it('leaves file names and code alone', () => {
