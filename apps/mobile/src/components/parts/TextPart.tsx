@@ -10,11 +10,19 @@ import Markdown, {
   type RenderRules,
 } from 'react-native-markdown-display'
 
+import { fileLink, fileLinkReads } from '@openmanager/app-core/lib/file-link'
+
 import { countRender } from '../../session/render-probe'
 import type { PhoneTheme } from '../../theme/tokens'
 import { usePhoneTheme } from '../../theme/ThemeProvider'
 import { CodeBlock } from './CodeBlock'
-import { bareLinkHeading, LINKIFY_OPTIONS, plainTextOf, type LinkifyIt } from './link-text'
+import {
+  bareLinkHeading,
+  LINKIFY_OPTIONS,
+  plainTextOf,
+  validateLink,
+  type LinkifyIt,
+} from './link-text'
 import { createMarkdownScanner, keyByPlace } from './markdown-blocks'
 import { buildMarkdownStyles } from './markdownStyles'
 
@@ -43,6 +51,18 @@ const RULES: RenderRules = {
   // (`github.com/org/repo` → `org/repo`), anything else as written.
   link: (node, children, _parent, styles) => {
     const href = typeof node.attributes.href === 'string' ? node.attributes.href : ''
+    // A path on the agent's machine (`[a.ts](file:///…/a.ts#L3)`): the phone
+    // cannot open it, so it reads as a file reference, not a link.
+    const file = fileLink(href)
+    if (file) {
+      const reads = fileLinkReads(file, href, plainTextOf(node))
+      return (
+        <Text key={node.key} style={styles.file_link}>
+          {reads.name ?? children}
+          {reads.lines ? <Text style={styles.file_link_lines}>:{reads.lines}</Text> : null}
+        </Text>
+      )
+    }
     const heading = bareLinkHeading(href, plainTextOf(node))
     return (
       <Text
@@ -80,6 +100,7 @@ function openLink(href: string) {
 // the renderer, and hands them in.
 // Bare URLs become links, as web's GFM autolinks do (`link-text.ts`).
 const MARKDOWN_IT = MarkdownIt({ typographer: true, linkify: true })
+;(MARKDOWN_IT as unknown as { validateLink: typeof validateLink }).validateLink = validateLink
 
 /** The URL finder the transcript's markdown uses, for text drawn without markdown (a prompt). */
 export const LINKIFY = (MARKDOWN_IT as unknown as { linkify: LinkifyIt }).linkify

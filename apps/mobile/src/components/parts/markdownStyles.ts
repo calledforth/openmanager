@@ -36,6 +36,10 @@ export function buildMarkdownStyles(theme: PhoneTheme): Record<string, TextStyle
       textDecorationColor: withAlpha(theme.fg, 0.35),
     },
 
+    // A file on the agent's machine: mono, like code, with its lines faint.
+    file_link: { fontFamily: MONO, fontSize: 13, color: theme.fg },
+    file_link_lines: { color: theme.faint },
+
     code_inline: {
       fontFamily: MONO,
       fontSize: 13,

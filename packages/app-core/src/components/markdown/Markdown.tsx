@@ -1,13 +1,20 @@
 import { memo, useMemo, useState } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import rehypeExternalLinks from 'rehype-external-links'
 import rehypeShikiFromHighlighter from '@shikijs/rehype/core'
 import type { PluggableList } from 'unified'
 import type { Element, ElementContent, Nodes, Root } from 'hast'
-import { CheckIcon, CopyIcon, GithubLogoIcon, GlobeSimpleIcon } from '@phosphor-icons/react'
+import {
+  CheckIcon,
+  CopyIcon,
+  FileTextIcon,
+  GithubLogoIcon,
+  GlobeSimpleIcon,
+} from '@phosphor-icons/react'
 import { cn } from '../../lib/utils'
+import { fileLink, fileLinkReads, fileLinkTitle } from '../../lib/file-link'
 import { isGitHub, isLinear, isPublicHost, urlHeading, webUrl } from '../../lib/link-heading'
 import { SHIKI_THEMES, useShikiHighlighter } from '../../lib/shiki'
 
@@ -20,6 +27,22 @@ function hastText(node: unknown): string {
     return n.children.map(hastText).join('')
   }
   return ''
+}
+
+/** An element's words when they are one run of plain text, else null (inline code, emphasis…). */
+function plainText(node: Element): string | null {
+  const [only, ...rest] = node.children
+  if (!only) return ''
+  return rest.length === 0 && only.type === 'text' ? only.value : null
+}
+
+/**
+ * react-markdown blanks hrefs outside a few safe schemes, so a `file:` link
+ * would reach the `a` component empty. Paths are kept for it to draw as a file
+ * reference; it never puts them in an href. Images keep the default.
+ */
+function urlTransform(url: string, key: string): string {
+  return key === 'href' && fileLink(url) ? url : defaultUrlTransform(url)
 }
 
 /**
@@ -83,7 +106,11 @@ function swatchNode(color: string): ElementContent {
   return {
     type: 'element',
     tagName: 'span',
-    properties: { className: ['md-swatch'], style: `background-color: ${color}`, ariaHidden: 'true' },
+    properties: {
+      className: ['md-swatch'],
+      style: `background-color: ${color}`,
+      ariaHidden: 'true',
+    },
     children: [],
   }
 }
@@ -112,7 +139,8 @@ function rehypeColorSwatches() {
         changed = true
       }
       if (last === 0) next.push(child)
-      else if (last < child.value.length) next.push({ type: 'text', value: child.value.slice(last) })
+      else if (last < child.value.length)
+        next.push({ type: 'text', value: child.value.slice(last) })
     }
     if (changed) parent.children = next
   }
@@ -139,7 +167,13 @@ function Favicon({ url }: { url: URL }) {
   // GitHub's favicon is black-on-transparent and vanishes on dark; the glyph
   // follows the text colour instead.
   if (isGitHub(url)) {
-    return <GithubLogoIcon weight="fill" className="md-link-icon md-link-icon-github" aria-hidden="true" />
+    return (
+      <GithubLogoIcon
+        weight="fill"
+        className="md-link-icon md-link-icon-github"
+        aria-hidden="true"
+      />
+    )
   }
   if (isLinear(url)) return <LinearLogo />
   if (failed || !isPublicHost(url.hostname))
@@ -212,7 +246,20 @@ const components: Components = {
   },
   // Web links render as a chip: favicon + heading. Bare URLs (autolinks,
   // where the text is the href itself) get a readable host/path heading.
-  a({ node: _node, href, children, ...props }) {
+  a({ node, href, children, ...props }) {
+    // A path on the agent's machine: nothing here can open it, so it reads as
+    // a file reference (name and lines, the full path on hover), not a link.
+    const file = fileLink(href)
+    if (file) {
+      const reads = fileLinkReads(file, href ?? '', node ? plainText(node) : null)
+      return (
+        <span className="md-file" title={fileLinkTitle(file)}>
+          <FileTextIcon className="md-link-icon" aria-hidden="true" />
+          <span className="md-file-name">{reads.name ?? children}</span>
+          {reads.lines ? <span className="md-file-lines">:{reads.lines}</span> : null}
+        </span>
+      )
+    }
     const url = webUrl(href)
     if (!url)
       return (
@@ -280,6 +327,7 @@ export const Markdown = memo(function Markdown({ children, className, dimmed }: 
         remarkPlugins={[remarkGfm, remarkBreaks]}
         rehypePlugins={rehypePlugins}
         components={components}
+        urlTransform={urlTransform}
       >
         {children}
       </ReactMarkdown>
