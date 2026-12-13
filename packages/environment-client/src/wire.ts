@@ -11,6 +11,7 @@ import {
   PullRequestResponseSchemas,
   ScratchpadResponseSchemas,
   ProofResponseSchemas,
+  WorkspaceCloneResponseSchemas,
   ProviderAuthResponseSchemas,
   ProviderLimitsRefreshResponseSchema,
   ProviderProbeResponseSchema,
@@ -31,6 +32,7 @@ export const WIRE_COMMANDS = {
   getEnvironment: 'environment.get',
   listWorkspaces: 'workspace.list',
   addWorkspace: 'workspace.add',
+  cloneRepository: 'workspace.clone',
   removeWorkspace: 'workspace.remove',
   resolveWorkspaceIcon: 'workspace.icon',
   createSession: 'session.create',
@@ -103,6 +105,7 @@ export const WIRE_RESPONSES = {
   'environment.get': payload(ProofResponseSchemas['environment.get'].shape.payload),
   'workspace.list': payload(ProofResponseSchemas['workspace.list'].shape.payload),
   'workspace.add': payload(ProofResponseSchemas['workspace.add'].shape.payload),
+  'workspace.clone': payload(WorkspaceCloneResponseSchemas['workspace.clone'].shape.payload),
   'workspace.remove': payload(ProofResponseSchemas['workspace.remove'].shape.payload),
   'workspace.icon': payload(ProofResponseSchemas['workspace.icon'].shape.payload),
   'session.create': payload(ProofResponseSchemas['session.create'].shape.payload),
@@ -131,8 +134,12 @@ export const WIRE_RESPONSES = {
   'provider.limits.refresh': payload(ProviderLimitsRefreshResponseSchema.shape.payload),
   'provider.auth.get': payload(ProviderAuthResponseSchemas['provider.auth.get'].shape.payload),
   'provider.auth.start': payload(ProviderAuthResponseSchemas['provider.auth.start'].shape.payload),
-  'provider.auth.submit': payload(ProviderAuthResponseSchemas['provider.auth.submit'].shape.payload),
-  'provider.auth.cancel': payload(ProviderAuthResponseSchemas['provider.auth.cancel'].shape.payload),
+  'provider.auth.submit': payload(
+    ProviderAuthResponseSchemas['provider.auth.submit'].shape.payload,
+  ),
+  'provider.auth.cancel': payload(
+    ProviderAuthResponseSchemas['provider.auth.cancel'].shape.payload,
+  ),
   'provider.auth.sign_out': payload(
     ProviderAuthResponseSchemas['provider.auth.sign_out'].shape.payload,
   ),

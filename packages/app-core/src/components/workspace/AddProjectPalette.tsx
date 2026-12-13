@@ -1,6 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowUpIcon, FolderSimpleIcon } from '@phosphor-icons/react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import {
+  ArrowUpIcon,
+  CircleNotchIcon,
+  FolderSimpleIcon,
+  GithubLogoIcon,
+} from '@phosphor-icons/react'
 import type { FilesystemListing } from '@openmanager/environment-client'
+import { looksLikeGitHubUrl, parseGitHubRepository } from '@openmanager/protocol'
 import { Button } from '../fluid/ui/button'
 import {
   CommandMenu,
@@ -12,16 +26,20 @@ import {
   CommandMenuShortcut,
   type CommandMenuItemData,
 } from '../fluid/ui/command-menu'
+import { TabsSubtle, TabsSubtleItem } from '../fluid/ui/tabs-subtle'
 import { phosphorIcon } from '../fluid/lib/icon-context'
 import {
   addTarget,
   asFolderInput,
   folderName,
+  joinFolder,
   splitBrowseInput,
   visibleFolders,
 } from './folder-browser'
 
 const FolderIcon = phosphorIcon(FolderSimpleIcon)
+const GitHubIcon = phosphorIcon(GithubLogoIcon)
+const Spinner = phosphorIcon(CircleNotchIcon, 'animate-spin')
 
 export interface AddProjectPaletteProps {
   open: boolean
@@ -33,6 +51,12 @@ export interface AddProjectPaletteProps {
   browse: (path?: string, prefix?: string) => Promise<FilesystemListing>
   /** Registers the folder. A rejection is shown in place and the palette stays open. */
   onAdd: (path: string) => Promise<void>
+  /**
+   * Clones a GitHub repository into a new folder inside `parentPath` and
+   * adds it as a project. Given, the palette offers GitHub URL beside Folder;
+   * a rejection is shown in place, as for `onAdd`.
+   */
+  onClone?: (url: string, parentPath: string) => Promise<void>
   /**
    * The words for another use of the same browser, such as choosing where
    * Add project starts. Omitted, it reads as Add project.
@@ -72,6 +96,7 @@ export function AddProjectPalette({
   onOpenChange,
   browse,
   onAdd,
+  onClone,
   labels = ADD_PROJECT_LABELS,
 }: AddProjectPaletteProps) {
   // Adding holds the palette open, so the outcome has somewhere to land.
@@ -86,21 +111,105 @@ export function AddProjectPalette({
   return (
     <CommandMenuDialog
       title={labels.title}
-      description={labels.description}
+      description={onClone ? ADD_PROJECT_WITH_CLONE_DESCRIPTION : labels.description}
       open={open}
       onOpenChange={setOpen}
       shortcut={null}
       className="max-w-[640px]"
     >
-      <FolderBrowser
+      <ProjectSources
         browse={browse}
         onAdd={onAdd}
+        onClone={onClone}
         labels={labels}
         busy={busy}
         setBusy={setBusy}
         close={() => onOpenChange(false)}
       />
     </CommandMenuDialog>
+  )
+}
+
+const ADD_PROJECT_WITH_CLONE_DESCRIPTION =
+  "Add one of the environment's folders as a project, or clone a GitHub repository into one."
+
+type Source = 'folder' | 'github'
+
+const SOURCES: ReadonlyArray<{ value: Source; label: string; icon: typeof FolderIcon }> = [
+  { value: 'folder', label: 'Folder', icon: FolderIcon },
+  { value: 'github', label: 'GitHub URL', icon: GitHubIcon },
+]
+
+type SourceProps = Pick<AddProjectPaletteProps, 'browse' | 'onAdd' | 'onClone'> & {
+  labels: FolderPaletteLabels
+  busy: boolean
+  setBusy: (busy: boolean) => void
+  close: () => void
+}
+
+/**
+ * The two ways to add a project, one field between them: Folder browses
+ * the environment, GitHub URL clones a repository into the folder Folder
+ * last showed. Each keeps what was typed in it while the other is up, and
+ * a GitHub URL pasted into Folder moves there by itself.
+ */
+function ProjectSources(props: SourceProps) {
+  const { onClone, busy } = props
+  const [source, setSource] = useState<Source>('folder')
+  const [folderQuery, setFolderQuery] = useState('')
+  const [githubQuery, setGithubQuery] = useState('')
+  // The folder Folder showed last, absolute: where a clone goes.
+  const [folderPath, setFolderPath] = useState<string | null>(null)
+
+  const tabs = onClone ? (
+    <div
+      // Tabs are buttons; a pointer pick must not take focus from the field.
+      onMouseDown={(event) => event.preventDefault()}
+      className="flex shrink-0 items-center px-2.5 pb-1.5"
+    >
+      <TabsSubtle
+        size="compact"
+        selectedIndex={SOURCES.findIndex((each) => each.value === source)}
+        onSelect={(index) => {
+          if (!busy) setSource(SOURCES[index]!.value)
+        }}
+        aria-label="Add project from"
+      >
+        {SOURCES.map((each, index) => (
+          <TabsSubtleItem key={each.value} index={index} label={each.label} icon={each.icon} />
+        ))}
+      </TabsSubtle>
+    </div>
+  ) : null
+
+  if (source === 'github' && onClone) {
+    return (
+      <GitHubCloner
+        {...props}
+        onClone={onClone}
+        tabs={tabs}
+        query={githubQuery}
+        setQuery={setGithubQuery}
+        parentPath={folderPath}
+      />
+    )
+  }
+  return (
+    <FolderBrowser
+      {...props}
+      tabs={tabs}
+      query={folderQuery}
+      setQuery={setFolderQuery}
+      onType={(next) => {
+        if (onClone && looksLikeGitHubUrl(next)) {
+          setGithubQuery(next.trim())
+          setSource('github')
+          return
+        }
+        setFolderQuery(next)
+      }}
+      onFolder={setFolderPath}
+    />
   )
 }
 
@@ -116,13 +225,19 @@ function FolderBrowser({
   busy,
   setBusy,
   close,
-}: Pick<AddProjectPaletteProps, 'browse' | 'onAdd'> & {
-  labels: FolderPaletteLabels
-  busy: boolean
-  setBusy: (busy: boolean) => void
-  close: () => void
+  tabs,
+  query,
+  setQuery,
+  onType,
+  onFolder,
+}: SourceProps & {
+  tabs: ReactNode
+  query: string
+  setQuery: (query: string | ((current: string) => string)) => void
+  /** What the user typed or pasted, as against where the browser moved the field. */
+  onType: (query: string) => void
+  onFolder: (path: string) => void
 }) {
-  const [query, setQuery] = useState('')
   // Every folder listed while the palette is open, by the spelling the field
   // used for it, so stepping back into one is instant.
   const [listed, setListed] = useState<Record<string, Listed>>({})
@@ -155,7 +270,7 @@ function FolderBrowser({
     return () => {
       live = false
     }
-  }, [browse, remember])
+  }, [browse, remember, setQuery])
 
   const { folder, filter } = splitBrowseInput(query)
 
@@ -196,6 +311,10 @@ function FolderBrowser({
   if (current && currentKey !== shownKey) setShownKey(currentKey)
   const shown = current ?? (folder === null || shownKey === null ? undefined : listed[shownKey])
   const listing = current?.ok ? current.listing : null
+  const listedPath = listing?.path
+  useEffect(() => {
+    if (listedPath) onFolder(listedPath)
+  }, [listedPath, onFolder])
 
   const items = useMemo<CommandMenuItemData[]>(() => {
     if (!shown?.ok) return []
@@ -212,7 +331,7 @@ function FolderBrowser({
         setQuery(asFolderInput(entry.path))
       },
     }))
-  }, [shown, current, filter])
+  }, [shown, current, filter, setQuery])
   const omitted = shown?.ok ? shown.listing.omitted : 0
 
   const target = listing ? addTarget(listing, filter) : null
@@ -265,7 +384,7 @@ function FolderBrowser({
       query={query}
       onQueryChange={(next) => {
         setAddError(null)
-        setQuery(next)
+        onType(next)
       }}
     >
       {/* The field's own row sizes to its content; let it take the width
@@ -293,6 +412,7 @@ function FolderBrowser({
           className="text-[15px] leading-6"
         />
       </div>
+      {tabs}
       {addError ? (
         <p role="alert" className="shrink-0 px-4 pb-2 text-[13px] text-destructive">
           {addError}
@@ -332,6 +452,126 @@ function FolderBrowser({
             {busy ? labels.busy : target ? labels.action(folderName(target)) : labels.idle}
           </span>
           <CommandMenuShortcut keys="mod+enter" className="ml-1" />
+        </Button>
+      </div>
+    </CommandMenu>
+  )
+}
+
+/**
+ * Clone a GitHub repository as a project. The field takes the repository's
+ * URL as pasted; the one row is the clone it names and where it goes, and
+ * Enter (or the button) clones it. The clone can take a while, so the
+ * palette stays up, busy, until the environment has registered it.
+ */
+function GitHubCloner({
+  onClone,
+  busy,
+  setBusy,
+  close,
+  tabs,
+  query,
+  setQuery,
+  parentPath,
+}: SourceProps & {
+  onClone: NonNullable<AddProjectPaletteProps['onClone']>
+  tabs: ReactNode
+  query: string
+  setQuery: (query: string) => void
+  parentPath: string | null
+}) {
+  const [cloneError, setCloneError] = useState<string | null>(null)
+  const repository = parseGitHubRepository(query)
+  const destination =
+    repository && parentPath !== null ? joinFolder(parentPath, repository.repo) : null
+
+  const clone = async () => {
+    if (busy || !repository || parentPath === null) return
+    setBusy(true)
+    setCloneError(null)
+    try {
+      await onClone(query.trim(), parentPath)
+      setBusy(false)
+      close()
+    } catch (error) {
+      setCloneError(messageOf(error))
+      setBusy(false)
+    }
+  }
+
+  const items: CommandMenuItemData[] =
+    repository && destination
+      ? [
+          {
+            value: 'clone',
+            label: `${repository.owner}/${repository.repo}`,
+            description: busy ? `Cloning into ${destination}…` : `Clone into ${destination}`,
+            icon: busy ? Spinner : GitHubIcon,
+            action: 'Clone',
+            keepOpen: true,
+            onSelect: () => void clone(),
+          },
+        ]
+      : []
+
+  let empty: string
+  if (!query.trim()) empty = 'Paste a GitHub repository URL, like https://github.com/owner/repo.'
+  else if (!repository) empty = 'That is not a GitHub repository URL.'
+  else empty = 'Loading where to clone it…'
+
+  return (
+    <CommandMenu
+      items={items}
+      filter={passAll}
+      query={query}
+      onQueryChange={(next) => {
+        setCloneError(null)
+        setQuery(next)
+      }}
+    >
+      <div className="flex shrink-0 items-center pl-2.5 [&>[data-slot=command-menu-input]]:min-w-0 [&>[data-slot=command-menu-input]]:flex-1">
+        <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground">
+          <GithubLogoIcon className="size-4" aria-hidden="true" />
+        </span>
+        <CommandMenuInput
+          icon={null}
+          aria-label="GitHub repository URL"
+          placeholder="https://github.com/owner/repo"
+          disabled={busy}
+          className="text-[15px] leading-6"
+        />
+      </div>
+      {tabs}
+      {cloneError ? (
+        <p role="alert" className="shrink-0 px-4 pb-2 text-[13px] text-destructive">
+          {cloneError}
+        </p>
+      ) : null}
+      <CommandMenuList
+        className="gap-0 px-1.5 pb-1.5 pt-0.5"
+        renderItem={(item) => (
+          <CommandMenuItem value={item.value} className="h-9 gap-3 px-3 text-[14px]" />
+        )}
+      >
+        <CommandMenuEmpty>{empty}</CommandMenuEmpty>
+      </CommandMenuList>
+      <div className="flex h-11 shrink-0 items-center gap-4 px-4 text-[12px] text-muted-foreground">
+        <span className="min-w-0 truncate pointer-coarse:hidden">
+          To clone somewhere else, pick the folder under Folder first.
+        </span>
+        <Button
+          type="button"
+          variant="secondary"
+          size="compact"
+          className="ml-auto min-w-0 max-w-[60%] shrink-0"
+          disabled={!destination || busy}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => void clone()}
+        >
+          <span className="truncate">
+            {busy ? 'Cloning…' : repository ? `Clone ${repository.repo}` : 'Clone repository'}
+          </span>
+          <CommandMenuShortcut keys="enter" className="ml-1" />
         </Button>
       </div>
     </CommandMenu>

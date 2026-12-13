@@ -303,3 +303,87 @@ describe('add project folder browser', () => {
     expect(screen.getByRole('button', { name: 'Parent folder' })).toBeDisabled()
   })
 })
+
+describe('add project from a GitHub URL', () => {
+  const githubField = () => screen.getByLabelText<HTMLInputElement>('GitHub repository URL')
+
+  it('offers Folder and GitHub URL side by side when the environment can clone', async () => {
+    render(<AddWorkspaceDialog client={browsingClient()} open onClose={() => undefined} />)
+    await waitFor(() => expect(rows()).toEqual(['code', 'Documents']))
+    expect(screen.getByRole('tab', { name: /Folder/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /GitHub URL/ })).toBeInTheDocument()
+  })
+
+  it('has no GitHub URL option on an environment that cannot clone', async () => {
+    const client = browsingClient({
+      capabilities: (Object.keys(WIRE_COMMANDS) as EnvironmentCommandName[]).filter(
+        (command) => command !== 'cloneRepository',
+      ),
+    })
+    render(<AddWorkspaceDialog client={client} open onClose={() => undefined} />)
+    await waitFor(() => expect(rows()).toEqual(['code', 'Documents']))
+    expect(screen.queryByRole('tab', { name: /GitHub URL/ })).not.toBeInTheDocument()
+  })
+
+  it('clones into the folder Folder is showing, then closes and hands on the project', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient({ startsIn: 'C:\\Users\\you\\code' })
+    const onClose = vi.fn()
+    const onAdded = vi.fn()
+    render(<AddWorkspaceDialog client={client} open onClose={onClose} onAdded={onAdded} />)
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await user.click(screen.getByRole('tab', { name: /GitHub URL/ }))
+    await user.type(githubField(), 'https://github.com/acme/widgets')
+    expect(rows()).toEqual(['acme/widgetsClone into C:\\Users\\you\\code\\widgets'])
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(client.calls.filter((call) => call.command === 'cloneRepository')).toEqual([
+      {
+        command: 'cloneRepository',
+        input: { url: 'https://github.com/acme/widgets', parentPath: 'C:\\Users\\you\\code' },
+      },
+    ])
+    expect(onAdded).toHaveBeenCalledExactlyOnceWith('C:\\Users\\you\\code\\widgets')
+  })
+
+  it('moves to GitHub URL by itself when a GitHub link is pasted into the folder path', async () => {
+    const user = userEvent.setup()
+    render(<AddWorkspaceDialog client={browsingClient()} open onClose={() => undefined} />)
+    await waitFor(() => expect(rows()).toEqual(['code', 'Documents']))
+    await user.clear(field())
+    await user.click(field())
+    await user.paste('https://github.com/acme/widgets')
+    await waitFor(() => expect(githubField()).toHaveValue('https://github.com/acme/widgets'))
+    expect(screen.getByRole('tab', { name: /GitHub URL/ })).toHaveAttribute('aria-selected', 'true')
+    // Back in Folder, the URL is not left in the path field.
+    await user.click(screen.getByRole('tab', { name: /Folder/ }))
+    await waitFor(() => expect(field()).toHaveValue('C:\\Users\\you\\'))
+  })
+
+  it('says when the text is not a GitHub repository and clones nothing', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient()
+    render(<AddWorkspaceDialog client={client} open onClose={() => undefined} />)
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    await user.click(screen.getByRole('tab', { name: /GitHub URL/ }))
+    expect(screen.getByText(/Paste a GitHub repository URL/)).toBeInTheDocument()
+    await user.type(githubField(), 'https://gitlab.com/acme/widgets{Enter}')
+    expect(screen.getByText('That is not a GitHub repository URL.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Clone/ })).toBeDisabled()
+    expect(client.calls.some((call) => call.command === 'cloneRepository')).toBe(false)
+  })
+
+  it('keeps the palette open and says why when the clone is refused', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient({ startsIn: 'C:\\Users\\you\\code' })
+    const onClose = vi.fn()
+    render(<AddWorkspaceDialog client={client} open onClose={onClose} />)
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await user.click(screen.getByRole('tab', { name: /GitHub URL/ }))
+    // A folder of that name is already there.
+    await user.type(githubField(), 'acme/tend{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('already exists')
+    expect(githubField()).toHaveValue('acme/tend')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+})

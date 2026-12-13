@@ -53,6 +53,7 @@ import {
   type TurnStart,
   type Workspace,
   type WorkspaceComposerPreference,
+  parseGitHubRepository,
 } from '@openmanager/protocol'
 import type { ProviderAuthState } from '@openmanager/protocol'
 import { EnvironmentClientError } from './errors'
@@ -658,6 +659,28 @@ export function createMockEnvironmentClient(
   const gate = (command: EnvironmentCommandName) => {
     if (disposed) throw new EnvironmentClientError('unavailable', 'Client is disposed.')
     if (!capabilities.has(command)) throw EnvironmentClientError.unsupported(command)
+  }
+
+  // The environment's folders, its own copy: a clone adds one.
+  const mockFolders: Record<string, readonly string[]> = { ...options.seed?.folders }
+
+  const registerMockWorkspace = (input: { path: string; name?: string }): Workspace => {
+    const workspace: Workspace = {
+      workspaceId: input.path,
+      name: input.name ?? workspaceNameFromPath(input.path),
+      path: input.path,
+      lastUsedAt: null,
+      lastActivityAt: null,
+      capabilities: { git: false },
+      exists: true,
+    }
+    emit({
+      ...base(),
+      name: 'workspace.updated',
+      scope: envScope(),
+      payload: { workspace },
+    })
+    return workspace
   }
 
   const run = <T>(command: EnvironmentCommandName, input: unknown, work: () => T) =>
@@ -1326,24 +1349,37 @@ export function createMockEnvironmentClient(
       run('listWorkspaces', null, () =>
         store.getState().workspaceOrder.map((id) => store.getState().workspaces[id]!),
       ),
-    addWorkspace: (input) =>
-      run('addWorkspace', input, () => {
-        const workspace: Workspace = {
-          workspaceId: input.path,
-          name: input.name ?? workspaceNameFromPath(input.path),
-          path: input.path,
-          lastUsedAt: null,
-          lastActivityAt: null,
-          capabilities: { git: false },
-          exists: true,
+    addWorkspace: (input) => run('addWorkspace', input, () => registerMockWorkspace(input)),
+    cloneRepository: (input) =>
+      run('cloneRepository', input, () => {
+        const repository = parseGitHubRepository(input.url)
+        if (!repository) {
+          throw new EnvironmentClientError(
+            'validation',
+            'That is not a GitHub repository URL. Paste one like https://github.com/owner/repo.',
+          )
         }
-        emit({
-          ...base(),
-          name: 'workspace.updated',
-          scope: envScope(),
-          payload: { workspace },
-        })
-        return workspace
+        const folders = mockFolders
+        const home = options.seed?.home ?? Object.keys(folders)[0] ?? '/'
+        const expand = (path: string) =>
+          path === '~' ? home : /^~[\\/]/.test(path) ? joinMockPath(home, path.slice(2)) : path
+        const startsIn = environmentSettings.addProjectStartsIn
+        const start = startsIn && folders[trimMockPath(expand(startsIn))] ? startsIn : home
+        const parent = trimMockPath(expand(input.parentPath ?? start))
+        const children = folders[parent]
+        if (!children)
+          throw new EnvironmentClientError('not_found', `No folder exists at ${parent}.`)
+        const destination = joinMockPath(parent, repository.repo)
+        if (children.includes(repository.repo)) {
+          throw new EnvironmentClientError(
+            'conflict',
+            `${destination} already exists. Pick another folder to clone into, or add that one as a folder.`,
+          )
+        }
+        // The clone is a new folder there from now on, as on a real machine.
+        folders[parent] = [...children, repository.repo]
+        folders[destination] = []
+        return registerMockWorkspace({ path: destination })
       }),
     resolveWorkspaceIcon: (workspaceId) =>
       run('resolveWorkspaceIcon', workspaceId, () => {
@@ -2007,9 +2043,9 @@ export function createMockEnvironmentClient(
       run('getPullRequest', input, () => {
         const summary = store
           .getState()
-          .sessions[
-            input.sessionId
-          ]?.pullRequests?.find((item) => item.repository === input.repository && item.number === input.number)
+          .sessions[input.sessionId]?.pullRequests?.find(
+            (item) => item.repository === input.repository && item.number === input.number,
+          )
         if (!summary) {
           throw new EnvironmentClientError(
             'not_found',
@@ -2039,7 +2075,7 @@ export function createMockEnvironmentClient(
       ]),
     browseFolders: (path, prefix) =>
       run('browseFolders', prefix === undefined ? path : { path, prefix }, () => {
-        const folders = options.seed?.folders ?? {}
+        const folders = mockFolders
         const home = options.seed?.home ?? Object.keys(folders)[0] ?? '/'
         const expand = (input: string) =>
           input === '~' ? home : /^~[\\/]/.test(input) ? joinMockPath(home, input.slice(2)) : input

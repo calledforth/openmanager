@@ -24,6 +24,7 @@ import {
   CLIENT_REVOKE_OTHERS_CAPABILITY,
   ENVIRONMENT_RENAME_CAPABILITY,
   FILESYSTEM_BROWSE_CAPABILITY,
+  WORKSPACE_CLONE_CAPABILITY,
   PROTOCOL_VERSION,
   STEER_SEND_NOW_CAPABILITY,
   SUBAGENTS_CAPABILITY,
@@ -67,6 +68,7 @@ import { openEnvironmentSettings } from './environment-settings.ts'
 import { createTitleGenerator } from './session-titles/generator.ts'
 import { readSessionHistory } from './session-titles/transcript.ts'
 import { createFilesystemService } from './filesystem.ts'
+import { createWorkspaceCloneService } from './workspace-clone.ts'
 import { createMessageSearch } from './message-search.ts'
 import { createGitHubReader, createGitHubToken } from './pull-requests/github.ts'
 import { createAgentToolsEndpoint } from './pull-requests/mcp-endpoint.ts'
@@ -169,6 +171,7 @@ export const SERVER_CAPABILITIES = [
   PLAN_BUILD_CAPABILITY,
   'workspace.list',
   'workspace.add',
+  WORKSPACE_CLONE_CAPABILITY,
   'workspace.remove',
   'workspace.icon',
   UPLOAD_TICKET_CAPABILITY,
@@ -349,6 +352,11 @@ export async function startServer(config: ServerConfig) {
     audit.close()
     throw error
   }
+  const registry = workspaces
+  const workspaceClone = createWorkspaceCloneService({
+    register: (input, context) => registry.register(input, context),
+    startFolder: async () => (await filesystem.browse(undefined)).path,
+  })
   // Production routes every workspace through the registry: an ID resolves to
   // its canonical root or to nothing. The test seam may substitute a provider.
   const resolveWorkspace: WorkspaceRuntimeResolver =
@@ -1123,6 +1131,7 @@ export async function startServer(config: ServerConfig) {
       providerAuth.dispatch(command, context) ??
       uploads.dispatch(command, context) ??
       filesystem.dispatch(command, context) ??
+      workspaceClone.dispatch(command, context) ??
       messageSearch.dispatch(command) ??
       pullRequests.dispatch(command) ??
       scratchpad.dispatch(command, context) ??

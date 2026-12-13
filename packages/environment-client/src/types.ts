@@ -474,6 +474,13 @@ export interface CreateSessionInput {
   draftId?: string
 }
 
+export interface CloneRepositoryInput {
+  /** The GitHub repository as pasted: a URL, an SSH remote or `owner/repo`. */
+  url: string
+  /** The folder the clone goes inside; omitted, where Add project starts. */
+  parentPath?: string
+}
+
 export interface AddWorkspaceInput {
   /** Environment-local absolute path; the environment validates and canonicalizes it. */
   path: string
@@ -649,6 +656,12 @@ export interface EnvironmentCommands {
   getEnvironment(): Promise<Environment>
   listWorkspaces(): Promise<Workspace[]>
   addWorkspace(input: AddWorkspaceInput): Promise<Workspace>
+  /**
+   * Clone a GitHub repository into a new folder named after it and add the
+   * clone as a project. Settles once the clone is registered, which can take
+   * a while for a big repository.
+   */
+  cloneRepository(input: CloneRepositoryInput): Promise<Workspace>
   removeWorkspace(workspaceId: string): Promise<void>
   /** The workspace's icon as a data URL, or null when the folder has none. Not stored. */
   resolveWorkspaceIcon(workspaceId: string): Promise<string | null>

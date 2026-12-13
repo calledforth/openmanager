@@ -18,7 +18,7 @@ const fieldClass =
 
 /**
  * Add project. An environment that lists its folders gets the folder
- * browser; an older one gets a typed path it validates: an absolute path to a
+ * browser, and one that can clone also takes a GitHub URL; an older one gets a typed path it validates: an absolute path to a
  * folder that exists there. Either way the environment's refusal is shown in
  * place, with what was typed kept, so a typo is a quick fix rather than a
  * fresh start. Once the environment has it, `onAdded` hears which project
@@ -46,6 +46,13 @@ export function AddWorkspaceDialog({
     },
     [client, onAdded],
   )
+  const clone = useCallback(
+    async (url: string, parentPath: string) => {
+      const workspace = await client.commands.cloneRepository({ url, parentPath })
+      onAdded?.(workspace.workspaceId)
+    },
+    [client, onAdded],
+  )
   if (client.supports('browseFolders')) {
     return (
       <AddProjectPalette
@@ -55,6 +62,7 @@ export function AddWorkspaceDialog({
         }}
         browse={browse}
         onAdd={add}
+        {...(client.supports('cloneRepository') ? { onClone: clone } : {})}
       />
     )
   }

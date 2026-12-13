@@ -31,6 +31,7 @@ import {
   FILESYSTEM_BROWSE_CAPABILITY,
   FilesystemCommandSchemas,
 } from './filesystem.js'
+import { WORKSPACE_CLONE_CAPABILITY, WorkspaceCloneCommandSchemas } from './workspace-clone.js'
 import {
   DRAFT_DELETE_CAPABILITY,
   DRAFT_LIST_CAPABILITY,
@@ -72,6 +73,7 @@ export type CommandName =
   | keyof typeof ComposerCommandSchemas
   | keyof typeof UploadCommandSchemas
   | keyof typeof FilesystemCommandSchemas
+  | keyof typeof WorkspaceCloneCommandSchemas
   | keyof typeof DraftCommandSchemas
   | keyof typeof SearchCommandSchemas
   | keyof typeof SteerCommandSchemas
@@ -124,6 +126,9 @@ export const COMMAND_ACCESS = Object.freeze({
   'session.acknowledge': 'operate',
   'workspace.add': 'operate',
   'workspace.remove': 'operate',
+  // Writes a new folder on the environment and registers it, as Add project
+  // registers one that exists; the clone runs no code from the repository.
+  [WORKSPACE_CLONE_CAPABILITY]: 'operate',
   'composer.preferences.set': 'operate',
   [UPLOAD_TICKET_CAPABILITY]: 'operate',
   // Lists any folder the environment can read, so it needs the grant that
