@@ -325,7 +325,22 @@ export function createNewProjectService(options: NewProjectServiceOptions) {
     }
     inFlight.add(key)
     try {
-      if (await exists(destination)) {
+      const gitEnv = repository.cloneUrl.startsWith('git@') ? await sshEnv() : {}
+      // Claim the folder before git runs: made here, in one step that fails
+      // if anything is there, so it is ours, and removing it after a failed
+      // clone can never take anyone else's files with it.
+      try {
+        await mkdir(destination)
+      } catch (error) {
+        if (!hasCode(error, 'EEXIST')) {
+          if (hasCode(error, 'EACCES', 'EPERM', 'EROFS')) {
+            throw new NewProjectError(
+              'validation',
+              `This environment may not create a folder in ${parent}.`,
+            )
+          }
+          throw error
+        }
         if (await isCloneOf(destination, repository)) {
           return options.register({ path: destination }, context)
         }
@@ -335,15 +350,13 @@ export function createNewProjectService(options: NewProjectServiceOptions) {
         )
       }
       try {
-        await runGit(['clone', '--', repository.cloneUrl, destination], {
-          timeoutMs,
-          env: repository.cloneUrl.startsWith('git@') ? await sshEnv() : {},
-        })
+        // Git clones into an empty folder that already exists.
+        await runGit(['clone', '--', repository.cloneUrl, destination], { timeoutMs, env: gitEnv })
       } catch (error) {
-        // Git can leave the folder behind when the checkout fails after the
-        // repository is fetched (an LFS filter, the time limit). It was not
-        // there before this clone, so nothing of the user's is in it; gone,
-        // a retry clones again instead of adding half a clone.
+        // Git can leave files behind when the checkout fails after the fetch
+        // (an LFS filter, the time limit). The folder is the one made above,
+        // so removing it takes nothing of anyone else's, and a retry clones
+        // again instead of adding half a clone.
         await rm(destination, { recursive: true, force: true }).catch(() => undefined)
         throw describeCloneFailure(error, repository)
       }

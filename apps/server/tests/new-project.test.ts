@@ -252,7 +252,7 @@ describe('workspace.clone', () => {
           return `${sshCommand}\n`
         }
         seen.push(options.env)
-        await mkdir(args.at(-1)!)
+        await mkdir(args.at(-1)!, { recursive: true })
         return ''
       }
     const ssh = 'git@github.com:acme/widgets.git'
