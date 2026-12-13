@@ -164,7 +164,7 @@ describe('add project folder browser', () => {
     render(<AddWorkspaceDialog client={browsingClient()} open onClose={() => undefined} />)
     await waitFor(() => expect(rows()).toEqual(['code', 'Documents']))
     await user.type(field(), 'co')
-    expect(rows()).toEqual(['code'])
+    expect(rows()).toEqual(['code', 'New folder “co”Create it and add it as a project'])
     await user.keyboard('{Enter}')
     await waitFor(() => expect(field()).toHaveValue('C:\\Users\\you\\code\\'))
     await waitFor(() => expect(rows()).toEqual(['openmanager', 'openmanager-web', 'tend']))
@@ -284,7 +284,9 @@ describe('add project folder browser', () => {
     await waitFor(() => expect(rows()).toEqual(['openmanager']))
     expect(screen.getByText(/2 more folders not shown/)).toBeInTheDocument()
     await user.type(field(), 'te')
-    await waitFor(() => expect(rows()).toEqual(['tend']))
+    await waitFor(() =>
+      expect(rows()).toEqual(['tend', 'New folder “te”Create it and add it as a project']),
+    )
     expect(client.calls).toContainEqual({
       command: 'browseFolders',
       input: { path: 'C:\\Users\\you\\code\\', prefix: 'te' },
@@ -369,7 +371,6 @@ describe('add project from a GitHub URL', () => {
     expect(screen.getByText(/Paste a GitHub repository URL/)).toBeInTheDocument()
     await user.type(githubField(), 'https://gitlab.com/acme/widgets{Enter}')
     expect(screen.getByText('That is not a GitHub repository URL.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Clone/ })).toBeDisabled()
     expect(client.calls.some((call) => call.command === 'cloneRepository')).toBe(false)
   })
 
@@ -385,5 +386,86 @@ describe('add project from a GitHub URL', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('already exists')
     expect(githubField()).toHaveValue('acme/tend')
     expect(onClose).not.toHaveBeenCalled()
+  })
+})
+
+describe('add project as a new folder', () => {
+  it('offers to create a name the folder does not hold, after the folders it matches', async () => {
+    const user = userEvent.setup()
+    render(
+      <AddWorkspaceDialog
+        client={browsingClient({ startsIn: 'C:\\Users\\you\\code' })}
+        open
+        onClose={() => undefined}
+      />,
+    )
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await user.type(field(), 'open')
+    expect(rows()).toEqual([
+      'openmanager',
+      'openmanager-web',
+      'New folder “open”Create it and add it as a project',
+    ])
+    // A name that is there is opened, not offered again.
+    await user.type(field(), 'manager')
+    expect(rows()).toEqual(['openmanager', 'openmanager-web'])
+  })
+
+  it('creates the folder with Enter, adds it, closes and hands on the project', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient({ startsIn: 'C:\\Users\\you\\code' })
+    const onClose = vi.fn()
+    const onAdded = vi.fn()
+    render(<AddWorkspaceDialog client={client} open onClose={onClose} onAdded={onAdded} />)
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await user.type(field(), 'my-app')
+    expect(rows()).toEqual(['New folder “my-app”Create it and add it as a project'])
+    expect(screen.getByRole('button', { name: /Create my-app/ })).toBeEnabled()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(client.calls.filter((call) => call.command === 'createProjectFolder')).toEqual([
+      { command: 'createProjectFolder', input: { path: 'C:\\Users\\you\\code\\my-app' } },
+    ])
+    expect(onAdded).toHaveBeenCalledExactlyOnceWith('C:\\Users\\you\\code\\my-app')
+  })
+
+  it('keeps the palette open and says why when the environment refuses', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient({ startsIn: 'C:\\Users\\you\\code' })
+    const refusing: EnvironmentClient = {
+      ...client,
+      commands: {
+        ...client.commands,
+        createProjectFolder: () =>
+          Promise.reject(
+            new EnvironmentClientError(
+              'validation',
+              'A folder name cannot hold any of < > : " | ? *.',
+            ),
+          ),
+      },
+    }
+    const onClose = vi.fn()
+    render(<AddWorkspaceDialog client={refusing} open onClose={onClose} />)
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await user.type(field(), 'bad?name{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('cannot hold')
+    expect(field()).toHaveValue('C:\\Users\\you\\code\\bad?name')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('offers no new folder on an environment that cannot make one', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient({
+      startsIn: 'C:\\Users\\you\\code',
+      capabilities: (Object.keys(WIRE_COMMANDS) as EnvironmentCommandName[]).filter(
+        (command) => command !== 'createProjectFolder',
+      ),
+    })
+    render(<AddWorkspaceDialog client={client} open onClose={() => undefined} />)
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await user.type(field(), 'my-app')
+    expect(rows()).toEqual([])
+    expect(screen.getByText('No folder here starts with “my-app”.')).toBeInTheDocument()
   })
 })

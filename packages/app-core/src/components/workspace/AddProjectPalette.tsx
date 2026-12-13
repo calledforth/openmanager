@@ -10,6 +10,7 @@ import {
 import {
   ArrowUpIcon,
   CircleNotchIcon,
+  FolderPlusIcon,
   FolderSimpleIcon,
   GithubLogoIcon,
 } from '@phosphor-icons/react'
@@ -38,6 +39,7 @@ import {
 } from './folder-browser'
 
 const FolderIcon = phosphorIcon(FolderSimpleIcon)
+const FolderPlus = phosphorIcon(FolderPlusIcon)
 const GitHubIcon = phosphorIcon(GithubLogoIcon)
 const Spinner = phosphorIcon(CircleNotchIcon, 'animate-spin')
 
@@ -51,6 +53,11 @@ export interface AddProjectPaletteProps {
   browse: (path?: string, prefix?: string) => Promise<FilesystemListing>
   /** Registers the folder. A rejection is shown in place and the palette stays open. */
   onAdd: (path: string) => Promise<void>
+  /**
+   * Makes a new, empty folder at `path` and adds it as a project. Given,
+   * typing a name that is not in the folder offers to create it.
+   */
+  onCreate?: (path: string) => Promise<void>
   /**
    * Clones a GitHub repository into a new folder inside `parentPath` and
    * adds it as a project. Given, the palette offers GitHub URL beside Folder;
@@ -96,6 +103,7 @@ export function AddProjectPalette({
   onOpenChange,
   browse,
   onAdd,
+  onCreate,
   onClone,
   labels = ADD_PROJECT_LABELS,
 }: AddProjectPaletteProps) {
@@ -120,6 +128,7 @@ export function AddProjectPalette({
       <ProjectSources
         browse={browse}
         onAdd={onAdd}
+        onCreate={onCreate}
         onClone={onClone}
         labels={labels}
         busy={busy}
@@ -131,7 +140,7 @@ export function AddProjectPalette({
 }
 
 const ADD_PROJECT_WITH_CLONE_DESCRIPTION =
-  "Add one of the environment's folders as a project, or clone a GitHub repository into one."
+  "Add one of the environment's folders as a project, make a new one, or clone a GitHub repository into one."
 
 type Source = 'folder' | 'github'
 
@@ -140,7 +149,7 @@ const SOURCES: ReadonlyArray<{ value: Source; label: string; icon: typeof Folder
   { value: 'github', label: 'GitHub URL', icon: GitHubIcon },
 ]
 
-type SourceProps = Pick<AddProjectPaletteProps, 'browse' | 'onAdd' | 'onClone'> & {
+type SourceProps = Pick<AddProjectPaletteProps, 'browse' | 'onAdd' | 'onCreate' | 'onClone'> & {
   labels: FolderPaletteLabels
   busy: boolean
   setBusy: (busy: boolean) => void
@@ -221,6 +230,7 @@ const passAll = () => true
 function FolderBrowser({
   browse,
   onAdd,
+  onCreate,
   labels,
   busy,
   setBusy,
@@ -316,9 +326,35 @@ function FolderBrowser({
     if (listedPath) onFolder(listedPath)
   }, [listedPath, onFolder])
 
+  // A name the folder does not hold can be made, when the host can make one.
+  const newFolder =
+    onCreate && listing?.readable && filter && filter !== '.' && filter !== '..'
+      ? listing.entries.some((entry) => entry.name.toLowerCase() === filter.toLowerCase())
+        ? null
+        : joinFolder(listing.path, filter)
+      : null
+
+  const create = async () => {
+    if (busy || !newFolder || !onCreate) return
+    setBusy(true)
+    setAddError(null)
+    try {
+      await onCreate(newFolder)
+      setBusy(false)
+      close()
+    } catch (error) {
+      setAddError(messageOf(error))
+      setBusy(false)
+    }
+  }
+  // The row reads the latest `create` through a ref: it is rebuilt with the
+  // folder rows, not on every render.
+  const createRef = useRef(create)
+  createRef.current = create
+
   const items = useMemo<CommandMenuItemData[]>(() => {
     if (!shown?.ok) return []
-    return visibleFolders(shown.listing.entries, current ? filter : '').map((entry) => ({
+    const folders = visibleFolders(shown.listing.entries, current ? filter : '').map((entry) => ({
       value: entry.path,
       label: entry.name,
       icon: FolderIcon,
@@ -331,13 +367,30 @@ function FolderBrowser({
         setQuery(asFolderInput(entry.path))
       },
     }))
-  }, [shown, current, filter, setQuery])
+    if (!newFolder) return folders
+    return [
+      ...folders,
+      {
+        value: `new-folder:${newFolder}`,
+        label: `New folder “${filter}”`,
+        description: busy ? 'Creating…' : 'Create it and add it as a project',
+        icon: busy ? Spinner : FolderPlus,
+        action: 'Create',
+        keepOpen: true,
+        onSelect: () => void createRef.current(),
+      },
+    ]
+  }, [shown, current, filter, setQuery, newFolder, busy])
   const omitted = shown?.ok ? shown.listing.omitted : 0
 
   const target = listing ? addTarget(listing, filter) : null
 
   const add = async () => {
-    if (busy || !target) return
+    if (!target) {
+      await create()
+      return
+    }
+    if (busy) return
     setBusy(true)
     setAddError(null)
     try {
@@ -444,12 +497,18 @@ function FolderBrowser({
           variant="secondary"
           size="compact"
           className="ml-auto min-w-0 max-w-[60%]"
-          disabled={!target || busy}
+          disabled={(!target && !newFolder) || busy}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => void add()}
         >
           <span className="truncate">
-            {busy ? labels.busy : target ? labels.action(folderName(target)) : labels.idle}
+            {busy
+              ? labels.busy
+              : target
+                ? labels.action(folderName(target))
+                : newFolder
+                  ? `Create ${folderName(newFolder)}`
+                  : labels.idle}
           </span>
           <CommandMenuShortcut keys="mod+enter" className="ml-1" />
         </Button>
@@ -461,7 +520,7 @@ function FolderBrowser({
 /**
  * Clone a GitHub repository as a project. The field takes the repository's
  * URL as pasted; the one row is the clone it names and where it goes, and
- * Enter (or the button) clones it. The clone can take a while, so the
+ * Enter (or a click on it) clones it. No footer: the row says it all. The clone can take a while, so the
  * palette stays up, busy, until the environment has registered it.
  */
 function GitHubCloner({
@@ -555,25 +614,6 @@ function GitHubCloner({
       >
         <CommandMenuEmpty>{empty}</CommandMenuEmpty>
       </CommandMenuList>
-      <div className="flex h-11 shrink-0 items-center gap-4 px-4 text-[12px] text-muted-foreground">
-        <span className="min-w-0 truncate pointer-coarse:hidden">
-          To clone somewhere else, pick the folder under Folder first.
-        </span>
-        <Button
-          type="button"
-          variant="secondary"
-          size="compact"
-          className="ml-auto min-w-0 max-w-[60%] shrink-0"
-          disabled={!destination || busy}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => void clone()}
-        >
-          <span className="truncate">
-            {busy ? 'Cloning…' : repository ? `Clone ${repository.repo}` : 'Clone repository'}
-          </span>
-          <CommandMenuShortcut keys="enter" className="ml-1" />
-        </Button>
-      </div>
     </CommandMenu>
   )
 }

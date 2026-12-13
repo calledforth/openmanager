@@ -1,16 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { CommandEnvelope, Workspace } from '@openmanager/protocol/node'
 import {
-  createWorkspaceCloneService,
+  createNewProjectService,
   describeCloneFailure,
+  folderNameProblem,
   runGitCli,
   type RunGit,
-} from '../src/workspace-clone.js'
+} from '../src/new-project.js'
 import type { WorkspaceRegistration } from '../src/workspaces.js'
 
 const directories: string[] = []
@@ -84,7 +85,7 @@ describe('workspace.clone', () => {
     const { runGit } = await fakeGitHub()
     const code = await tempDir()
     const { registered, register } = registry()
-    const service = createWorkspaceCloneService({
+    const service = createNewProjectService({
       register,
       startFolder: () => Promise.resolve(code),
       runGit,
@@ -104,7 +105,7 @@ describe('workspace.clone', () => {
     const { runGit } = await fakeGitHub()
     const start = await tempDir()
     const { registered, register } = registry()
-    const service = createWorkspaceCloneService({
+    const service = createNewProjectService({
       register,
       startFolder: () => Promise.resolve(start),
       runGit,
@@ -118,7 +119,7 @@ describe('workspace.clone', () => {
     const { runGit } = await fakeGitHub()
     const code = await tempDir()
     const { registered, register } = registry()
-    const service = createWorkspaceCloneService({ register, startFolder: async () => code, runGit })
+    const service = createNewProjectService({ register, startFolder: async () => code, runGit })
     await service.clone({ url: 'https://github.com/acme/widgets', parentPath: code })
     // Pasted again, in another spelling: the clone there is reused, not redone.
     const again = await service.clone({
@@ -135,7 +136,7 @@ describe('workspace.clone', () => {
     await writeFile(join(code, 'widgets', 'mine.txt'), 'keep me')
     const { registered, register } = registry()
     const calls: string[][] = []
-    const service = createWorkspaceCloneService({
+    const service = createNewProjectService({
       register,
       startFolder: async () => code,
       runGit: async (args) => {
@@ -157,7 +158,7 @@ describe('workspace.clone', () => {
   it('refuses what is not a GitHub repository, and a folder that is not there', async () => {
     const code = await tempDir()
     const { register } = registry()
-    const service = createWorkspaceCloneService({
+    const service = createNewProjectService({
       register,
       startFolder: async () => code,
       runGit: () => Promise.reject(new Error('should not run')),
@@ -176,7 +177,7 @@ describe('workspace.clone', () => {
     const { runGit } = await fakeGitHub()
     const code = await tempDir()
     const { registered, register } = registry()
-    const service = createWorkspaceCloneService({ register, startFolder: async () => code, runGit })
+    const service = createNewProjectService({ register, startFolder: async () => code, runGit })
     const result = (await service.dispatch(
       cloneCommand({ url: 'https://github.com/acme/secret', parentPath: code }),
     )) as { error: { code: string; message: string } }
@@ -187,8 +188,96 @@ describe('workspace.clone', () => {
 
   it('leaves other commands alone', () => {
     const { register } = registry()
-    const service = createWorkspaceCloneService({ register, startFolder: async () => '/' })
+    const service = createNewProjectService({ register, startFolder: async () => '/' })
     expect(service.dispatch({ ...cloneCommand({}), name: 'workspace.add' })).toBeUndefined()
+  })
+})
+
+describe('workspace.create', () => {
+  const createCommand = (path: string): CommandEnvelope => ({
+    type: 'command',
+    requestId: 'req-1',
+    name: 'workspace.create',
+    payload: { path },
+  })
+
+  it('makes the new folder and registers it', async () => {
+    const code = await tempDir()
+    const { registered, register } = registry()
+    const service = createNewProjectService({ register, startFolder: async () => code })
+    const result = (await service.dispatch(createCommand(join(code, 'my-app')))) as {
+      type: string
+      payload: { workspace: Workspace }
+    }
+    expect(result.type).toBe('response')
+    expect(result.payload.workspace.path).toBe(join(code, 'my-app'))
+    expect((await stat(join(code, 'my-app'))).isDirectory()).toBe(true)
+    expect(registered).toEqual([join(code, 'my-app')])
+  })
+
+  it('expands ~ to the home folder', async () => {
+    const home = await tempDir()
+    const { registered, register } = registry()
+    const service = createNewProjectService({
+      register,
+      startFolder: async () => home,
+      home: () => home,
+    })
+    expect((await service.create({ path: '~/scratch' })).ok).toBe(true)
+    expect(registered).toEqual([join(home, 'scratch')])
+  })
+
+  it('never takes over a folder that is already there', async () => {
+    const code = await tempDir()
+    await mkdir(join(code, 'taken'))
+    await writeFile(join(code, 'taken', 'mine.txt'), 'keep me')
+    const { registered, register } = registry()
+    const service = createNewProjectService({ register, startFolder: async () => code })
+    const result = (await service.dispatch(createCommand(join(code, 'taken')))) as {
+      error: { code: string; message: string }
+    }
+    expect(result.error.code).toBe('conflict')
+    expect(result.error.message).toContain('already exists')
+    expect(registered).toEqual([])
+    expect(await readFile(join(code, 'taken', 'mine.txt'), 'utf8')).toBe('keep me')
+  })
+
+  it('does not make missing parents along the way', async () => {
+    const code = await tempDir()
+    const { registered, register } = registry()
+    const service = createNewProjectService({ register, startFolder: async () => code })
+    const result = (await service.dispatch(createCommand(join(code, 'typo', 'my-app')))) as {
+      error: { code: string }
+    }
+    expect(result.error.code).toBe('not_found')
+    await expect(stat(join(code, 'typo'))).rejects.toThrow()
+    expect(registered).toEqual([])
+  })
+
+  it('refuses a relative path', async () => {
+    const { register } = registry()
+    const service = createNewProjectService({ register, startFolder: async () => '/' })
+    const result = (await service.dispatch(createCommand('my-app'))) as { error: { code: string } }
+    expect(result.error.code).toBe('validation')
+  })
+})
+
+describe('folderNameProblem', () => {
+  it('allows ordinary names everywhere', () => {
+    expect(folderNameProblem('my-app', 'linux')).toBeNull()
+    expect(folderNameProblem('My App 2.0', 'win32')).toBeNull()
+  })
+
+  it('refuses what Windows cannot hold', () => {
+    expect(folderNameProblem('a:b', 'win32')).toMatch(/cannot hold/)
+    expect(folderNameProblem('trailing.', 'win32')).toMatch(/end with/)
+    expect(folderNameProblem('con', 'win32')).toMatch(/Windows keeps/)
+    expect(folderNameProblem('a:b', 'linux')).toBeNull()
+  })
+
+  it('refuses . and .. and control characters', () => {
+    expect(folderNameProblem('..', 'linux')).not.toBeNull()
+    expect(folderNameProblem('a\u0001b', 'linux')).not.toBeNull()
   })
 })
 

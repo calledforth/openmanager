@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   COMMAND_ACCESS,
   WORKSPACE_CLONE_CAPABILITY,
-  WorkspaceCloneCommandSchemas,
+  WORKSPACE_CREATE_CAPABILITY,
+  NewProjectCommandSchemas,
   looksLikeGitHubUrl,
   parseGitHubRepository,
 } from '@openmanager/protocol'
@@ -67,10 +68,11 @@ describe('looksLikeGitHubUrl', () => {
 describe('workspace.clone on the wire', () => {
   it('needs operate, as adding a folder does', () => {
     expect(COMMAND_ACCESS[WORKSPACE_CLONE_CAPABILITY]).toBe('operate')
+    expect(COMMAND_ACCESS[WORKSPACE_CREATE_CAPABILITY]).toBe('operate')
   })
 
   it('takes a URL and, optionally, the folder to clone inside', () => {
-    const schema = WorkspaceCloneCommandSchemas[WORKSPACE_CLONE_CAPABILITY]
+    const schema = NewProjectCommandSchemas[WORKSPACE_CLONE_CAPABILITY]
     const base = { type: 'command', requestId: 'r1', name: WORKSPACE_CLONE_CAPABILITY }
     expect(schema.safeParse({ ...base, payload: { url: 'acme/widgets' } }).success).toBe(true)
     expect(

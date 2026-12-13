@@ -61,6 +61,9 @@ function AddProjectDemo({ startsIn = '' }: { startsIn?: string }) {
         onAdd={async (path) => {
           await client.commands.addWorkspace({ path })
         }}
+        onCreate={async (path) => {
+          await client.commands.createProjectFolder({ path })
+        }}
         onClone={async (url, parentPath) => {
           await client.commands.cloneRepository({ url, parentPath })
         }}

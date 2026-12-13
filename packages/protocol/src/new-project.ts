@@ -3,18 +3,31 @@ import { WorkspaceSchema } from './domains.js'
 import { CommandEnvelopeSchema, ResponseEnvelopeSchema } from './envelopes.js'
 
 /**
- * Add project from a GitHub URL: the environment clones the repository into
- * a folder on its machine and registers the clone as a project, in one
- * command. Additive: a capability a client checks before offering it, so it
- * needs no protocol version of its own.
+ * Add project with a folder that is not there yet. Each command makes the
+ * folder on the environment's machine and registers it as a project, in one
+ * step: `workspace.create` makes an empty one, `workspace.clone` clones a
+ * GitHub repository into one. Both are additive: capabilities a client
+ * checks before offering them, so they need no protocol version of their own.
  */
+export const WORKSPACE_CREATE_CAPABILITY = 'workspace.create' as const
 export const WORKSPACE_CLONE_CAPABILITY = 'workspace.clone' as const
 
 const command = <N extends string, P extends z.ZodType>(name: N, payload: P) =>
   CommandEnvelopeSchema.extend({ name: z.literal(name), payload })
 const response = <P extends z.ZodType>(payload: P) => ResponseEnvelopeSchema.extend({ payload })
 
-export const WorkspaceCloneCommandSchemas = {
+export const NewProjectCommandSchemas = {
+  [WORKSPACE_CREATE_CAPABILITY]: command(
+    WORKSPACE_CREATE_CAPABILITY,
+    z.object({
+      /**
+       * The new folder, as a path on the environment (`~` allowed). Its
+       * parent must exist and it must not: nothing is created on the way and
+       * nothing already there is taken over.
+       */
+      path: z.string().min(1).max(4096),
+    }),
+  ),
   [WORKSPACE_CLONE_CAPABILITY]: command(
     WORKSPACE_CLONE_CAPABILITY,
     z.object({
@@ -34,7 +47,8 @@ export const WorkspaceCloneCommandSchemas = {
   ),
 } as const
 
-export const WorkspaceCloneResponseSchemas = {
+export const NewProjectResponseSchemas = {
+  [WORKSPACE_CREATE_CAPABILITY]: response(z.object({ workspace: WorkspaceSchema })),
   [WORKSPACE_CLONE_CAPABILITY]: response(z.object({ workspace: WorkspaceSchema })),
 } as const
 

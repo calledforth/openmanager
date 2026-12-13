@@ -474,6 +474,11 @@ export interface CreateSessionInput {
   draftId?: string
 }
 
+export interface CreateProjectFolderInput {
+  /** The new folder's path on the environment; its parent must exist and it must not. */
+  path: string
+}
+
 export interface CloneRepositoryInput {
   /** The GitHub repository as pasted: a URL, an SSH remote or `owner/repo`. */
   url: string
@@ -662,6 +667,8 @@ export interface EnvironmentCommands {
    * a while for a big repository.
    */
   cloneRepository(input: CloneRepositoryInput): Promise<Workspace>
+  /** Make a new, empty folder on the environment and add it as a project. */
+  createProjectFolder(input: CreateProjectFolderInput): Promise<Workspace>
   removeWorkspace(workspaceId: string): Promise<void>
   /** The workspace's icon as a data URL, or null when the folder has none. Not stored. */
   resolveWorkspaceIcon(workspaceId: string): Promise<string | null>

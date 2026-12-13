@@ -1350,6 +1350,33 @@ export function createMockEnvironmentClient(
         store.getState().workspaceOrder.map((id) => store.getState().workspaces[id]!),
       ),
     addWorkspace: (input) => run('addWorkspace', input, () => registerMockWorkspace(input)),
+    createProjectFolder: (input) =>
+      run('createProjectFolder', input, () => {
+        const folders = mockFolders
+        const home = options.seed?.home ?? Object.keys(folders)[0] ?? '/'
+        const path = trimMockPath(
+          input.path === '~'
+            ? home
+            : /^~[\\/]/.test(input.path)
+              ? joinMockPath(home, input.path.slice(2))
+              : input.path,
+        )
+        const parent = parentMockPath(path)
+        const name = path.slice((parent ?? '').length).replace(/^[\\/]+/, '')
+        const children = parent === null ? undefined : folders[parent]
+        if (!children || !name) {
+          throw new EnvironmentClientError('not_found', `No folder exists at ${parent ?? path}.`)
+        }
+        if (children.some((child) => child.toLowerCase() === name.toLowerCase())) {
+          throw new EnvironmentClientError(
+            'conflict',
+            `${path} already exists. Add it as a folder instead, or pick another name.`,
+          )
+        }
+        folders[parent!] = [...children, name]
+        folders[path] = []
+        return registerMockWorkspace({ path })
+      }),
     cloneRepository: (input) =>
       run('cloneRepository', input, () => {
         const repository = parseGitHubRepository(input.url)

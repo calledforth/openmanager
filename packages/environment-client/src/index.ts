@@ -1,6 +1,7 @@
 export type {
   AddWorkspaceInput,
   CloneRepositoryInput,
+  CreateProjectFolderInput,
   AuthorizedClient,
   AuthorizedClientList,
   ArtifactCache,
