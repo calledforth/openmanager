@@ -1817,6 +1817,19 @@ export function createWebSocketEnvironmentClient(
       const payload = await request('workspace.add', input)
       return payload.workspace
     },
+    async createProjectFolder(input) {
+      // Answered like `workspace.add`: the folder's `workspace.updated` comes first.
+      const payload = await request('workspace.create', { path: input.path })
+      return payload.workspace
+    },
+    async cloneRepository(input) {
+      // Answered like `workspace.add`: the clone's `workspace.updated` comes first.
+      const payload = await request('workspace.clone', {
+        url: input.url,
+        ...(input.parentPath === undefined ? {} : { parentPath: input.parentPath }),
+      })
+      return payload.workspace
+    },
     async removeWorkspace(workspaceId) {
       const sessions = selectSessionList(store.getState(), workspaceId)
       await removing(workspaceId, 'workspace', () => request('workspace.remove', { workspaceId }))

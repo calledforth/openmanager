@@ -32,6 +32,11 @@ import {
   FilesystemCommandSchemas,
 } from './filesystem.js'
 import {
+  NewProjectCommandSchemas,
+  WORKSPACE_CLONE_CAPABILITY,
+  WORKSPACE_CREATE_CAPABILITY,
+} from './new-project.js'
+import {
   DRAFT_DELETE_CAPABILITY,
   DRAFT_LIST_CAPABILITY,
   DRAFT_SAVE_CAPABILITY,
@@ -72,6 +77,7 @@ export type CommandName =
   | keyof typeof ComposerCommandSchemas
   | keyof typeof UploadCommandSchemas
   | keyof typeof FilesystemCommandSchemas
+  | keyof typeof NewProjectCommandSchemas
   | keyof typeof DraftCommandSchemas
   | keyof typeof SearchCommandSchemas
   | keyof typeof SteerCommandSchemas
@@ -124,6 +130,8 @@ export const COMMAND_ACCESS = Object.freeze({
   'session.acknowledge': 'operate',
   'workspace.add': 'operate',
   'workspace.remove': 'operate',
+  // An empty folder, registered as Add project registers one that exists.
+  [WORKSPACE_CREATE_CAPABILITY]: 'operate',
   'composer.preferences.set': 'operate',
   [UPLOAD_TICKET_CAPABILITY]: 'operate',
   // Lists any folder the environment can read, so it needs the grant that
@@ -152,6 +160,10 @@ export const COMMAND_ACCESS = Object.freeze({
   'session.background.stop': 'agent',
   'subagent.stop': 'agent',
   'interaction.respond': 'agent',
+  // Writes files someone else chose into any folder the environment can
+  // write to (a dotfile folder, a folder on PATH), which is as good as
+  // running code there; so it needs the grant that runs the agent.
+  [WORKSPACE_CLONE_CAPABILITY]: 'agent',
   'composer.model.set': 'agent',
   'composer.mode.set': 'agent',
   'composer.config_option.set': 'agent',

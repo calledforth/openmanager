@@ -46,6 +46,8 @@ const commands: EnvironmentCommands = {
   setSessionMode: reject('setSessionMode'),
   setSessionConfigOption: reject('setSessionConfigOption'),
   browseFolders: reject('browseFolders'),
+  cloneRepository: reject('cloneRepository'),
+  createProjectFolder: reject('createProjectFolder'),
   searchMessages: reject('searchMessages'),
   getPullRequest: reject('getPullRequest'),
   getScratchpad: reject('getScratchpad'),

@@ -56,3 +56,8 @@ export function folderName(path: string): string {
   const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
   return cut === -1 || cut === trimmed.length - 1 ? path : trimmed.slice(cut + 1) || path
 }
+
+/** A child of `folder`, written with the separator the folder already uses. */
+export function joinFolder(folder: string, name: string): string {
+  return /[\\/]$/.test(folder) ? `${folder}${name}` : `${folder}${separatorOf(folder)}${name}`
+}
