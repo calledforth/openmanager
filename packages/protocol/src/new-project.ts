@@ -64,6 +64,24 @@ export interface GitHubRepository {
 // repository name is letters, digits, `.`, `-` and `_`, and never `.` or `..`.
 const OWNER = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i
 const REPO = /^[\w.-]{1,100}$/
+/** github.com pages that read like `owner/repo` but are not a repository. */
+const NOT_OWNERS = new Set([
+  'orgs',
+  'settings',
+  'topics',
+  'sponsors',
+  'marketplace',
+  'explore',
+  'notifications',
+  'login',
+  'features',
+  'collections',
+  'trending',
+  'search',
+  'apps',
+  'users',
+  'organizations',
+])
 
 /**
  * Read a GitHub repository from a pasted URL, or null when the text does not
@@ -91,6 +109,7 @@ export function parseGitHubRepository(input: string): GitHubRepository | null {
   if (!owner || !repo) return null
   repo = repo.replace(/\.git$/i, '')
   if (!OWNER.test(owner) || !REPO.test(repo) || repo === '.' || repo === '..') return null
+  if (NOT_OWNERS.has(owner.toLowerCase())) return null
   return {
     owner,
     repo,

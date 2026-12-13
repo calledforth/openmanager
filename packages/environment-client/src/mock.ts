@@ -1397,7 +1397,7 @@ export function createMockEnvironmentClient(
         if (!children)
           throw new EnvironmentClientError('not_found', `No folder exists at ${parent}.`)
         const destination = joinMockPath(parent, repository.repo)
-        if (children.includes(repository.repo)) {
+        if (children.some((child) => child.toLowerCase() === repository.repo.toLowerCase())) {
           throw new EnvironmentClientError(
             'conflict',
             `${destination} already exists. Pick another folder to clone into, or add that one as a folder.`,

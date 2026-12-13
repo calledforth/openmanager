@@ -59,11 +59,12 @@ export interface AddProjectPaletteProps {
    */
   onCreate?: (path: string) => Promise<void>
   /**
-   * Clones a GitHub repository into a new folder inside `parentPath` and
-   * adds it as a project. Given, the palette offers GitHub URL beside Folder;
-   * a rejection is shown in place, as for `onAdd`.
+   * Clones a GitHub repository into a new folder inside `parentPath` (or,
+   * without one, where Add project starts) and adds it as a project. Given,
+   * the palette offers GitHub URL beside Folder; a rejection is shown in
+   * place, as for `onAdd`.
    */
-  onClone?: (url: string, parentPath: string) => Promise<void>
+  onClone?: (url: string, parentPath?: string) => Promise<void>
   /**
    * The words for another use of the same browser, such as choosing where
    * Add project starts. Omitted, it reads as Add project.
@@ -200,6 +201,7 @@ function ProjectSources(props: SourceProps) {
         query={githubQuery}
         setQuery={setGithubQuery}
         parentPath={folderPath}
+        onFolder={setFolderPath}
       />
     )
   }
@@ -220,6 +222,22 @@ function ProjectSources(props: SourceProps) {
       onFolder={setFolderPath}
     />
   )
+}
+
+/**
+ * Keep the field focused whenever it can be typed in: when it mounts (a tab
+ * switch replaces it, and a pasted URL must still answer Enter) and when a
+ * refused add gives it back. The caret goes to the end of what is there.
+ */
+function useFieldFocus(busy: boolean) {
+  const fieldRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const field = fieldRef.current
+    if (busy || !field) return
+    field.focus()
+    field.setSelectionRange(field.value.length, field.value.length)
+  }, [busy])
+  return fieldRef
 }
 
 type Listed = { ok: true; listing: FilesystemListing } | { ok: false; message: string }
@@ -254,6 +272,7 @@ function FolderBrowser({
   const requested = useRef(new Set<string>())
   const [started, setStarted] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
+  const fieldRef = useFieldFocus(busy)
 
   const remember = useCallback((key: string, result: Listed) => {
     setListed((current) => ({ ...current, [key]: result }))
@@ -457,6 +476,7 @@ function FolderBrowser({
           <ArrowUpIcon />
         </Button>
         <CommandMenuInput
+          ref={fieldRef}
           icon={null}
           aria-label="Folder path"
           placeholder="~/ or C:\"
@@ -532,24 +552,54 @@ function GitHubCloner({
   query,
   setQuery,
   parentPath,
+  onFolder,
+  browse,
 }: SourceProps & {
   onClone: NonNullable<AddProjectPaletteProps['onClone']>
   tabs: ReactNode
   query: string
   setQuery: (query: string) => void
   parentPath: string | null
+  onFolder: (path: string) => void
 }) {
   const [cloneError, setCloneError] = useState<string | null>(null)
+  const fieldRef = useFieldFocus(busy)
+  // Folder may not have shown a folder yet (a URL pasted at once, or a
+  // listing that failed): find where Add project starts here instead, and
+  // failing that, let the environment pick it.
+  const [startUnknown, setStartUnknown] = useState(false)
+  useEffect(() => {
+    if (parentPath !== null) return
+    let live = true
+    browse().then(
+      (listing) => {
+        if (live) onFolder(listing.path)
+      },
+      () => {
+        if (live) setStartUnknown(true)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [browse, onFolder, parentPath])
+
   const repository = parseGitHubRepository(query)
-  const destination =
-    repository && parentPath !== null ? joinFolder(parentPath, repository.repo) : null
+  const canClone = repository !== null && (parentPath !== null || startUnknown)
+  const where = !repository
+    ? null
+    : parentPath !== null
+      ? joinFolder(parentPath, repository.repo)
+      : startUnknown
+        ? 'where Add project starts'
+        : null
 
   const clone = async () => {
-    if (busy || !repository || parentPath === null) return
+    if (busy || !repository || !canClone) return
     setBusy(true)
     setCloneError(null)
     try {
-      await onClone(query.trim(), parentPath)
+      await onClone(query.trim(), parentPath ?? undefined)
       setBusy(false)
       close()
     } catch (error) {
@@ -559,12 +609,12 @@ function GitHubCloner({
   }
 
   const items: CommandMenuItemData[] =
-    repository && destination
+    repository && where
       ? [
           {
             value: 'clone',
             label: `${repository.owner}/${repository.repo}`,
-            description: busy ? `Cloning into ${destination}…` : `Clone into ${destination}`,
+            description: busy ? `Cloning into ${where}…` : `Clone into ${where}`,
             icon: busy ? Spinner : GitHubIcon,
             action: 'Clone',
             keepOpen: true,
@@ -593,6 +643,7 @@ function GitHubCloner({
           <GithubLogoIcon className="size-4" aria-hidden="true" />
         </span>
         <CommandMenuInput
+          ref={fieldRef}
           icon={null}
           aria-label="GitHub repository URL"
           placeholder="https://github.com/owner/repo"

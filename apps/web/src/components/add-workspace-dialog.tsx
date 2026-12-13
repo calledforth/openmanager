@@ -55,8 +55,10 @@ export function AddWorkspaceDialog({
     [client, onAdded],
   )
   const clone = useCallback(
-    async (url: string, parentPath: string) => {
-      const workspace = await client.commands.cloneRepository({ url, parentPath })
+    async (url: string, parentPath?: string) => {
+      const workspace = await client.commands.cloneRepository(
+        parentPath === undefined ? { url } : { url, parentPath },
+      )
       onAdded?.(workspace.workspaceId)
     },
     [client, onAdded],

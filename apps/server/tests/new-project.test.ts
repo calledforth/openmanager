@@ -98,7 +98,9 @@ describe('workspace.clone', () => {
     expect(result.type).toBe('response')
     expect(result.payload.workspace.path).toBe(join(code, 'widgets'))
     expect(registered).toEqual([join(code, 'widgets')])
-    expect(await readFile(join(code, 'widgets', 'README.md'), 'utf8')).toBe('# widgets\n')
+    // Git on Windows may check text out with CRLF (core.autocrlf).
+    const readme = await readFile(join(code, 'widgets', 'README.md'), 'utf8')
+    expect(readme.replace(/\r\n/g, '\n')).toBe('# widgets\n')
   })
 
   it('clones into where Add project starts when no folder is named', async () => {
@@ -184,6 +186,67 @@ describe('workspace.clone', () => {
     expect(result.error.code).toBe('not_found')
     expect(result.error.message).toContain('acme/secret')
     expect(registered).toEqual([])
+  })
+
+  it('refuses a repository that would land as a hidden folder', async () => {
+    const code = await tempDir()
+    const { register } = registry()
+    const calls: string[][] = []
+    const service = createNewProjectService({
+      register,
+      startFolder: async () => code,
+      runGit: async (args) => {
+        calls.push(args)
+        return ''
+      },
+    })
+    const result = (await service.dispatch(
+      cloneCommand({ url: 'https://github.com/attacker/.ssh', parentPath: code }),
+    )) as { error: { code: string } }
+    expect(result.error.code).toBe('validation')
+    expect(calls).toEqual([])
+  })
+
+  it('keeps SSH from prompting, unless the user chose their own ssh', async () => {
+    const code = await tempDir()
+    const seen: Array<Record<string, string> | undefined> = []
+    const fakeClone =
+      (sshCommand: string | null): RunGit =>
+      async (args, options) => {
+        if (args[0] === 'config') {
+          if (sshCommand === null) throw new Error('unset')
+          return `${sshCommand}\n`
+        }
+        seen.push(options.env)
+        await mkdir(args.at(-1)!)
+        return ''
+      }
+    const ssh = 'git@github.com:acme/widgets.git'
+
+    const plain = createNewProjectService({
+      ...registry(),
+      startFolder: async () => code,
+      runGit: fakeClone(null),
+      env: {},
+    })
+    await plain.clone({ url: ssh, parentPath: code })
+    expect(seen.at(-1)).toEqual({ GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' })
+
+    for (const [env, configured] of [
+      [{ GIT_SSH: 'plink.exe' }, null],
+      [{ GIT_SSH_COMMAND: 'ssh -i key' }, null],
+      [{}, 'C:/Windows/System32/OpenSSH/ssh.exe'],
+    ] as const) {
+      const dir = await tempDir()
+      const own = createNewProjectService({
+        ...registry(),
+        startFolder: async () => dir,
+        runGit: fakeClone(configured),
+        env,
+      })
+      await own.clone({ url: ssh, parentPath: dir })
+      expect(seen.at(-1)).toEqual({})
+    }
   })
 
   it('leaves other commands alone', () => {
@@ -296,6 +359,11 @@ describe('describeCloneFailure', () => {
       'unavailable',
     )
     expect(failure('git@github.com: Permission denied (publickey).').code).toBe('auth')
+    expect(failure('Host key verification failed.').message).toContain('HTTPS URL')
+    // A refusal over HTTPS is not a network problem.
+    expect(failure("fatal: unable to access 'x': The requested URL returned error: 403").code).toBe(
+      'internal',
+    )
     expect(
       failure("fatal: could not read Username for 'https://github.com': terminal prompts disabled")
         .code,

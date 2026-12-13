@@ -362,6 +362,49 @@ describe('add project from a GitHub URL', () => {
     await waitFor(() => expect(field()).toHaveValue('C:\\Users\\you\\'))
   })
 
+  it('answers Enter straight after a pasted link switches tabs, without a click', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient({ startsIn: 'C:\\Users\\you\\code' })
+    const onClose = vi.fn()
+    render(<AddWorkspaceDialog client={client} open onClose={onClose} />)
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    await user.click(field())
+    await user.clear(field())
+    await user.paste('https://github.com/acme/widgets')
+    await waitFor(() => expect(githubField()).toHaveFocus())
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(client.calls.filter((call) => call.command === 'cloneRepository')).toEqual([
+      {
+        command: 'cloneRepository',
+        input: { url: 'https://github.com/acme/widgets', parentPath: 'C:\\Users\\you\\code' },
+      },
+    ])
+  })
+
+  it('still clones when the start folder cannot be listed, leaving the folder to the environment', async () => {
+    const user = userEvent.setup()
+    const client = browsingClient()
+    const unlisted: EnvironmentClient = {
+      ...client,
+      commands: {
+        ...client.commands,
+        browseFolders: () =>
+          Promise.reject(new EnvironmentClientError('unavailable', 'Cannot list folders.')),
+      },
+    }
+    const onClose = vi.fn()
+    render(<AddWorkspaceDialog client={unlisted} open onClose={onClose} />)
+    await user.click(screen.getByRole('tab', { name: /GitHub URL/ }))
+    await user.type(githubField(), 'acme/widgets')
+    await waitFor(() => expect(rows()).toEqual(['acme/widgetsClone into where Add project starts']))
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(client.calls.filter((call) => call.command === 'cloneRepository')).toEqual([
+      { command: 'cloneRepository', input: { url: 'acme/widgets' } },
+    ])
+  })
+
   it('says when the text is not a GitHub repository and clones nothing', async () => {
     const user = userEvent.setup()
     const client = browsingClient()

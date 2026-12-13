@@ -1,5 +1,5 @@
 import { execFile as nodeExecFile } from 'node:child_process'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import {
@@ -17,7 +17,10 @@ import { BrowseError, resolveBrowsePath } from './filesystem.ts'
 import type { WorkspaceRegistration } from './workspaces.ts'
 
 /** Runs git with the arguments given; rejects with the child's error, `stderr` attached. */
-export type RunGit = (args: string[], options: { timeoutMs: number }) => Promise<string>
+export type RunGit = (
+  args: string[],
+  options: { timeoutMs: number; env?: Record<string, string> },
+) => Promise<string>
 
 /**
  * How long one clone may take before it is stopped. A big repository over a
@@ -35,7 +38,7 @@ class NewProjectError extends Error {
   }
 }
 
-export const runGitCli: RunGit = (args, { timeoutMs }) =>
+export const runGitCli: RunGit = (args, { timeoutMs, env }) =>
   new Promise((resolve, reject) => {
     nodeExecFile(
       'git',
@@ -50,7 +53,7 @@ export const runGitCli: RunGit = (args, { timeoutMs }) =>
           // repository that needs one must fail now, not hang the clone.
           GIT_TERMINAL_PROMPT: '0',
           GCM_INTERACTIVE: 'never',
-          GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
+          ...env,
         },
       },
       (error, stdout, stderr) => {
@@ -80,17 +83,27 @@ export function describeCloneFailure(
     error instanceof Error && 'stderr' in error && typeof error.stderr === 'string'
       ? error.stderr
       : ''
-  if (/could not resolve host|unable to access|network is unreachable|timed out/i.test(stderr)) {
+  if (
+    /could not resolve host|network is unreachable|connection timed out|operation timed out|failed to connect|connection refused/i.test(
+      stderr,
+    )
+  ) {
     return new NewProjectError('unavailable', 'This environment could not reach GitHub.')
   }
-  if (/permission denied \(publickey\)|host key verification failed/i.test(stderr)) {
+  if (/host key verification failed/i.test(stderr)) {
+    return new NewProjectError(
+      'auth',
+      `This environment has not connected to GitHub over SSH before, so it cannot check GitHub's host key. Paste the HTTPS URL instead, or run "ssh -T git@github.com" there once.`,
+    )
+  }
+  if (/permission denied \(publickey\)/i.test(stderr)) {
     return new NewProjectError(
       'auth',
       `GitHub refused this environment's SSH key for ${name}. Paste the HTTPS URL instead, or add the key to GitHub.`,
     )
   }
   if (
-    /repository not found|not found|does not appear to be a git repository|could not read username|authentication failed|terminal prompts disabled/i.test(
+    /repository not found|repository '[^']*' not found|does not appear to be a git repository|could not read username|authentication failed|terminal prompts disabled/i.test(
       stderr,
     )
   ) {
@@ -131,6 +144,8 @@ export interface NewProjectServiceOptions {
   platform?: NodeJS.Platform
   runGit?: RunGit
   timeoutMs?: number
+  /** The environment's variables, for whether the user set up SSH their own way. */
+  env?: NodeJS.ProcessEnv
 }
 
 /** Characters Windows refuses in a file name, and control characters anywhere. */
@@ -165,6 +180,7 @@ export function createNewProjectService(options: NewProjectServiceOptions) {
   const platform = options.platform ?? process.platform
   const runGit = options.runGit ?? runGitCli
   const timeoutMs = options.timeoutMs ?? CLONE_TIMEOUT_MS
+  const env = options.env ?? process.env
   // Destinations being cloned into right now: a second request for one
   // waits for nothing and is refused, rather than racing git for the folder.
   const inFlight = new Set<string>()
@@ -253,6 +269,32 @@ export function createNewProjectService(options: NewProjectServiceOptions) {
     return options.register({ path }, context)
   }
 
+  /**
+   * What an SSH clone needs so it fails rather than waits on a prompt
+   * (a passphrase, a host key) nobody will answer. Only when the user has
+   * not chosen their own ssh: `GIT_SSH_COMMAND` would override theirs
+   * (Windows' OpenSSH for its agent, plink, a password manager's).
+   */
+  const sshEnv = async (): Promise<Record<string, string>> => {
+    if (env.GIT_SSH_COMMAND || env.GIT_SSH) return {}
+    try {
+      const configured = await runGit(['config', '--get', 'core.sshCommand'], {
+        timeoutMs: 10_000,
+      })
+      if (configured.trim()) return {}
+    } catch {
+      // Unset: git exits 1.
+    }
+    return { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }
+  }
+
+  /** One spelling per destination, so two requests for it cannot race. */
+  const destinationKey = async (parent: string, name: string): Promise<string> => {
+    const real = await realpath(parent).catch(() => parent)
+    const key = join(real, name)
+    return platform === 'win32' || platform === 'darwin' ? key.toLowerCase() : key
+  }
+
   const clone = async (
     input: { url: string; parentPath?: string },
     context?: CommandContext,
@@ -264,15 +306,24 @@ export function createNewProjectService(options: NewProjectServiceOptions) {
         'That is not a GitHub repository URL. Paste one like https://github.com/owner/repo.',
       )
     }
+    if (repository.repo.startsWith('.')) {
+      throw new NewProjectError(
+        'validation',
+        `${repository.repo} would be a hidden folder. Clone it by hand if you mean to.`,
+      )
+    }
+    const nameProblem = folderNameProblem(repository.repo, platform)
+    if (nameProblem) throw new NewProjectError('validation', nameProblem)
     const parent =
       input.parentPath === undefined ? await options.startFolder() : resolvePath(input.parentPath)
     await existingFolder(parent)
 
     const destination = join(parent, repository.repo)
-    if (inFlight.has(destination)) {
+    const key = await destinationKey(parent, repository.repo)
+    if (inFlight.has(key)) {
       throw new NewProjectError('conflict', `${repository.repo} is already being cloned there.`)
     }
-    inFlight.add(destination)
+    inFlight.add(key)
     try {
       if (await exists(destination)) {
         if (await isCloneOf(destination, repository)) {
@@ -284,13 +335,16 @@ export function createNewProjectService(options: NewProjectServiceOptions) {
         )
       }
       try {
-        await runGit(['clone', '--', repository.cloneUrl, destination], { timeoutMs })
+        await runGit(['clone', '--', repository.cloneUrl, destination], {
+          timeoutMs,
+          env: repository.cloneUrl.startsWith('git@') ? await sshEnv() : {},
+        })
       } catch (error) {
         throw describeCloneFailure(error, repository)
       }
       return options.register({ path: destination }, context)
     } finally {
-      inFlight.delete(destination)
+      inFlight.delete(key)
     }
   }
 

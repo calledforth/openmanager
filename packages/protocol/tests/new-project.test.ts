@@ -49,6 +49,8 @@ describe('parseGitHubRepository', () => {
     'https://github.com/-acme/widgets',
     'https://github.com/acme/..',
     'https://github.com/acme/wid gets',
+    'https://github.com/orgs/acme/repositories',
+    'https://github.com/settings/profile',
   ])('refuses %j', (input) => {
     expect(parseGitHubRepository(input)).toBeNull()
   })
@@ -66,9 +68,10 @@ describe('looksLikeGitHubUrl', () => {
 })
 
 describe('workspace.clone on the wire', () => {
-  it('needs operate, as adding a folder does', () => {
-    expect(COMMAND_ACCESS[WORKSPACE_CLONE_CAPABILITY]).toBe('operate')
+  it('needs operate to make an empty folder, and agent to clone into one', () => {
     expect(COMMAND_ACCESS[WORKSPACE_CREATE_CAPABILITY]).toBe('operate')
+    // A clone writes someone else's files wherever it is pointed.
+    expect(COMMAND_ACCESS[WORKSPACE_CLONE_CAPABILITY]).toBe('agent')
   })
 
   it('takes a URL and, optionally, the folder to clone inside', () => {

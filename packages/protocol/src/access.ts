@@ -130,10 +130,8 @@ export const COMMAND_ACCESS = Object.freeze({
   'session.acknowledge': 'operate',
   'workspace.add': 'operate',
   'workspace.remove': 'operate',
-  // Each writes a new folder on the environment and registers it, as Add
-  // project registers one that exists; a clone runs no code from the repository.
+  // An empty folder, registered as Add project registers one that exists.
   [WORKSPACE_CREATE_CAPABILITY]: 'operate',
-  [WORKSPACE_CLONE_CAPABILITY]: 'operate',
   'composer.preferences.set': 'operate',
   [UPLOAD_TICKET_CAPABILITY]: 'operate',
   // Lists any folder the environment can read, so it needs the grant that
@@ -162,6 +160,10 @@ export const COMMAND_ACCESS = Object.freeze({
   'session.background.stop': 'agent',
   'subagent.stop': 'agent',
   'interaction.respond': 'agent',
+  // Writes files someone else chose into any folder the environment can
+  // write to (a dotfile folder, a folder on PATH), which is as good as
+  // running code there; so it needs the grant that runs the agent.
+  [WORKSPACE_CLONE_CAPABILITY]: 'agent',
   'composer.model.set': 'agent',
   'composer.mode.set': 'agent',
   'composer.config_option.set': 'agent',
