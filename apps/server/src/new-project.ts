@@ -1,5 +1,5 @@
 import { execFile as nodeExecFile } from 'node:child_process'
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { mkdir, realpath, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import {
@@ -340,6 +340,11 @@ export function createNewProjectService(options: NewProjectServiceOptions) {
           env: repository.cloneUrl.startsWith('git@') ? await sshEnv() : {},
         })
       } catch (error) {
+        // Git can leave the folder behind when the checkout fails after the
+        // repository is fetched (an LFS filter, the time limit). It was not
+        // there before this clone, so nothing of the user's is in it; gone,
+        // a retry clones again instead of adding half a clone.
+        await rm(destination, { recursive: true, force: true }).catch(() => undefined)
         throw describeCloneFailure(error, repository)
       }
       return options.register({ path: destination }, context)

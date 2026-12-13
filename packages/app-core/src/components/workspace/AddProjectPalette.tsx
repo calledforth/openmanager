@@ -346,8 +346,10 @@ function FolderBrowser({
   }, [listedPath, onFolder])
 
   // A name the folder does not hold can be made, when the host can make one.
+  // Not while a folder too big to send whole is still being searched by the
+  // name: one of the folders left out may be it.
   const newFolder =
-    onCreate && listing?.readable && filter && filter !== '.' && filter !== '..'
+    onCreate && !narrowing && listing?.readable && filter && filter !== '.' && filter !== '..'
       ? listing.entries.some((entry) => entry.name.toLowerCase() === filter.toLowerCase())
         ? null
         : joinFolder(listing.path, filter)

@@ -188,6 +188,40 @@ describe('workspace.clone', () => {
     expect(registered).toEqual([])
   })
 
+  it('removes what a failed clone left behind, so a retry clones again', async () => {
+    const code = await tempDir()
+    const { registered, register } = registry()
+    let attempts = 0
+    const service = createNewProjectService({
+      register,
+      startFolder: async () => code,
+      env: {},
+      runGit: async (args) => {
+        if (args[0] !== 'clone') throw new Error('not configured')
+        attempts += 1
+        const destination = args.at(-1)!
+        // Fetched, then the checkout fails: git leaves .git with the origin set.
+        await mkdir(join(destination, '.git'), { recursive: true })
+        if (attempts === 1) {
+          throw Object.assign(new Error('failed'), {
+            stderr: 'fatal: smudge filter lfs failed\n',
+          })
+        }
+        return ''
+      },
+    })
+    const first = (await service.dispatch(
+      cloneCommand({ url: 'acme/widgets', parentPath: code }),
+    )) as { type: string }
+    expect(first.type).toBe('error')
+    await expect(stat(join(code, 'widgets'))).rejects.toThrow()
+    expect(registered).toEqual([])
+
+    const second = await service.clone({ url: 'acme/widgets', parentPath: code })
+    expect(second.ok).toBe(true)
+    expect(attempts).toBe(2)
+  })
+
   it('refuses a repository that would land as a hidden folder', async () => {
     const code = await tempDir()
     const { register } = registry()
