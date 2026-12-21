@@ -32,12 +32,7 @@ export function Surface({
   return (
     <View
       style={[
-        {
-          borderRadius: radius,
-          backgroundColor: theme.floatBg,
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.rule,
-        },
+        { borderRadius: radius, backgroundColor: theme.floatBg },
         shadow !== 'none'
           ? { boxShadow: shadow === 'float' ? theme.shadow.float : theme.shadow.rest }
           : null,
@@ -45,10 +40,20 @@ export function Surface({
       ]}
     >
       <View style={[styles.clip, { borderRadius: radius }, contentStyle]}>{children}</View>
+      {/* The edge over the fill, not on it: a border would add to a size measured without it. */}
+      <View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          styles.edge,
+          { borderRadius: radius, borderColor: theme.rule },
+        ]}
+      />
     </View>
   )
 }
 
 const styles = StyleSheet.create({
   clip: { overflow: 'hidden' },
+  edge: { borderWidth: StyleSheet.hairlineWidth },
 })

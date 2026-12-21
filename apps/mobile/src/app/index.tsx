@@ -366,7 +366,10 @@ export default function SessionsHome() {
 
   return (
     <Screen>
-      <View style={{ flex: 1, paddingTop: insets.top + 8 }} {...coveredBySheet(actionsRow !== null)}>
+      <View
+        style={{ flex: 1, paddingTop: insets.top + 8 }}
+        {...coveredBySheet(actionsRow !== null)}
+      >
         <View
           style={{
             height: 48,
