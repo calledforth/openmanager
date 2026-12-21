@@ -5,7 +5,7 @@ import { Linking, Platform, StyleSheet, View } from 'react-native'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass, GlassContent, GlassLayer } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { IconButton } from '../ui/IconButton'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
@@ -13,7 +13,7 @@ import { Press } from '../ui/Press'
 export const SCAN_PANEL_HEIGHT = 320
 
 /**
- * The camera, framed, with its controls in glass over the feed: a torch
+ * The camera, framed, with its controls floating over the feed: a torch
  * toggle and a hint. It scans QR codes only, and only while `active` (the
  * screen is idle): a code read once stops it until the pairing is over.
  * Without camera access it asks for it in place; on web, where the app has
@@ -98,11 +98,9 @@ function NativeScan({
     )
   }
 
-  // Its own glass layer inside the page's content: the feed and the reticle
-  // are what the torch and the hint blur, and the page's glass never sees them.
   return (
-    <Frame layer>
-      <GlassContent background={theme.surface2} style={StyleSheet.absoluteFill}>
+    <Frame>
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.surface2 }]}>
         <CameraView
           style={StyleSheet.absoluteFill}
           facing="back"
@@ -116,7 +114,7 @@ function NativeScan({
         <View style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]} pointerEvents="none">
           <Reticle found={found} />
         </View>
-      </GlassContent>
+      </View>
       <View style={{ position: 'absolute', top: 12, right: 12 }}>
         <IconButton
           label={torch ? 'Turn the torch off' : 'Turn the torch on'}
@@ -130,18 +128,18 @@ function NativeScan({
         </IconButton>
       </View>
       <View style={{ position: 'absolute', left: 0, right: 0, bottom: 14, alignItems: 'center' }}>
-        <Glass contentStyle={{ paddingHorizontal: 14, paddingVertical: 7 }}>
+        <Surface contentStyle={{ paddingHorizontal: 14, paddingVertical: 7 }}>
           <AppText variant="text-13-regular" style={{ color: theme.fg }}>
             Point at the QR code on your computer
           </AppText>
-        </Glass>
+        </Surface>
       </View>
     </Frame>
   )
 }
 
-/** The panel's rounded frame; `layer` when glass floats over what it holds. */
-function Frame({ layer = false, children }: { layer?: boolean; children?: React.ReactNode }) {
+/** The panel's rounded frame. */
+function Frame({ children }: { children?: React.ReactNode }) {
   const theme = usePhoneTheme()
   const style = {
     height: SCAN_PANEL_HEIGHT,
@@ -150,11 +148,7 @@ function Frame({ layer = false, children }: { layer?: boolean; children?: React.
     backgroundColor: theme.surface2,
     justifyContent: 'center',
   } as const
-  return layer ? (
-    <GlassLayer style={style}>{children}</GlassLayer>
-  ) : (
-    <View style={style}>{children}</View>
-  )
+  return <View style={style}>{children}</View>
 }
 
 function Placeholder({ icon, text }: { icon: React.ReactNode; text: string }) {

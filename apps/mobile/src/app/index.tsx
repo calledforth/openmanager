@@ -37,7 +37,7 @@ import { ServerUpdateCards } from '../server-update/ServerUpdateRow'
 import { coveredBySheet } from '../ui/a11y-focus'
 import { FadeOut, PageTitle, SectionLabel } from '../ui/chrome'
 import { DraftRow } from '../ui/DraftRow'
-import { Glass, GlassContent } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { HomeDock } from '../ui/HomeDock'
 import { Screen } from '../ui/Screen'
 import { SessionCard, ShelfHeader, ShelfMore, ShelfRow } from '../ui/SessionCard'
@@ -208,8 +208,7 @@ function ActionNotice({ notice, raised }: { notice: CommandNotice; raised: boole
         alignItems: 'center',
       }}
     >
-      <Glass
-        strength="strong"
+      <Surface
         shadow="float"
         radius={18}
         contentStyle={{ paddingHorizontal: 16, paddingVertical: 10 }}
@@ -226,7 +225,7 @@ function ActionNotice({ notice, raised }: { notice: CommandNotice; raised: boole
         >
           {text}
         </AppText>
-      </Glass>
+      </Surface>
     </Animated.View>
   )
 }
@@ -367,7 +366,10 @@ export default function SessionsHome() {
 
   return (
     <Screen>
-      <GlassContent style={{ paddingTop: insets.top + 8 }} {...coveredBySheet(actionsRow !== null)}>
+      <View
+        style={{ flex: 1, paddingTop: insets.top + 8 }}
+        {...coveredBySheet(actionsRow !== null)}
+      >
         <View
           style={{
             height: 48,
@@ -465,7 +467,7 @@ export default function SessionsHome() {
           />
           <FadeOut />
         </View>
-      </GlassContent>
+      </View>
       <HomeDock />
       <DraftDiscardToast />
       {notice ? <ActionNotice key={notice.id} notice={notice} raised={discardShown} /> : null}

@@ -2,28 +2,27 @@ import type { ReactNode } from 'react'
 import { View, type StyleProp, type ViewStyle } from 'react-native'
 
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from './Glass'
+import { Surface } from './Surface'
 import { tap } from './haptics'
 import { Press } from './Press'
 
 /**
- * A round button: in glass where it floats over content (back, more,
- * compose, jump to latest), or a fill where it sits in the content itself
- * (`surface="fill"`, a try-again on a page), since glass in a layer's content
- * would blur itself.
+ * A round button: a floating surface where it floats over content (back,
+ * more, compose, jump to latest), or a flat fill where it sits in the
+ * content itself (`surface="fill"`, a try-again on a page).
  */
 export function IconButton({
   onPress,
   label,
   size = 36,
-  surface = 'glass',
+  surface = 'float',
   style,
   children,
 }: {
   onPress?: () => void
   label: string
   size?: number
-  surface?: 'glass' | 'fill'
+  surface?: 'float' | 'fill'
   style?: StyleProp<ViewStyle>
   children: ReactNode
 }) {
@@ -43,13 +42,13 @@ export function IconButton({
         tap()
         onPress?.()
       }}
-      style={({ pressed }) => [surface === 'glass' ? { opacity: pressed ? 0.7 : 1 } : null, style]}
+      style={({ pressed }) => [surface === 'float' ? { opacity: pressed ? 0.7 : 1 } : null, style]}
     >
       {({ pressed }) =>
-        surface === 'glass' ? (
-          <Glass radius={size / 2} contentStyle={face}>
+        surface === 'float' ? (
+          <Surface radius={size / 2} contentStyle={face}>
             {children}
-          </Glass>
+          </Surface>
         ) : (
           <View
             style={[

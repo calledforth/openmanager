@@ -29,8 +29,6 @@ function RootNavigator() {
   const { resolved } = useTheme()
   const theme = usePhoneTheme()
 
-  // No blur target wraps the navigator: each screen is its own glass layer
-  // (see `Screen`), so a blur never draws a view it sits in.
   return (
     <>
       <StatusBar style={resolved === 'dark' ? 'light' : 'dark'} />

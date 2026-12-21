@@ -57,12 +57,9 @@ export interface PhoneTheme {
   actionHover: string
   destructive: string
   destructiveFg: string
-  /** Floating surfaces: opaque, and the three glass strengths over content. */
+  /** Floating surfaces (docks, sheets, popovers): opaque. */
   floatBg: string
   scrim: string
-  glass: string
-  glassStrong: string
-  glassSheet: string
   /** The family's accent, and its soft wash. */
   tint: string
   tintSoft: string
@@ -111,11 +108,6 @@ function pickInk(fill: string, bg: string, fg: string): string {
   return contrastRatio(fill, bg) >= contrastRatio(fill, fg) ? bg : fg
 }
 
-const GLASS_ALPHA: Record<ColorScheme, { glass: number; strong: number; sheet: number }> = {
-  dark: { glass: 0.58, strong: 0.72, sheet: 0.82 },
-  light: { glass: 0.6, strong: 0.74, sheet: 0.86 },
-}
-
 const cache = new Map<SchemeId, PhoneTheme>()
 
 /** The phone's theme for one scheme; built once per scheme. */
@@ -125,7 +117,6 @@ export function phoneTheme(scheme: SchemeId): PhoneTheme {
   const t = themeTokens(scheme)
   const shadows = themeShadows(scheme)
   const colorScheme = schemeOfTheme(scheme)
-  const alpha = GLASS_ALPHA[colorScheme]
   const floatBg = t['float-bg']
   const bg = t['basis-canvas-bg']
   const fg = t['basis-text-strong']
@@ -159,9 +150,6 @@ export function phoneTheme(scheme: SchemeId): PhoneTheme {
     destructiveFg: t['color-destructive-foreground'],
     floatBg,
     scrim: t['float-scrim'],
-    glass: withAlpha(floatBg, alpha.glass),
-    glassStrong: withAlpha(floatBg, alpha.strong),
-    glassSheet: withAlpha(floatBg, alpha.sheet),
     tint: t.tint,
     tintSoft: t['tint-soft'],
     status,
@@ -211,9 +199,6 @@ export function themeVars(theme: PhoneTheme) {
     '--action-hover': theme.actionHover,
     '--float': theme.floatBg,
     '--scrim': theme.scrim,
-    '--glass': theme.glass,
-    '--glass-strong': theme.glassStrong,
-    '--glass-sheet': theme.glassSheet,
     '--tint': theme.tint,
     '--tint-soft': theme.tintSoft,
     '--status-working': theme.status.working,

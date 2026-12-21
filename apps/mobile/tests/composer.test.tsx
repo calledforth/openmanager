@@ -1160,7 +1160,7 @@ describe('a photo on its way when the page goes', () => {
 })
 
 describe('the fold, measured as the box it sizes', () => {
-  it('eases between the box heights, the glass padding included', async () => {
+  it('eases between the box heights, the surface padding included', async () => {
     const { boxHeightOf, createFoldDriver, DOCK_PADDING } =
       await import('../src/composer/fold-transition')
     let now = 1_000

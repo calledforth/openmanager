@@ -4,7 +4,7 @@ import { View, type LayoutChangeEvent } from 'react-native'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { StatusLine } from './StatusLine'
 import type { StatusLineView } from './status-line'
 
@@ -125,8 +125,7 @@ export function useDockSlot(): DockSlot {
 export function ReadOnlyBar() {
   const theme = usePhoneTheme()
   return (
-    <Glass
-      strength="strong"
+    <Surface
       shadow="rest"
       radius={26}
       contentStyle={{
@@ -141,6 +140,6 @@ export function ReadOnlyBar() {
       <AppText variant="text-14-regular" numberOfLines={1} style={{ color: theme.muted, flex: 1 }}>
         Read-only on the phone for now
       </AppText>
-    </Glass>
+    </Surface>
   )
 }

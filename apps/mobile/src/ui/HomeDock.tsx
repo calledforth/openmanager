@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { newSessionHref } from '../environment/landing-route'
 import { usePhoneConnectionController } from '../environment/PhoneEnvironmentProvider'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass, type GlassStrength } from './Glass'
+import { Surface } from './Surface'
 import { tap } from './haptics'
 import { Press } from './Press'
 
@@ -32,11 +32,11 @@ const WIDE: StyleProp<ViewStyle> = {
 
 /**
  * The home's dock, where the pill nav was: Settings, New chat and Search as
- * three pieces of glass along the bottom edge, under the thumb. New chat is
+ * three floating pieces along the bottom edge, under the thumb. New chat is
  * the wide one in the middle, the thing the home is for; search sits at the
  * right as before; Settings at the left, the only other top-level place
- * (a page pushed from here, not a tab). Glass beside the home's content,
- * over it, so it blurs the rows scrolling under it.
+ * (a page pushed from here, not a tab). They float over the rows scrolling
+ * under them.
  */
 export function HomeDock() {
   const theme = usePhoneTheme()
@@ -64,7 +64,6 @@ export function HomeDock() {
       <DockPiece
         label="New chat"
         shape={WIDE}
-        strength="strong"
         // In the environment new sessions go to, read at the press.
         onPress={() => router.push(newSessionHref(controller.getState().selectedId) as never)}
       >
@@ -88,17 +87,15 @@ export function HomeDock() {
   )
 }
 
-/** One piece of the dock. Pressed, it dims, as the header's glass buttons do. */
+/** One piece of the dock. Pressed, it dims, as the header's buttons do. */
 function DockPiece({
   label,
   shape,
-  strength = 'glass',
   onPress,
   children,
 }: {
   label: string
   shape: StyleProp<ViewStyle>
-  strength?: GlassStrength
   onPress: () => void
   children: ReactNode
 }) {
@@ -112,9 +109,9 @@ function DockPiece({
       }}
       style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
     >
-      <Glass strength={strength} shadow="float" contentStyle={shape}>
+      <Surface shadow="float" contentStyle={shape}>
         {children}
-      </Glass>
+      </Surface>
     </Press>
   )
 }

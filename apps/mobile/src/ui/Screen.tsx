@@ -2,24 +2,21 @@ import type { ReactNode } from 'react'
 import { View, type StyleProp, type ViewStyle } from 'react-native'
 
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { GlassLayer } from './Glass'
 
 /**
- * A page: one glass layer the size of the screen, on the canvas. Its
- * `GlassContent` (the header's words, the list) is what its glass blurs;
- * the header's buttons (`ScreenBar`), the dock, the jump-to-latest button,
- * its sheets and popovers sit beside the content, over it.
+ * A page the size of the screen, on the canvas. Its content (the header's
+ * words, the list) comes first; the header's buttons (`ScreenBar`), the dock,
+ * the jump-to-latest button, its sheets and popovers float over it.
  */
 export function Screen({ style, children }: { style?: StyleProp<ViewStyle>; children: ReactNode }) {
   const theme = usePhoneTheme()
-  return <GlassLayer style={[{ flex: 1, backgroundColor: theme.bg }, style]}>{children}</GlassLayer>
+  return <View style={[{ flex: 1, backgroundColor: theme.bg }, style]}>{children}</View>
 }
 
 /**
- * A header's glass buttons, over the header row the content leaves room for
- * (`top`, `height`): beside the content rather than in it, since glass in
- * the content would blur itself. First in the screen, so a screen reader
- * meets back before the page; drawn above the content all the same.
+ * A header's floating buttons, over the header row the content leaves room
+ * for (`top`, `height`). First in the screen, so a screen reader meets back
+ * before the page; drawn above the content all the same.
  */
 export function ScreenBar({
   top,

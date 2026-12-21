@@ -6,7 +6,6 @@ import { useEnvironmentLabel, useEnvironmentStatus } from '../environment/PhoneE
 import { useHomeSource } from '../home/source'
 import { HeaderSpace, SessionHeaderBar } from '../session/SessionHeader'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { GlassContent } from './Glass'
 import { Screen } from './Screen'
 
 /**
@@ -55,14 +54,14 @@ export function DraftPagePlaceholder({
         project={workspace?.name}
         projectId={workspace?.path ?? null}
       />
-      <GlassContent>
+      <View style={{ flex: 1 }}>
         <HeaderSpace topInset={insets.top} />
         <View className="flex-1 items-center justify-center px-10">
           <AppText variant="text-14-regular" style={{ color: theme.muted, textAlign: 'center' }}>
             {words}
           </AppText>
         </View>
-      </GlassContent>
+      </View>
     </Screen>
   )
 }
