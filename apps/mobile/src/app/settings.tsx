@@ -26,7 +26,6 @@ import { usePhoneTheme } from '../theme/ThemeProvider'
 import { UpdateRow } from '../updates/UpdateRow'
 import { useCheckOnFocus } from '../updates/useUpdater'
 import { FadeOut, PageTitle, SectionLabel } from '../ui/chrome'
-import { GlassContent } from '../ui/Glass'
 import { useGoBack } from '../ui/goBack'
 import { IconButton } from '../ui/IconButton'
 import { Screen, ScreenBar } from '../ui/Screen'
@@ -79,7 +78,7 @@ export default function SettingsScreen() {
           </IconButton>
         }
       />
-      <GlassContent style={{ paddingTop: insets.top + 6 }}>
+      <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
         <View style={{ paddingHorizontal: 20 }}>
           <View style={{ height: 44 }} />
           <PageTitle style={{ marginTop: 6 }}>Settings</PageTitle>
@@ -133,7 +132,7 @@ export default function SettingsScreen() {
           </ScrollView>
           <FadeOut height={40} />
         </View>
-      </GlassContent>
+      </View>
     </Screen>
   )
 }

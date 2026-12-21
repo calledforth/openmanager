@@ -11,7 +11,7 @@ const THUMB_SLIDE = { duration: 200, easing: Easing.out(Easing.cubic) }
 
 /**
  * The mockup's segmented track (`.seg`): a hover-filled track with the
- * chosen segment on a raised fill (glass-strong plus the resting float
+ * chosen segment on a raised fill (the floating surface plus its resting
  * shadow). The thumb slides to a new choice on the UI thread, 200 ms eased,
  * no spring; until the track has been measured it sits without moving.
  */
@@ -58,7 +58,7 @@ export function Segmented<Key extends string>({
               left: 3,
               width: segment,
               borderRadius: 9,
-              backgroundColor: theme.glassStrong,
+              backgroundColor: theme.floatBg,
               boxShadow: theme.shadow.rest,
             },
             thumb,
@@ -84,7 +84,7 @@ export function Segmented<Key extends string>({
               paddingVertical: 7,
               borderRadius: 9,
               // Before the track is measured, the chosen one is filled in place.
-              backgroundColor: on && segment === 0 ? theme.glassStrong : 'transparent',
+              backgroundColor: on && segment === 0 ? theme.floatBg : 'transparent',
             }}
           >
             <AppText

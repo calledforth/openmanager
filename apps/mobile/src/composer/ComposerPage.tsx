@@ -18,7 +18,7 @@ import type { ComposerUi } from './ui-state'
  * picks as a tray above the keyboard with the image and command picks and
  * send. Every pick opens the same sheet or popover as in the dock.
  *
- * Page content, drawn in the session page's glass target: the sheets and the
+ * Page content, drawn in the session page itself: the sheets and the
  * command list float over it from the composer's layer, and the tray says how
  * tall it is (`onTrayHeight`) so the command list can stand on it.
  */

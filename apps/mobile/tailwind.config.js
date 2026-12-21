@@ -24,9 +24,6 @@ module.exports = {
         'action-hover': 'var(--action-hover)',
         float: 'var(--float)',
         scrim: 'var(--scrim)',
-        glass: 'var(--glass)',
-        'glass-strong': 'var(--glass-strong)',
-        'glass-sheet': 'var(--glass-sheet)',
         tint: 'var(--tint)',
         'tint-soft': 'var(--tint-soft)',
         status: {

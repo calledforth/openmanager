@@ -7,7 +7,7 @@ import { selectActiveThread, type EnvironmentClient } from '@openmanager/environ
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 import { EMPTY_WAITING_QUEUE, waitingQueueOf, type WaitingQueue } from './waiting-queue'
@@ -105,7 +105,7 @@ export function QueuedMessagesRow({
       accessibilityLabel={`${queue.items.length} queued ${queue.items.length === 1 ? 'message' : 'messages'}`}
       style={{ paddingHorizontal: 2 }}
     >
-      <Glass strength="strong" shadow="rest" radius={16} contentStyle={{ paddingVertical: 3 }}>
+      <Surface shadow="rest" radius={16} contentStyle={{ paddingVertical: 3 }}>
         {queue.pausedBy ? (
           <View
             style={{
@@ -237,7 +237,7 @@ export function QueuedMessagesRow({
             {failure}
           </AppText>
         ) : null}
-      </Glass>
+      </Surface>
     </Animated.View>
   )
 }

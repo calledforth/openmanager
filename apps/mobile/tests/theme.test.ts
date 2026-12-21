@@ -84,14 +84,9 @@ describe('phone theme', () => {
     }
   })
 
-  it('derives glass from the floating surface at a scheme-specific opacity', () => {
-    const dark = phoneTheme('neutral')
-    expect(dark.floatBg).toBe('#202020')
-    expect(dark.glass).toBe('rgba(32, 32, 32, 0.58)')
-    expect(dark.glassSheet).toBe('rgba(32, 32, 32, 0.82)')
-    const light = phoneTheme('neutral-light')
-    expect(light.floatBg).toBe('#ffffff')
-    expect(light.glass).toBe('rgba(255, 255, 255, 0.6)')
+  it('floats surfaces on an opaque fill', () => {
+    expect(phoneTheme('neutral').floatBg).toBe('#202020')
+    expect(phoneTheme('neutral-light').floatBg).toBe('#ffffff')
   })
 
   it('matches the families swatches, the way the picker previews them', () => {
@@ -124,9 +119,6 @@ describe('phone theme', () => {
       '--action-fg',
       '--float',
       '--scrim',
-      '--glass',
-      '--glass-strong',
-      '--glass-sheet',
       '--tint',
       '--status-working',
       '--status-error-wash',

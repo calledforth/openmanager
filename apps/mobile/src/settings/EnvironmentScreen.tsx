@@ -26,7 +26,6 @@ import { usePhoneTheme } from '../theme/ThemeProvider'
 import { coveredBySheet } from '../ui/a11y-focus'
 import { SectionLabel } from '../ui/chrome'
 import { ConfirmSheet } from '../ui/ConfirmSheet'
-import { GlassContent } from '../ui/Glass'
 import { useGoBack } from '../ui/goBack'
 import { IconButton } from '../ui/IconButton'
 import { Screen, ScreenBar } from '../ui/Screen'
@@ -362,8 +361,8 @@ function RouteRow({ route }: { route: RouteRowView }) {
 
 /**
  * A page above the tabs: back, the title and its status line, then a
- * scrolling list. Back floats in glass over the page's content; the sheets
- * (`overlay`) rise over it, beside the content too.
+ * scrolling list. Back floats over the page's content; the sheets
+ * (`overlay`) rise over it too.
  */
 function Page({
   title,
@@ -393,7 +392,7 @@ function Page({
             </IconButton>
           }
         />
-        <GlassContent style={{ paddingTop: insets.top + 6 }}>
+        <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
           <View style={{ paddingHorizontal: 20 }}>
             <View style={{ height: 44 }} />
             <Text
@@ -421,7 +420,7 @@ function Page({
           >
             {children}
           </ScrollView>
-        </GlassContent>
+        </View>
       </View>
       {overlay}
     </Screen>

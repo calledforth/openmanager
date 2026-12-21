@@ -8,7 +8,7 @@ import { DraftDiscardsContext } from '@openmanager/app-core/providers/environmen
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
 import { focusAccessibility } from '../ui/a11y-focus'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 
@@ -75,8 +75,7 @@ export function DraftDiscardToast() {
         bottom: homeDockClearance(insets.bottom),
       }}
     >
-      <Glass
-        strength="strong"
+      <Surface
         radius={18}
         contentStyle={{
           flexDirection: 'row',
@@ -136,7 +135,7 @@ export function DraftDiscardToast() {
         >
           <XIcon size={15} color={theme.muted} />
         </Press>
-      </Glass>
+      </Surface>
     </Animated.View>
   )
 }

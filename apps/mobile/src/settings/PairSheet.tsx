@@ -40,7 +40,7 @@ const STEP_IN = FadeIn.duration(180)
 const ICON_IN = FadeIn.duration(150)
 
 /**
- * Pairing another device from the phone, in one glass sheet: first what the
+ * Pairing another device from the phone, in one sheet: first what the
  * new device may do (web's two presets, Manage access on its own) and which
  * address it uses, then the single-use link as a QR code with the link to
  * copy, counting down, until a device uses it, it is withdrawn or it

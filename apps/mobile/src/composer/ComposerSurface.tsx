@@ -52,7 +52,7 @@ const ATTACH_CHOICES: readonly ComposerChoice[] = [
  * The composer over the session page: the dock (status line and the composer,
  * in the page's dock slot), the command list, and whichever sheet or popover
  * is open. One layer over the whole page, passing touches through wherever
- * nothing of it is drawn; its glass blurs the page beneath.
+ * nothing of it is drawn.
  *
  * A new session's page writes in the page itself (`ComposerPage`, passed as
  * `page`): there is no dock, and this layer holds what floats over it.
@@ -156,7 +156,7 @@ export function ComposerSurface({
             </SessionDock>
           )}
 
-          {/* The session's commands, in glass over the page, standing on the dock or the tray. */}
+          {/* The session's commands, floating over the page, standing on the dock or the tray. */}
           {commandsOpen ? (
             <View
               pointerEvents="box-none"

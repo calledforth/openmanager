@@ -22,7 +22,7 @@ import type { BackgroundTask, EnvironmentClient } from '@openmanager/environment
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 
@@ -159,7 +159,7 @@ export function BackgroundTasksRow({
       accessibilityLabel={several ? summary : `Running in the background: ${summary}`}
       style={{ alignSelf: 'flex-start', maxWidth: '100%', paddingHorizontal: 2 }}
     >
-      <Glass strength="strong" shadow="rest" radius={16} contentStyle={{ paddingVertical: 2 }}>
+      <Surface shadow="rest" radius={16} contentStyle={{ paddingVertical: 2 }}>
         {several && open ? (
           <View style={{ paddingTop: 4, paddingBottom: 2 }}>
             {tasks.map((task) => {
@@ -259,7 +259,7 @@ export function BackgroundTasksRow({
             />
           ) : null}
         </View>
-      </Glass>
+      </Surface>
     </Animated.View>
   )
 }

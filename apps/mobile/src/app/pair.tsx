@@ -23,7 +23,6 @@ import { pairingSession } from '../pairing/session'
 import { usePairing } from '../pairing/usePairing'
 import { usePhoneTheme } from '../theme/ThemeProvider'
 import { coveredBySheet } from '../ui/a11y-focus'
-import { GlassContent } from '../ui/Glass'
 import { useGoBack } from '../ui/goBack'
 import { success, tap, warning } from '../ui/haptics'
 import { IconButton } from '../ui/IconButton'
@@ -141,7 +140,7 @@ export default function PairScreen() {
             </IconButton>
           }
         />
-        <GlassContent style={{ paddingTop: insets.top + 6 }}>
+        <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
           <View className="flex-row items-center justify-between px-5" style={{ height: 44 }}>
             <Text
               accessibilityRole="header"
@@ -305,7 +304,7 @@ export default function PairScreen() {
               </View>
             </ScrollView>
           </KeyboardAvoidingView>
-        </GlassContent>
+        </View>
       </View>
 
       <PairingSheet

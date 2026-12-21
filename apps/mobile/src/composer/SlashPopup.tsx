@@ -4,7 +4,7 @@ import { type SlashCommandItem } from '@openmanager/app-core/logic'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 
@@ -30,7 +30,7 @@ export function SlashPopup({
       exiting={POPUP_OUT}
       style={{ marginHorizontal: 12, marginBottom: 6 }}
     >
-      <Glass strength="sheet" shadow="float" radius={14} contentStyle={{ padding: 6 }}>
+      <Surface shadow="float" radius={14} contentStyle={{ padding: 6 }}>
         <ScrollView style={{ maxHeight: 240 }} keyboardShouldPersistTaps="always">
           <View accessibilityRole="menu">
             {commands.map((command) => (
@@ -66,7 +66,7 @@ export function SlashPopup({
             ))}
           </View>
         </ScrollView>
-      </Glass>
+      </Surface>
     </Animated.View>
   )
 }

@@ -11,7 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { usePhoneTheme } from '../theme/ThemeProvider'
 import { focusAccessibility } from './a11y-focus'
-import { Glass } from './Glass'
+import { Surface } from './Surface'
 
 /**
  * The one motion every sheet uses: the scrim fades, the sheet rises from the
@@ -25,7 +25,7 @@ export const SCRIM_IN = FadeIn.duration(180)
 export const SCRIM_OUT = FadeOut.duration(160)
 
 /**
- * A bottom sheet over the screen: a faint scrim, then the glass sheet with
+ * A bottom sheet over the screen: a faint scrim, then the sheet with
  * its grabber. Mount it to show it and unmount it to hide it; the motion is
  * the same either way. `onDismiss`, when given, is what a tap on the scrim
  * does; without it the scrim only blocks the screen.
@@ -94,8 +94,7 @@ export function Sheet({
         exiting={SHEET_OUT}
         style={{ position: 'absolute', left: 8, right: 8, bottom: Math.max(insets.bottom, 8) }}
       >
-        <Glass
-          strength="sheet"
+        <Surface
           shadow="float"
           radius={28}
           contentStyle={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 14 }}
@@ -112,7 +111,7 @@ export function Sheet({
             }}
           />
           {children}
-        </Glass>
+        </Surface>
       </Animated.View>
     </View>
   )

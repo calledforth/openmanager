@@ -7,7 +7,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { GlassContent, GlassLayer } from '../ui/Glass'
 import { tap } from '../ui/haptics'
 import { IconButton } from '../ui/IconButton'
 import { Press } from '../ui/Press'
@@ -22,8 +21,8 @@ const CAMERA_OUT = SlideOutDown.duration(180).easing(Easing.in(Easing.cubic))
  * A photo for the composer, from the camera: the feed full screen, a
  * shutter, the other camera, and close. The shot is handed over as a JPEG
  * file the composer uploads at once. Photos from the gallery need the photo
- * picker module, which this build does not carry. A glass layer of its own:
- * the feed is the content, and close and switch float over it.
+ * picker module, which this build does not carry. The feed is the
+ * content, and close and switch float over it.
  */
 export function CameraCapture({
   onPhoto,
@@ -67,8 +66,8 @@ export function CameraCapture({
       accessibilityViewIsModal
       style={{ position: 'absolute', inset: 0, backgroundColor: theme.bg }}
     >
-      <GlassLayer style={{ flex: 1 }}>
-        <GlassContent>
+      <View style={{ flex: 1 }}>
+        <View style={{ flex: 1 }}>
           {granted && !web ? (
             <CameraView
               ref={camera}
@@ -121,7 +120,7 @@ export function CameraCapture({
               ) : null}
             </View>
           )}
-        </GlassContent>
+        </View>
 
         <View
           style={{
@@ -176,7 +175,7 @@ export function CameraCapture({
                 height: 72,
                 borderRadius: 36,
                 padding: 5,
-                backgroundColor: theme.glassStrong,
+                backgroundColor: theme.floatBg,
                 opacity: !ready || busy ? 0.5 : 1,
               })}
             >
@@ -192,7 +191,7 @@ export function CameraCapture({
             </Press>
           </View>
         ) : null}
-      </GlassLayer>
+      </View>
     </Animated.View>
   )
 }

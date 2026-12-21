@@ -15,7 +15,7 @@ import Animated, {
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
 import { useDockHold } from '../session/SessionDock'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 import { ProviderMark } from '../ui/ProviderMark'
@@ -182,8 +182,7 @@ export function ComposerDock({
         heightStyle,
       ]}
     >
-      <Glass
-        strength="strong"
+      <Surface
         shadow="none"
         radius={radius}
         style={{ flexGrow: 1 }}
@@ -321,7 +320,7 @@ export function ComposerDock({
             </>
           )}
         </View>
-      </Glass>
+      </Surface>
     </Animated.View>
   )
 }

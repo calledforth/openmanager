@@ -22,7 +22,7 @@ import {
 } from '../components/parts/SubagentCard'
 import { usePhoneTheme } from '../theme/ThemeProvider'
 import type { PhoneTheme } from '../theme/tokens'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 import { StatusMark } from '../ui/StatusMark'
@@ -108,7 +108,7 @@ export function SubagentStripView({
       style={{ alignSelf: open ? 'stretch' : 'flex-start', maxWidth: '100%', paddingHorizontal: 2 }}
       testID="subagent-strip"
     >
-      <Glass strength="strong" shadow="rest" radius={16} contentStyle={{ paddingVertical: 2 }}>
+      <Surface shadow="rest" radius={16} contentStyle={{ paddingVertical: 2 }}>
         {open ? (
           <View
             accessibilityLabel="Subagents of this chat"
@@ -183,7 +183,7 @@ export function SubagentStripView({
             style={{ transform: [{ rotate: open ? '0deg' : '180deg' }] }}
           />
         </Press>
-      </Glass>
+      </Surface>
     </Animated.View>
   )
 }

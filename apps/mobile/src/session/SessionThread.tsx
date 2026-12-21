@@ -35,7 +35,6 @@ import type { HomeSession } from '../home/rows'
 import { usePhoneTheme } from '../theme/ThemeProvider'
 import { FadeOut as BottomFade } from '../ui/chrome'
 import { coveredBySheet } from '../ui/a11y-focus'
-import { GlassContent } from '../ui/Glass'
 import { IconButton } from '../ui/IconButton'
 import { Screen } from '../ui/Screen'
 import { ChildSessionCards } from './ChildSessionCards'
@@ -131,7 +130,7 @@ type Flag = ReturnType<typeof createFlag>
 const BUTTON_IN = FadeIn.duration(180).easing(Easing.out(Easing.quad))
 const BUTTON_OUT = FadeOut.duration(150).easing(Easing.in(Easing.quad))
 
-/** The glass button that brings a reader who scrolled up back to the newest row. */
+/** The floating button that brings a reader who scrolled up back to the newest row. */
 function ScrollToLatest({
   away,
   bottom,
@@ -194,14 +193,14 @@ const HIDDEN = { opacity: 0 }
 /**
  * A session's page: Back and the title capsule (project under the title,
  * its menu behind a tap); the transcript, newest at the bottom, running
- * under the glass dock with a soft fade; the dock with the status line and
+ * under the floating dock with a soft fade; the dock with the status line and
  * the slot the composer will take (the read-only bar until then). The
  * reader's place is theirs: the list follows the end only while they are at
- * it, and a glass button brings them back when they scroll up.
+ * it, and a floating button brings them back when they scroll up.
  *
- * One `Screen`: the transcript is its content, what its glass blurs; the
- * header's glass, the jump-to-latest button, the dock, the composer's layers
- * and the title's menu float beside it, over it.
+ * One `Screen`: the transcript is its content; the header, the
+ * jump-to-latest button, the dock, the composer's layers and the title's menu
+ * float over it.
  */
 export const SessionThread = memo(function SessionThread({
   title,
@@ -366,7 +365,7 @@ export const SessionThread = memo(function SessionThread({
             onCommitTitle={chrome.commitTitle}
             onOpen={menuItems.length > 0 ? chrome.openMenu : undefined}
           />
-          <GlassContent>
+          <View style={{ flex: 1 }}>
             <HeaderSpace topInset={insets.top} />
 
             <View className="flex-1">
@@ -459,9 +458,9 @@ export const SessionThread = memo(function SessionThread({
                 </View>
               ) : null}
             </View>
-          </GlassContent>
+          </View>
 
-          {/* The glass over the transcript's end: beside the content, so it blurs it. */}
+          {/* What floats over the transcript's end. */}
           {messages.length > 0 && !problem ? (
             <ScrollToLatest away={away} bottom={dockHeight + 12} onPress={toLatest} />
           ) : null}

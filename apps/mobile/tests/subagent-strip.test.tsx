@@ -17,8 +17,8 @@ vi.mock('react-native', async () => {
 })
 vi.mock('react-native-svg', () => ({ default: () => <i data-svg />, Path: () => null }))
 vi.mock('expo-haptics', () => ({ impactAsync: () => undefined, ImpactFeedbackStyle: {} }))
-vi.mock('../src/ui/Glass', () => ({
-  Glass: ({ children }: { children: ReactNode }) => <div data-glass>{children}</div>,
+vi.mock('../src/ui/Surface', () => ({
+  Surface: ({ children }: { children: ReactNode }) => <div data-surface>{children}</div>,
 }))
 vi.mock('../src/theme/ThemeProvider', () => {
   const ink: Record<string, unknown> = new Proxy({}, { get: () => '#888888' })

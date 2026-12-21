@@ -11,7 +11,7 @@ import type { ComposerChoice } from '@openmanager/app-core/logic'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 import { SCRIM_IN, SCRIM_OUT } from '../ui/Sheet'
@@ -44,7 +44,7 @@ const widthFor = (choices: readonly ComposerChoice[]) =>
 
 /**
  * A popover of choices standing on the pick that opened it (mode, effort):
- * glass, the current one filled and ticked, a hint beside a label where the
+ * the current one filled and ticked, a hint beside a label where the
  * provider gives one. A tap outside or Android's Back closes it.
  */
 export function ChoicePopover({
@@ -116,7 +116,7 @@ export function ChoicePopover({
             transformOrigin: 'bottom left',
           }}
         >
-          <Glass strength="sheet" shadow="float" radius={14} contentStyle={{ padding: 6 }}>
+          <Surface shadow="float" radius={14} contentStyle={{ padding: 6 }}>
             <View accessibilityRole="menu" accessibilityLabel={label}>
               {choices.map((choice) => {
                 const on = choice.id === current
@@ -173,7 +173,7 @@ export function ChoicePopover({
                 )
               })}
             </View>
-          </Glass>
+          </Surface>
         </Animated.View>
       )}
     </View>

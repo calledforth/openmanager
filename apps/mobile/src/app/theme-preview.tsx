@@ -10,7 +10,7 @@ import { useGoBack } from '../ui/goBack'
 
 /**
  * Every scheme, painted from the generated tokens, on one screen: the roles
- * the mockups use, the status marks, a sent bubble, a glass card over a
+ * the mockups use, the status marks, a sent bubble, a floating card over a
  * strip of content, and the floating shadows. Also the family and mode
  * switcher, which is what Settings → Appearance will become.
  */
@@ -81,7 +81,7 @@ export default function ThemePreview() {
               <Pressable
                 key={mode}
                 onPress={() => setAppearance({ ...appearance, mode })}
-                className={`flex-1 items-center rounded-lg py-2 ${on ? 'bg-glass-strong' : ''}`}
+                className={`flex-1 items-center rounded-lg py-2 ${on ? 'bg-float' : ''}`}
                 style={on ? { boxShadow: theme.shadow.rest } : undefined}
               >
                 <AppText variant="text-13-medium" className={on ? 'text-ink' : 'text-muted'}>
@@ -202,7 +202,7 @@ function SchemeCard({ theme, framed = false }: { theme: PhoneTheme; framed?: boo
         </View>
       </View>
 
-      {/* A sent bubble, a reply, and glass over the two. */}
+      {/* A sent bubble, a reply, and a floating card over the two. */}
       <View className="px-4 pt-4">
         <View
           className="self-end rounded-2xl rounded-br-sm px-3 py-2"
@@ -221,7 +221,7 @@ function SchemeCard({ theme, framed = false }: { theme: PhoneTheme; framed?: boo
         </AppText>
         <View
           className="-mt-5 mx-2 mb-1 flex-row items-center gap-2 rounded-3xl px-3 py-2.5"
-          style={{ backgroundColor: t.glassStrong, boxShadow: t.shadow.rest }}
+          style={{ backgroundColor: t.floatBg, boxShadow: t.shadow.rest }}
         >
           <AppText variant="text-13-regular" style={{ color: t.faint, flex: 1 }}>
             Ask anything…

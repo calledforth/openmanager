@@ -17,7 +17,7 @@ import Animated, { Easing, FadeIn, FadeOut } from 'react-native-reanimated'
 
 import { AppText } from '../components/ui/AppText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { tap } from '../ui/haptics'
 import { Press } from '../ui/Press'
 import { conciseMenu, type SessionMenuItem, type SessionMenuItemId } from './session-menu'
@@ -124,7 +124,7 @@ function MenuNote({ text }: { text: string }) {
 }
 
 /**
- * The page's actions, opened from the title: a glass popover under the
+ * The page's actions, opened from the title: a popover under the
  * header's capsule, over the page. A tap outside, or Android's Back, closes
  * it. Only what can be done is listed (`conciseMenu`), as in a row's actions
  * sheet; while nothing can be sent the items stay, dimmed, under why.
@@ -169,14 +169,14 @@ export function SessionMenu({
         style={StyleSheet.absoluteFill}
       />
       <View style={{ position: 'absolute', top, left: MENU_LEFT, width: 248 }}>
-        <Glass strength="sheet" shadow="float" radius={16} contentStyle={{ padding: 6 }}>
+        <Surface shadow="float" radius={16} contentStyle={{ padding: 6 }}>
           {note ? <MenuNote text={note} /> : null}
           <View accessibilityRole="menu">
             {shown.map((item) => (
               <MenuRow key={item.id} item={item} onChoose={() => onChoose(item.id)} />
             ))}
           </View>
-        </Glass>
+        </Surface>
       </View>
     </Animated.View>
   )

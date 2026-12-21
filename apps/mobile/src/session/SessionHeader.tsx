@@ -4,7 +4,7 @@ import { Text, TextInput, View, type TextStyle } from 'react-native'
 
 import { ShimmerText } from '../components/chat/ShimmerText'
 import { usePhoneTheme } from '../theme/ThemeProvider'
-import { Glass } from '../ui/Glass'
+import { Surface } from '../ui/Surface'
 import { useGoBack } from '../ui/goBack'
 import { tap } from '../ui/haptics'
 import { IconButton } from '../ui/IconButton'
@@ -13,7 +13,7 @@ import { ProjectMark } from '../ui/ProjectMark'
 import { ScreenBar } from '../ui/Screen'
 import { TITLE_MAX, type HeaderNote } from './useSessionChrome'
 
-/** The header's one row: as tall as its glass, over which the content leaves room. */
+/** The header's one row: as tall as its capsule, over which the content leaves room. */
 export const HEADER_ROW = 48
 /** Above the row, under the status bar. */
 const HEADER_TOP = 6
@@ -111,7 +111,7 @@ function SecondLine({
 }
 
 /**
- * The session page's chrome, one row of glass beside the content, over it
+ * The session page's chrome, one floating row over the content
  * (see `ScreenBar`): Back, then the title in a capsule with the project
  * under it. The capsule is the page's one control: a tap opens its actions
  * (the menu, with rename in it), said by the caret after the title; a page
@@ -152,9 +152,9 @@ export const SessionHeaderBar = memo(function SessionHeaderBar({
     paddingRight: onOpen ? 11 : 14,
   } as const
   const capsule = editing ? (
-    <Glass radius={CAPSULE / 2} style={{ flex: 1, minWidth: 0 }} contentStyle={face}>
+    <Surface radius={CAPSULE / 2} style={{ flex: 1, minWidth: 0 }} contentStyle={face}>
       <TitleField title={title} onCommit={(next) => onCommitTitle?.(next)} />
-    </Glass>
+    </Surface>
   ) : (
     <Press
       accessibilityRole={onOpen ? 'button' : 'header'}
@@ -168,7 +168,7 @@ export const SessionHeaderBar = memo(function SessionHeaderBar({
       style={{ flexShrink: 1, minWidth: 0 }}
     >
       {({ pressed }) => (
-        <Glass
+        <Surface
           radius={CAPSULE / 2}
           style={{ flexShrink: 1, minWidth: 0 }}
           contentStyle={[face, { backgroundColor: pressed ? theme.active : 'transparent' }]}
@@ -180,7 +180,7 @@ export const SessionHeaderBar = memo(function SessionHeaderBar({
             {onOpen ? <CaretDownIcon size={10} color={theme.faint} weight="bold" /> : null}
           </View>
           <SecondLine note={note} project={project} projectId={projectId} />
-        </Glass>
+        </Surface>
       )}
     </Press>
   )
