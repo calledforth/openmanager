@@ -8,6 +8,7 @@ import { ImageGlyph, SlashGlyph } from './icons'
 import { ImageStrip } from './ImageStrip'
 import { useKeyboardHeight } from './keyboard'
 import type { ComposerModel } from './model'
+import { usePastedImages } from './paste'
 import { Pick, PrimaryButton } from './Pick'
 import { measure, Picks } from './Picks'
 import type { ComposerUi } from './ui-state'
@@ -41,6 +42,7 @@ export function ComposerPage({
   const theme = usePhoneTheme()
   const insets = useSafeAreaInsets()
   const keyboard = useKeyboardHeight()
+  const watchPaste = usePastedImages(model.pastePhoto)
   const attachRef = useRef<View>(null)
   const raised = useRef(false)
   useEffect(() => {
@@ -72,6 +74,7 @@ export function ComposerPage({
           multiline
           value={model.text}
           onChangeText={model.setText}
+          onFocus={watchPaste}
           placeholder={model.placeholder}
           placeholderTextColor={theme.faint}
           underlineColorAndroid="transparent"

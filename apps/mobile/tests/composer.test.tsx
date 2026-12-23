@@ -28,6 +28,8 @@ vi.mock('../src/environment/PhoneEnvironmentProvider', () => ({
 }))
 // The photo library is the system's picker; the tests hand LibraryPick their own.
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: vi.fn() }))
+// Native; the tests hand usePastedImages their own.
+vi.mock('../modules/paste-images', () => ({ PasteImages: null }))
 
 const { useLiveComposerModel } = await import('../src/composer/useLiveComposerModel')
 const { ThreadBridge } = await import('../src/composer/thread-port')
@@ -521,6 +523,21 @@ describe('images', () => {
     expect(current().images).toEqual([])
   })
 
+  it('holds Send while a pasted image is still being written, and says why one was not', async () => {
+    await open({ seed: seed('completed'), respond: () => null })
+    await act(async () => current().setText('What is this?'))
+    let fail!: (error: Error) => void
+    const ready = () => new Promise<void>((_, reject) => (fail = reject))
+    await act(async () =>
+      current().pastePhoto({ uri: 'file:///p.png', name: 'p.png', mimeType: 'image/png', ready }),
+    )
+    expect(current().uploading).toBe(true)
+    expect(current().primary.enabled).toBe(false)
+    await act(async () => fail(new Error('It is larger than 10 MB.')))
+    expect(current().primary.enabled).toBe(true)
+    expect(current().notice).toBe('p.png could not be read. It is larger than 10 MB.')
+  })
+
   it('refuses what is not an image the providers take, and says so', async () => {
     await open({ seed: seed('completed'), respond: () => null })
     await act(async () =>
@@ -719,6 +736,11 @@ describe('the composer as the prompt', () => {
     expect(current().placeholder).toMatch(/change in the plan/)
     // Images do not go with a change request.
     expect(current().attach.enabled).toBe(false)
+    await act(async () =>
+      current().pastePhoto({ uri: 'file:///a.png', name: 'a.png', mimeType: 'image/png' }),
+    )
+    expect(current().images).toEqual([])
+    expect(current().notice).toMatch(/text only/)
 
     await act(async () => current().setText('Use a masonry grid'))
     // The turn waits on the review, so it still counts as running: the button
@@ -1435,6 +1457,46 @@ describe('a photo from the photo library', () => {
     const bare = photoFromAsset({ uri: 'content://media/1' } as never)!
     expect(bare.mimeType).toBe('image/jpeg')
     expect(bare.name).toMatch(/^Photo .*\.jpg$/)
+  })
+})
+
+describe('images pasted into the message field', () => {
+  it('attaches each one pasted into its own field, and none from another', async () => {
+    const { usePastedImages } = await import('../src/composer/paste')
+    type Native = NonNullable<Parameters<typeof usePastedImages>[1]>
+    type Listener = (event: { field: number; images: object[] }) => void
+    let paste: Listener | undefined
+    const watch = vi.fn(async () => {})
+    const native = {
+      watch,
+      copied: async (uri: string) => (uri === 'file:///b.png' ? 'It is larger than 10 MB.' : null),
+      addListener: (_: string, listener: Listener) => {
+        paste = listener
+        return { remove: () => (paste = undefined) }
+      },
+    } as unknown as Native
+    const onPhoto = vi.fn()
+    let focus!: ReturnType<typeof usePastedImages>
+    const Field = () => {
+      focus = usePastedImages(onPhoto, native)
+      return null
+    }
+    await act(() => root.render(<Field />))
+    focus({ nativeEvent: { target: 7 } } as Parameters<typeof focus>[0])
+    expect(watch).toHaveBeenCalledWith(7)
+
+    const image = { uri: 'file:///a.png', name: 'Pasted image.png', mimeType: 'image/png' }
+    const second = { ...image, uri: 'file:///b.png' }
+    paste!({ field: 8, images: [image] })
+    expect(onPhoto).not.toHaveBeenCalled()
+    paste!({ field: 7, images: [image, second] })
+    // Handed on at once, so Send waits for them; each is read once it is written.
+    expect(onPhoto.mock.calls).toMatchObject([[image], [second]])
+    await expect(onPhoto.mock.calls[0]![0].ready()).resolves.toBeUndefined()
+    await expect(onPhoto.mock.calls[1]![0].ready()).rejects.toThrow('It is larger than 10 MB.')
+
+    await act(() => root.render(<></>))
+    expect(paste).toBeUndefined()
   })
 })
 

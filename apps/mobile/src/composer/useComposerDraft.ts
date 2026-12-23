@@ -42,6 +42,7 @@ const reasonOf = (error: unknown, fallback: string) =>
  * `size` and sends the Blob itself as the body.
  */
 export async function photoFile(photo: CapturedPhoto, read: typeof fetch = fetch): Promise<File> {
+  await photo.ready?.()
   let blob: Blob
   try {
     blob = await (await read(photo.uri)).blob()
@@ -232,12 +233,14 @@ export function useComposerDraft({
         ...(!local && remote === null ? { failed: true } : {}),
       }
     })
-    const waiting = pending.map((attachment): ComposerImage => ({
-      id: attachment.id,
-      name: attachment.file.name,
-      uri: attachment.previewUrl,
-      ...(keepsImages ? { uploading: true } : {}),
-    }))
+    const waiting = pending.map(
+      (attachment): ComposerImage => ({
+        id: attachment.id,
+        name: attachment.file.name,
+        uri: attachment.previewUrl,
+        ...(keepsImages ? { uploading: true } : {}),
+      }),
+    )
     return [...kept, ...waiting]
   }, [keepsImages, pending, remoteUris, storedImages])
   const uploading = preparing > 0 || (keepsImages && pending.length > 0)
