@@ -495,6 +495,8 @@ export interface CapturedPhoto {
   uri: string
   name: string
   mimeType: string
+  /** Resolves once the file can be read, for one still being written; rejects with why not. */
+  ready?: () => Promise<void>
 }
 
 /** Everything the composer views draw, and what they can ask. */
@@ -532,6 +534,8 @@ export interface ComposerModel {
   send: (action?: FollowUpAction) => void
   interrupt: () => void
   attachPhoto: (photo: CapturedPhoto) => void
+  /** An image pasted into the field, which stays in reach when the attach button is not. */
+  pastePhoto: (photo: CapturedPhoto) => void
   removeImage: (id: string) => void
   pickModel: (providerId: ProviderId, modelId: string) => void
   pickMode: (modeId: string) => void

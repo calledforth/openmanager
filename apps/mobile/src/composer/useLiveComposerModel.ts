@@ -328,6 +328,15 @@ export function useLiveComposerModel(sessionId: string | null): {
         ? 'What should we build?'
         : 'Ask anything…'
 
+  const attach = {
+    enabled: imageUploadEnabled && !planReview && !unavailable && !attachBlocked,
+    reason:
+      unavailable ??
+      attachBlocked ??
+      (planReview ? 'Change requests for a plan take text only' : null) ??
+      (imageUploadEnabled ? null : imageSupportMessage),
+  }
+
   const model: ComposerModel = {
     picks: picksOf(controls, unavailable),
     groups: controls.providerModelGroups,
@@ -342,14 +351,7 @@ export function useLiveComposerModel(sessionId: string | null): {
     placeholder,
     images: draft.images,
     uploading: draft.uploading,
-    attach: {
-      enabled: imageUploadEnabled && !planReview && !unavailable && !attachBlocked,
-      reason:
-        unavailable ??
-        attachBlocked ??
-        (planReview ? 'Change requests for a plan take text only' : null) ??
-        (imageUploadEnabled ? null : imageSupportMessage),
-    },
+    attach,
     primary,
     stop,
     isStreaming: controls.isStreaming,
@@ -360,6 +362,8 @@ export function useLiveComposerModel(sessionId: string | null): {
     send: (action) => void draft.send(action),
     interrupt,
     attachPhoto: (photo) => void draft.attachPhoto(photo),
+    pastePhoto: (photo) =>
+      attach.enabled ? void draft.attachPhoto(photo) : draft.setError(attach.reason),
     removeImage: draft.removeImage,
     pickModel: binding.pickModel,
     pickMode: binding.pickMode,

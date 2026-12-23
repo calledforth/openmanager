@@ -450,6 +450,7 @@ export function useFixtureComposerModel({
     },
     interrupt: () => setNote(SAMPLE_REASON),
     attachPhoto: () => setNote(SAMPLE_REASON),
+    pastePhoto: () => setNote(SAMPLE_REASON),
     removeImage: () => undefined,
     pickModel: (provider, id) =>
       setPicks((current) =>

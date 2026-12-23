@@ -22,7 +22,16 @@ export function usePastedImages(
     const listening = native?.addListener('onPasteImages', (pasted) => {
       // Another page's field is that page's to answer for.
       if (pasted.field !== field.current) return
-      for (const image of pasted.images) attach.current(image)
+      for (const image of pasted.images) {
+        const copied = native.copied(image.uri)
+        attach.current({
+          ...image,
+          ready: async () => {
+            const failure = await copied
+            if (failure) throw new Error(failure)
+          },
+        })
+      }
     })
     return () => listening?.remove()
   }, [native])

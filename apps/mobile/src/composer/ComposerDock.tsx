@@ -170,7 +170,7 @@ export function ComposerDock({
   onFocusChange: (focused: boolean) => void
 }) {
   const theme = usePhoneTheme()
-  const watchPaste = usePastedImages(model.attachPhoto)
+  const watchPaste = usePastedImages(model.pastePhoto)
   const fold = composerFold(model, focused)
   const prompt = model.prompt
   const replaced = prompt && prompt.kind !== 'plan'

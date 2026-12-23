@@ -42,7 +42,7 @@ export function ComposerPage({
   const theme = usePhoneTheme()
   const insets = useSafeAreaInsets()
   const keyboard = useKeyboardHeight()
-  const watchPaste = usePastedImages(model.attachPhoto)
+  const watchPaste = usePastedImages(model.pastePhoto)
   const attachRef = useRef<View>(null)
   const raised = useRef(false)
   useEffect(() => {
