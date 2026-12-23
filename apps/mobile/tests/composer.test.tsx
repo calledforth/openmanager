@@ -28,6 +28,8 @@ vi.mock('../src/environment/PhoneEnvironmentProvider', () => ({
 }))
 // The photo library is the system's picker; the tests hand LibraryPick their own.
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: vi.fn() }))
+// Native; the tests hand usePastedImages their own.
+vi.mock('../modules/paste-images', () => ({ PasteImages: null }))
 
 const { useLiveComposerModel } = await import('../src/composer/useLiveComposerModel')
 const { ThreadBridge } = await import('../src/composer/thread-port')
@@ -1435,6 +1437,42 @@ describe('a photo from the photo library', () => {
     const bare = photoFromAsset({ uri: 'content://media/1' } as never)!
     expect(bare.mimeType).toBe('image/jpeg')
     expect(bare.name).toMatch(/^Photo .*\.jpg$/)
+  })
+})
+
+describe('images pasted into the message field', () => {
+  it('attaches each one pasted into its own field, and none from another', async () => {
+    const { usePastedImages } = await import('../src/composer/paste')
+    type Native = NonNullable<Parameters<typeof usePastedImages>[1]>
+    type Listener = (event: { field: number; images: object[] }) => void
+    let paste: Listener | undefined
+    const watch = vi.fn(async () => {})
+    const native = {
+      watch,
+      addListener: (_: string, listener: Listener) => {
+        paste = listener
+        return { remove: () => (paste = undefined) }
+      },
+    } as unknown as Native
+    const onPhoto = vi.fn()
+    let focus!: ReturnType<typeof usePastedImages>
+    const Field = () => {
+      focus = usePastedImages(onPhoto, native)
+      return null
+    }
+    await act(() => root.render(<Field />))
+    focus({ nativeEvent: { target: 7 } } as Parameters<typeof focus>[0])
+    expect(watch).toHaveBeenCalledWith(7)
+
+    const image = { uri: 'file:///a.png', name: 'Pasted image.png', mimeType: 'image/png' }
+    const second = { ...image, uri: 'file:///b.png' }
+    paste!({ field: 8, images: [image] })
+    expect(onPhoto).not.toHaveBeenCalled()
+    paste!({ field: 7, images: [image, second] })
+    expect(onPhoto.mock.calls).toEqual([[image], [second]])
+
+    await act(() => root.render(<></>))
+    expect(paste).toBeUndefined()
   })
 })
 

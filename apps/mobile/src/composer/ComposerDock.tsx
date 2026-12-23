@@ -29,6 +29,7 @@ import {
 import { AttachGlyph } from './icons'
 import { ImageStrip } from './ImageStrip'
 import { composerFold, type ComposerModel } from './model'
+import { usePastedImages } from './paste'
 import { PrimaryButton, StopBeside } from './Pick'
 import { measure, Picks } from './Picks'
 import { PermissionPrompt, PlanPrompt, QuestionPrompt } from './Prompts'
@@ -169,6 +170,7 @@ export function ComposerDock({
   onFocusChange: (focused: boolean) => void
 }) {
   const theme = usePhoneTheme()
+  const watchPaste = usePastedImages(model.attachPhoto)
   const fold = composerFold(model, focused)
   const prompt = model.prompt
   const replaced = prompt && prompt.kind !== 'plan'
@@ -262,7 +264,10 @@ export function ComposerDock({
                   multiline
                   value={model.text}
                   onChangeText={model.setText}
-                  onFocus={() => onFocusChange(true)}
+                  onFocus={(event) => {
+                    watchPaste(event)
+                    onFocusChange(true)
+                  }}
                   onBlur={() => onFocusChange(false)}
                   placeholder={model.placeholder}
                   placeholderTextColor={theme.faint}
