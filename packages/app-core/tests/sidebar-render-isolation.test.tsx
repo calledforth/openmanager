@@ -22,7 +22,7 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
-// Count what the sidebar's header buttons and section labels render, by what they read.
+// Count what the sidebar's header icons and section labels render, by what they read.
 const rendered = vi.hoisted(() => [] as string[])
 vi.mock('../src/components/fluid/ui/sidebar', async (importActual) => {
   const actual = await importActual<typeof import('../src/components/fluid/ui/sidebar')>()
@@ -33,8 +33,16 @@ vi.mock('../src/components/fluid/ui/sidebar', async (importActual) => {
     }
   return {
     ...actual,
-    SidebarMenuButton: counted(actual.SidebarMenuButton),
     SidebarGroupLabel: counted(actual.SidebarGroupLabel),
+  }
+})
+vi.mock('../src/components/sidebar/SidebarIconButton', async (importActual) => {
+  const actual = await importActual<typeof import('../src/components/sidebar/SidebarIconButton')>()
+  return {
+    SidebarIconButton(props: Parameters<typeof actual.SidebarIconButton>[0]) {
+      rendered.push(props.label)
+      return createElement(actual.SidebarIconButton, props)
+    },
   }
 })
 

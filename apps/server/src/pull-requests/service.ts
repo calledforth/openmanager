@@ -182,6 +182,9 @@ export function createPullRequestService(deps: PullRequestServiceDeps) {
     recordAttempt: database.prepare(
       'UPDATE pull_requests SET attempted_at = ? WHERE repository = ? AND number = ?',
     ),
+    cachedAnyCase: database.prepare(
+      'SELECT repository, number, url FROM pull_requests WHERE lower(repository) = lower(?) AND number = ?',
+    ),
     pollable: database.prepare(
       `SELECT p.repository, p.number, p.url, p.attempted_at FROM pull_requests p
        WHERE (p.state IS NULL OR p.state IN ('open', 'draft'))
@@ -692,6 +695,13 @@ export function createPullRequestService(deps: PullRequestServiceDeps) {
     tools: [linkTool] as readonly AgentTool[],
     link,
     refresh,
+    /** Read again whichever of these a session links; the rest are nobody's here. */
+    refreshLinked: (refs: readonly PullRequestRef[]) =>
+      refresh(
+        refs.flatMap(
+          (ref) => q.cachedAnyCase.all(ref.repository, ref.number) as unknown as PullRequestRef[],
+        ),
+      ),
     pollOnce,
     observeSettledTool,
     /** Whether a settling tool call is one `observeSettledTool` wants. */

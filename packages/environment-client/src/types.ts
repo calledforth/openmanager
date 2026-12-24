@@ -28,8 +28,15 @@ import type {
   ProviderAuthState,
   ProviderLimits,
   ProviderCatalogEntry,
+  PullRequestAction,
   PullRequestDetail,
+  PullRequestListItem,
+  PullRequestListResult,
+  PullRequestMergeMethod,
   PullRequestSummary,
+  PullRequestThread,
+  PullRequestView,
+  PullRequestViewResult,
   QueuedMessage,
   Scratchpad,
   ScratchpadSaveResult,
@@ -73,8 +80,15 @@ export type {
   FilesystemListing,
   MessageSearchHit,
   ProviderCatalogEntry,
+  PullRequestAction,
   PullRequestDetail,
+  PullRequestListItem,
+  PullRequestListResult,
+  PullRequestMergeMethod,
   PullRequestSummary,
+  PullRequestThread,
+  PullRequestView,
+  PullRequestViewResult,
   QueuedMessage,
   Scratchpad,
   ScratchpadSaveResult,
@@ -807,6 +821,21 @@ export interface EnvironmentCommands {
     repository: string
     number: number
   }): Promise<PullRequestDetail>
+  /** Every pull request of the environment's projects, read from GitHub. Not stored. */
+  listPullRequests(): Promise<PullRequestListResult>
+  /** One of those in full, as GitHub has it now. Not stored. */
+  viewPullRequest(input: { repository: string; number: number }): Promise<PullRequestViewResult>
+  /**
+   * Merge it, run its checks again, and the like, as the account `gh` is
+   * signed in to on the environment. GitHub refusing is `conflict`, in its
+   * own words. Resolves with the pull request as it is afterwards; null when
+   * it was done and could not be read again.
+   */
+  actOnPullRequest(input: {
+    repository: string
+    number: number
+    action: PullRequestAction
+  }): Promise<PullRequestView | null>
   /**
    * A project's scratchpad, and this connection told of every later change
    * to it (`onScratchpadChanged`) until the connection closes: a client that

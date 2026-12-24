@@ -3,11 +3,9 @@ import type { ProviderLimits, ProviderLimitWindow } from '@openmanager/protocol'
 import {
   formatResetsAt,
   formatUpdated,
-  headlineWindow,
   limitsStatusLine,
   meterSegments,
   remainingPercent,
-  ringLabel,
   usageLevel,
 } from '../src/lib/usage-limits-view'
 
@@ -42,28 +40,6 @@ describe('usage limits view', () => {
     expect(usageLevel(window({ usedPercent: null, status: 'limited' }))).toBe('critical')
   })
 
-  it('heads with the session window, else the fullest one', () => {
-    const weekly = window({ id: 'seven_day', group: 'weekly', usedPercent: 80 })
-    const fable = window({ id: 'model:Fable', group: 'weekly', usedPercent: 10 })
-    const session = window({ usedPercent: 5 })
-    expect(
-      headlineWindow(
-        limits({
-          reading: { windows: [weekly, session], extraUsage: null, at: '2026-11-03T09:00:00Z' },
-        }),
-      ),
-    ).toBe(session)
-    expect(
-      headlineWindow(
-        limits({
-          reading: { windows: [fable, weekly], extraUsage: null, at: '2026-11-03T09:00:00Z' },
-        }),
-      ),
-    ).toBe(weekly)
-    expect(headlineWindow(limits({}))).toBeNull()
-    expect(headlineWindow(undefined)).toBeNull()
-  })
-
   it('counts down from a full allowance', () => {
     expect(remainingPercent(null)).toBeNull()
     expect(remainingPercent(window({ usedPercent: null }))).toBeNull()
@@ -71,7 +47,6 @@ describe('usage limits view', () => {
     expect(remainingPercent(window({ usedPercent: 37 }))).toBe(63)
     expect(remainingPercent(window({ usedPercent: 140 }))).toBe(0)
     expect(remainingPercent(window({ usedPercent: null, status: 'limited' }))).toBe(0)
-    expect(ringLabel(window({ usedPercent: 37 }), NOW)).toBe('Usage: 5-hour 63% left')
   })
 
   it('empties a meter’s segments from the last one back', () => {

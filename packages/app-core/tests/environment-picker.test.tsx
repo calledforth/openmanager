@@ -251,9 +251,7 @@ describe('New agent in the sidebar', () => {
         </SidebarProvider>
       </ThemeProvider>,
     )
-    const button = [...document.querySelectorAll('button')].find((item) =>
-      item.textContent?.includes('New agent'),
-    )!
+    const button = document.querySelector<HTMLButtonElement>('button[aria-label="New agent"]')!
     return { button, onCreateSession }
   }
 

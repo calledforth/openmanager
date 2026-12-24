@@ -2167,6 +2167,17 @@ export function createWebSocketEnvironmentClient(
       store.update((state) => applyPullRequestDetail(state, pullRequest))
       return pullRequest
     },
+    listPullRequests: () => request('pull_request.list', null),
+    viewPullRequest: (input) =>
+      request('pull_request.view', { repository: input.repository, number: input.number }),
+    async actOnPullRequest(input) {
+      const { pullRequest } = await request('pull_request.act', {
+        repository: input.repository,
+        number: input.number,
+        action: input.action,
+      })
+      return pullRequest
+    },
     async getScratchpad(workspaceId) {
       return (await request('scratchpad.get', { workspaceId })).scratchpad
     },

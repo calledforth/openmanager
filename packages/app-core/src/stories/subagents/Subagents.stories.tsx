@@ -2,7 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import type { MockEnvironmentClient } from '@openmanager/environment-client'
 import type { PullRequestSummary, Subagent } from '@openmanager/protocol'
-import { SubagentRail } from '../../components/chat/SubagentDock'
+import {
+  ChatColumn,
+  ChatColumnLine,
+  orderedPullRequests,
+  type ChatColumnContent,
+} from '../../components/chat/ChatColumn'
+import { EnvironmentClientProvider } from '../../providers/environment-client'
 import { buildLineage } from '../../components/chat/subagent-lineage'
 import { MockEnvironmentApp } from '../../testing/mock-environment-app'
 import { ChatViewPanel, AssistantMessage } from '../../components/chat/ChatViewPrimitives'
@@ -279,25 +285,23 @@ const RAIL_PULL_REQUESTS: PullRequestSummary[] = [
     syncedAt: null,
     problem: null,
   },
-  ...[402, 397].map(
-    (number, index): PullRequestSummary => ({
-      url: `https://github.com/acme/openmanager/pull/${number}`,
-      repository: 'acme/openmanager',
-      number,
-      linkedAt: `2026-11-1${index}T10:00:00.000Z`,
-      title:
-        index === 0 ? 'Cookie: SameSite=Strict on the session' : 'Auth: map verifySession callers',
-      state: index === 0 ? 'draft' : 'merged',
-      labels: [],
-      checks: null,
-      reviewDecision: null,
-      additions: null,
-      deletions: null,
-      updatedAt: null,
-      syncedAt: null,
-      problem: null,
-    }),
-  ),
+  ...[402, 397].map((number, index): PullRequestSummary => ({
+    url: `https://github.com/acme/openmanager/pull/${number}`,
+    repository: 'acme/openmanager',
+    number,
+    linkedAt: `2026-11-1${index}T10:00:00.000Z`,
+    title:
+      index === 0 ? 'Cookie: SameSite=Strict on the session' : 'Auth: map verifySession callers',
+    state: index === 0 ? 'draft' : 'merged',
+    labels: [],
+    checks: null,
+    reviewDecision: null,
+    additions: null,
+    deletions: null,
+    updatedAt: null,
+    syncedAt: null,
+    problem: null,
+  })),
 ]
 
 const railLineage = () =>
@@ -315,70 +319,52 @@ const railLineage = () =>
     () => PARENT_SUBAGENTS,
   )
 
+const column = (patch: { pullRequests?: PullRequestSummary[] } = {}): ChatColumnContent => ({
+  pullRequests: orderedPullRequests(patch.pullRequests ?? RAIL_PULL_REQUESTS),
+  lineage: railLineage(),
+  sessionId: PARENT,
+  empty: false,
+})
+
 /**
- * The card at the top right of a wide chat pane, opened: the chat's pull
- * requests, then its lineage, the chat at the head and every subagent it
- * started hanging off it, the branches lit where they lead to live work. It
- * floats over the gutter and never grows past a fixed height, so the chat
- * beside it never moves.
+ * Beside a wide chat, straight on the page: the chat's pull requests, then
+ * its subagents, a plain row each. Nothing opens or folds away.
  */
 export const RightColumn: Story = {
   name: 'Right column',
   render: ({ scheme }) => (
     <RailFrame scheme={scheme}>
-      <SubagentRail
-        lineage={railLineage()}
-        rootTitle="Ship the billing migration"
-        pullRequests={RAIL_PULL_REQUESTS}
-        onOpenPullRequest={() => undefined}
-        defaultOpen
-        defaultExpanded={false}
-      />
+      <div className="absolute top-3 right-3 w-[264px]">
+        <ChatColumn content={column()} />
+      </div>
     </RailFrame>
   ),
 }
 
-/** The whole of it: every pull request and the lineage opened. */
-export const RightColumnExpanded: Story = {
-  name: 'Right column: everything',
+/** Where the pane has no room for it: one line above the composer that opens it. */
+export const RightColumnNarrow: Story = {
+  name: 'Right column: narrow pane',
   render: ({ scheme }) => (
     <RailFrame scheme={scheme}>
-      <SubagentRail
-        lineage={railLineage()}
-        rootTitle="Ship the billing migration"
-        pullRequests={RAIL_PULL_REQUESTS}
-        onOpenPullRequest={() => undefined}
-        defaultOpen
-        defaultExpanded
-      />
-    </RailFrame>
-  ),
-}
-
-/** Folded: one small row, a count of pull requests and a dot per subagent. */
-export const RightColumnFolded: Story = {
-  name: 'Right column: folded',
-  render: ({ scheme }) => (
-    <RailFrame scheme={scheme}>
-      <SubagentRail
-        lineage={railLineage()}
-        pullRequests={RAIL_PULL_REQUESTS}
-        onOpenPullRequest={() => undefined}
-        defaultOpen={false}
-      />
+      <div className="absolute inset-x-8 bottom-8">
+        <ChatColumnLine content={column()} />
+      </div>
     </RailFrame>
   ),
 }
 
 function RailFrame({ scheme, children }: { scheme: Scheme; children: ReactNode }) {
   useScheme(scheme)
+  const client = useStoryClient(() => createSubagentsClient(PARENT))
   return (
     <ThemeProvider>
-      <TooltipProvider>
-        <div className="relative h-screen w-[70rem] bg-[var(--basis-canvas-bg)] text-[var(--basis-text)]">
-          {children}
-        </div>
-      </TooltipProvider>
+      <EnvironmentClientProvider client={client}>
+        <TooltipProvider>
+          <div className="relative h-screen w-[70rem] bg-[var(--basis-canvas-bg)] text-[var(--basis-text)]">
+            {children}
+          </div>
+        </TooltipProvider>
+      </EnvironmentClientProvider>
     </ThemeProvider>
   )
 }

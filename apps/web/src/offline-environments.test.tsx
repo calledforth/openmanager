@@ -257,7 +257,7 @@ describe('the selected environment has no client', () => {
     expect(sidebar.data!.activeEnvironmentId).toBeUndefined()
     // New agent hands over to a reachable environment's project (#278).
     expect(screen.getByRole('button', { name: 'New agent' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Add project' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New project' })).toBeDisabled()
     await act(async () => {
       await sidebar.data!.renameSession!(
         '/laptop-project',

@@ -1,9 +1,12 @@
+import { useMemo } from 'react'
 import { createFileRoute, useParams } from '@tanstack/react-router'
 import { SessionWorkspace } from '../components/session-workspace'
+import { pullRequestOf } from '../lib/pull-request-paths'
 
 /**
  * One chat pane for the new-session landing (`/`), every draft
- * (`/drafts/$draftId`) and every session (`/sessions/$sessionId`). As
+ * (`/drafts/$draftId`), every session (`/sessions/$sessionId`) and a session's
+ * pull requests (`/sessions/$sessionId/pull-requests/…`). As
  * separate route components, sending a draft's first message (which moves its
  * URL to the new session's) tore the pane down and rebuilt it mid-launch: the
  * composer remounted and, for a frame, the landing came back. Under one
@@ -17,6 +20,7 @@ export const Route = createFileRoute('/_chat')({
 // No <Outlet />: the child routes only name URLs. A component given to one of
 // them would never render; put what it needs in the pane instead.
 function ChatLayout() {
-  const { sessionId } = useParams({ strict: false })
-  return <SessionWorkspace sessionId={sessionId} />
+  const { sessionId, owner, repo, number } = useParams({ strict: false })
+  const pullRequest = useMemo(() => pullRequestOf({ owner, repo, number }), [owner, repo, number])
+  return <SessionWorkspace sessionId={sessionId} pullRequest={pullRequest} />
 }

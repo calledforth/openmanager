@@ -1,8 +1,8 @@
 import type { ProviderCredits, ProviderLimits, ProviderLimitWindow } from '@openmanager/protocol'
 
 /**
- * How a usage-limit reading reads on screen (CAL-242). Pure, so the sidebar
- * ring, its hover card and the Usage page all say the same thing.
+ * How a usage-limit reading reads on screen (CAL-242). Pure, so the sidebar's
+ * card, the Usage page and the phone all say the same thing.
  */
 
 export type UsageLevel = 'unknown' | 'normal' | 'warning' | 'critical'
@@ -21,19 +21,6 @@ export function usageLevel(
   if (used >= CRITICAL_AT) return 'critical'
   if (used >= WARNING_AT || window.status === 'warning') return 'warning'
   return 'normal'
-}
-
-/** The window the sidebar ring shows: the short session window, which is the
- * one people hit first, else whichever is closest to its limit. */
-export function headlineWindow(limits: ProviderLimits | undefined): ProviderLimitWindow | null {
-  const windows = limits?.reading?.windows ?? []
-  const session = windows.find((window) => window.group === 'session')
-  if (session) return session
-  let best: ProviderLimitWindow | null = null
-  for (const window of windows) {
-    if ((window.usedPercent ?? -1) > (best?.usedPercent ?? -1)) best = window
-  }
-  return best ?? windows[0] ?? null
 }
 
 /**
@@ -111,15 +98,6 @@ export function limitsStatusLine(limits: ProviderLimits): string | null {
   }
   if (last?.outcome === 'failed') return 'Couldn’t refresh. Showing the last reading.'
   return null
-}
-
-/** The ring's accessible name, which is also its hover title. */
-export function ringLabel(window: ProviderLimitWindow | null, now: number): string {
-  if (!window) return 'Usage'
-  const parts = [`Usage: ${window.label} ${formatPercent(remainingPercent(window))} left`]
-  const reset = formatResetsAt(window.resetsAt, now)
-  if (reset) parts.push(reset.toLowerCase())
-  return parts.join(', ')
 }
 
 /** The credits line: "Unlimited", the balance, or null for an account with

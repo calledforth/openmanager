@@ -19,6 +19,7 @@ import {
 } from '@openmanager/app-core/providers/environment-availability'
 import { useSidebarData } from '@openmanager/app-core/providers/sidebar-provider'
 import { SessionTrail } from '@openmanager/app-core/components/chat/SessionTrail'
+import { PullRequestTopbar } from '@openmanager/app-core/components/pull-requests'
 import { phosphorIcon, useIcon } from '@openmanager/app-core/components/fluid/lib/icon-context'
 import {
   CommandPalette,
@@ -38,6 +39,7 @@ import {
   ArrowsClockwiseIcon,
   FolderPlusIcon,
   GaugeIcon,
+  GitPullRequestIcon,
   MagnifyingGlassIcon,
   NotePencilIcon,
 } from '@phosphor-icons/react'
@@ -71,6 +73,8 @@ import {
 import { isBrowserOnline, subscribeToNetworkStatus } from '../lib/browser-runtime'
 import { useConnection } from '../providers/connection-provider'
 import { useEnvironmentClients } from '../providers/environment-client-provider'
+import { PullRequestNavigationProvider } from '../providers/pull-request-navigation'
+import { isPullRequestListPath } from '../lib/pull-request-paths'
 import { addressOf, AddressLookupProvider, useFindAddress } from '../providers/address-environment'
 import { AddWorkspaceDialog } from './add-workspace-dialog'
 import { QuickAgentWebHost } from './quick-agent-host'
@@ -95,6 +99,7 @@ import { SessionSidePanel } from './session-side-panel'
 const NewAgentIcon = phosphorIcon(NotePencilIcon)
 const AddProjectIcon = phosphorIcon(FolderPlusIcon)
 const UsageIcon = phosphorIcon(GaugeIcon)
+const PullRequestsIcon = phosphorIcon(GitPullRequestIcon)
 const RegenerateTitleIcon = phosphorIcon(ArrowsClockwiseIcon)
 const SearchIcon = phosphorIcon(MagnifyingGlassIcon)
 
@@ -172,6 +177,14 @@ function ShellCommandPalette({
         group: 'Go to',
         keywords: ['usage', 'limits', 'quota', 'plan', 'claude'],
         onSelect: () => void navigate({ to: '/usage' }),
+      },
+      {
+        value: 'go:pull-requests',
+        label: 'Open pull requests',
+        icon: PullRequestsIcon,
+        group: 'Go to',
+        keywords: ['pull', 'requests', 'prs', 'github', 'review', 'merge'],
+        onSelect: () => void navigate({ to: '/pull-requests' }),
       },
       {
         value: 'go:states',
@@ -483,11 +496,12 @@ export function AppShell() {
                   onOpenSettings={() => void navigate({ to: '/settings' })}
                 />
               ) : null}
+              {client ? <PullRequestTopbar /> : null}
               <SidePanelPillSlot />
             </>
           }
         >
-          {client && isSessionPath(pathname) ? (
+          {client && (isSessionPath(pathname) || isPullRequestListPath(pathname)) ? (
             <SessionTrail />
           ) : pathname === '/settings' || pathname === '/usage' ? (
             <BackButton />
@@ -529,60 +543,62 @@ export function AppShell() {
   // split by a hairline.
   return (
     <ServerUpdatesProvider>
-      <SidebarProvider className="h-svh min-h-0 overflow-hidden bg-background text-foreground">
-        <EnvironmentClientProvider client={client}>
-          <AddressLookupProvider value={lookup}>
-            <EnvironmentNotifications openId={lookup.owner ?? selectedId} />
-            {/* Above the choice of what is open: an environment with no client
+      <PullRequestNavigationProvider pathname={pathname}>
+        <SidebarProvider className="h-svh min-h-0 overflow-hidden bg-background text-foreground">
+          <EnvironmentClientProvider client={client}>
+            <AddressLookupProvider value={lookup}>
+              <EnvironmentNotifications openId={lookup.owner ?? selectedId} />
+              {/* Above the choice of what is open: an environment with no client
               takes neither the sidebar nor the other environments' cards with it. */}
-            <EnvironmentsSidebarHost
-              footer={<SidebarDock pathname={pathname} />}
-              fallback={
-                <Sidebar className="text-[15px]">
-                  <SidebarHeader>
-                    <SidebarWorkspaceHeader
-                      name="OpenManager"
-                      tile={<WorkspaceTile>O</WorkspaceTile>}
-                    />
-                  </SidebarHeader>
-                  <SidebarContent>
-                    <NavMenu pathname={pathname} includeSessions />
-                  </SidebarContent>
-                  <SidebarFooter>
-                    <ConnectionStatusChip state={ui} />
-                  </SidebarFooter>
-                </Sidebar>
-              }
-            >
-              {/* Above the shell keyed by environment: the New agent card's draft
+              <EnvironmentsSidebarHost
+                footer={<SidebarDock pathname={pathname} />}
+                fallback={
+                  <Sidebar className="text-[15px]">
+                    <SidebarHeader>
+                      <SidebarWorkspaceHeader
+                        name="OpenManager"
+                        tile={<WorkspaceTile>O</WorkspaceTile>}
+                      />
+                    </SidebarHeader>
+                    <SidebarContent>
+                      <NavMenu pathname={pathname} includeSessions />
+                    </SidebarContent>
+                    <SidebarFooter>
+                      <ConnectionStatusChip state={ui} />
+                    </SidebarFooter>
+                  </Sidebar>
+                }
+              >
+                {/* Above the shell keyed by environment: the New agent card's draft
                 outlives the page's environment and can move to another. */}
-              <QuickAgentWebHost shellEnvironmentId={client ? shellEnvironmentId : null}>
-                {client ? (
-                  // By environment, not by client: its drafts and page state are that
-                  // environment's, while a client replaced on the same environment keeps
-                  // the page as it is.
-                  <ConnectedShell
-                    key={shellEnvironmentId}
-                    client={client}
-                    environmentId={shellEnvironmentId}
-                    availability={availability}
-                    pathname={pathname}
-                    landingDraftId={address?.kind === 'draft' ? address.id : null}
-                    holdLandingDraft={address?.kind === 'draft' && lookup.status === 'searching'}
-                  >
-                    {main}
-                  </ConnectedShell>
-                ) : (
-                  <>
-                    {main}
-                    <ShellCommandPalette />
-                  </>
-                )}
-              </QuickAgentWebHost>
-            </EnvironmentsSidebarHost>
-          </AddressLookupProvider>
-        </EnvironmentClientProvider>
-      </SidebarProvider>
+                <QuickAgentWebHost shellEnvironmentId={client ? shellEnvironmentId : null}>
+                  {client ? (
+                    // By environment, not by client: its drafts and page state are that
+                    // environment's, while a client replaced on the same environment keeps
+                    // the page as it is.
+                    <ConnectedShell
+                      key={shellEnvironmentId}
+                      client={client}
+                      environmentId={shellEnvironmentId}
+                      availability={availability}
+                      pathname={pathname}
+                      landingDraftId={address?.kind === 'draft' ? address.id : null}
+                      holdLandingDraft={address?.kind === 'draft' && lookup.status === 'searching'}
+                    >
+                      {main}
+                    </ConnectedShell>
+                  ) : (
+                    <>
+                      {main}
+                      <ShellCommandPalette />
+                    </>
+                  )}
+                </QuickAgentWebHost>
+              </EnvironmentsSidebarHost>
+            </AddressLookupProvider>
+          </EnvironmentClientProvider>
+        </SidebarProvider>
+      </PullRequestNavigationProvider>
     </ServerUpdatesProvider>
   )
 }

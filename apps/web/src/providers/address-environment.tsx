@@ -33,7 +33,8 @@ function idAfter(pathname: string, prefix: string): string | null {
 }
 
 export function addressOf(pathname: string): Address | null {
-  const sessionId = idAfter(pathname, '/sessions/')
+  // One of a chat's pull requests is on that chat's address.
+  const sessionId = idAfter(pathname.replace(/\/pull-requests\/.*$/, ''), '/sessions/')
   if (sessionId) return { kind: 'session', id: sessionId }
   const draftId = idAfter(pathname, '/drafts/')
   return draftId ? { kind: 'draft', id: draftId } : null
