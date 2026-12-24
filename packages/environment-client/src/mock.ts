@@ -21,8 +21,12 @@ import {
   ScratchpadSchema,
   scratchpadBytes,
   type MessageSearchHit,
+  type PullRequestAction,
   type PullRequestDetail,
+  type PullRequestListResult,
   type PullRequestSummary,
+  type PullRequestView,
+  type PullRequestViewResult,
   type Scratchpad,
   type ScratchpadAuthor,
   type AuthorizedClient,
@@ -120,6 +124,8 @@ export interface MockSeedSession {
   queues?: Record<string, ThreadQueue>
   /** The subagents each chat's agent started, by thread id. */
   subagents?: Record<string, Subagent[]>
+  /** The pull requests linked to it. */
+  pullRequests?: PullRequestSummary[]
 }
 
 export interface MockSeed {
@@ -190,6 +196,16 @@ export interface MockEnvironmentClientOptions {
    * summary with nothing more read (no body, reviewers or checks).
    */
   pullRequestDetail?: (summary: PullRequestSummary) => PullRequestDetail
+  /** What GitHub holds: the list, one in full, and what an action leaves it as. */
+  pullRequests?: {
+    list?: () => PullRequestListResult
+    view?: (input: { repository: string; number: number }) => PullRequestViewResult
+    act?: (input: {
+      repository: string
+      number: number
+      action: PullRequestAction
+    }) => PullRequestView | null
+  }
   /** What `searchMessages` answers. Defaults to nothing found. */
   searchMessages?: (query: string, limit: number) => readonly MessageSearchHit[]
   /** Latency added to every command. Zero still yields to the event loop. */
@@ -2096,6 +2112,24 @@ export function createMockEnvironmentClient(
         store.update((state) => applyPullRequestDetail(state, detail))
         return detail
       }),
+    listPullRequests: () =>
+      run('listPullRequests', null, () => {
+        const list = options.pullRequests?.list
+        if (!list) throw new EnvironmentClientError('unavailable', 'No pull requests here.')
+        return list()
+      }),
+    viewPullRequest: (input) =>
+      run('viewPullRequest', input, () => {
+        const view = options.pullRequests?.view
+        if (!view) throw new EnvironmentClientError('not_found', 'No pull requests here.')
+        return view(input)
+      }),
+    actOnPullRequest: (input) =>
+      run('actOnPullRequest', input, () => {
+        const act = options.pullRequests?.act
+        if (!act) throw new EnvironmentClientError('not_found', 'No pull requests here.')
+        return act(input)
+      }),
     searchMessages: (query, limit) =>
       run('searchMessages', limit === undefined ? query : { query, limit }, () => [
         ...(options.searchMessages?.(query, limit ?? SEARCH_RESULTS_DEFAULT) ?? []),
@@ -2595,6 +2629,7 @@ function seedState(
         status: entry.status ?? 'idle',
         providerId: entry.providerId ?? 'opencode',
         ...(entry.subagent ? { subagent: entry.subagent } : {}),
+        ...(entry.pullRequests ? { pullRequests: entry.pullRequests } : {}),
         updatedAt: entry.updatedAt ?? new Date(1_700_000_000_000 + index * 1_000).toISOString(),
       },
       threads,

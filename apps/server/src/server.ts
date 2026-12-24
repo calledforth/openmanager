@@ -48,7 +48,10 @@ import {
   PAIRING_LIST_CAPABILITY,
   PAIRING_REDEEM_CAPABILITY,
   PAIRING_REVOKE_CAPABILITY,
+  PULL_REQUEST_ACT_CAPABILITY,
   PULL_REQUEST_GET_CAPABILITY,
+  PULL_REQUEST_LIST_CAPABILITY,
+  PULL_REQUEST_VIEW_CAPABILITY,
   SCRATCHPAD_GET_CAPABILITY,
   SCRATCHPAD_SAVE_CAPABILITY,
   SCRATCHPAD_SHARING_SET_CAPABILITY,
@@ -71,8 +74,11 @@ import { readSessionHistory } from './session-titles/transcript.ts'
 import { createFilesystemService } from './filesystem.ts'
 import { createNewProjectService } from './new-project.ts'
 import { createMessageSearch } from './message-search.ts'
+import { createGitHubApi } from './pull-requests/api.ts'
 import { createGitHubReader, createGitHubToken } from './pull-requests/github.ts'
 import { createAgentToolsEndpoint } from './pull-requests/mcp-endpoint.ts'
+import { createPullRequestPages } from './pull-requests/pages.ts'
+import { createProjectRepositories } from './pull-requests/repositories.ts'
 import { createPullRequestService } from './pull-requests/service.ts'
 import { createScratchpadService } from './scratchpad.ts'
 import { serverVersion } from './standalone/version.ts'
@@ -186,7 +192,10 @@ export const SERVER_CAPABILITIES = [
   ENVIRONMENT_SETTINGS_GET_CAPABILITY,
   ENVIRONMENT_SETTINGS_SET_CAPABILITY,
   SEARCH_MESSAGES_CAPABILITY,
+  PULL_REQUEST_ACT_CAPABILITY,
   PULL_REQUEST_GET_CAPABILITY,
+  PULL_REQUEST_LIST_CAPABILITY,
+  PULL_REQUEST_VIEW_CAPABILITY,
   SCRATCHPAD_GET_CAPABILITY,
   SCRATCHPAD_SAVE_CAPABILITY,
   SCRATCHPAD_SHARING_SET_CAPABILITY,
@@ -396,13 +405,28 @@ export async function startServer(config: ServerConfig) {
   // count are read when asked, once the socket server exists.
   let anyClientConnected = () => false
   let listeningPort = () => config.port
+  const githubToken = createGitHubToken()
   const pullRequests = createPullRequestService({
     database: eventDatabase,
-    github: config.github ?? createGitHubReader({ token: createGitHubToken() }),
+    github: config.github ?? createGitHubReader({ token: githubToken }),
     environmentId: () => identity.environmentId,
     appendAtomic: (events, options) => eventService.appendAtomic(events, options),
     flush: () => eventService.flush(),
     anyClientConnected: () => anyClientConnected(),
+    log,
+  })
+  const pullRequestPages = createPullRequestPages({
+    database: eventDatabase,
+    api: config.githubApi ?? createGitHubApi({ token: githubToken }),
+    repositories: createProjectRepositories({
+      projects: () =>
+        workspaces
+          .list()
+          .filter((workspace) => workspace.kind !== 'scratch')
+          .map(({ workspaceId, path }) => ({ workspaceId, root: path })),
+    }),
+    refreshLinked: (refs) => pullRequests.refreshLinked(refs),
+    flush: () => eventService.flush(),
     log,
   })
   // `share_file` needs the thread service and the artifact store, which are
@@ -1145,6 +1169,7 @@ export async function startServer(config: ServerConfig) {
       newProject.dispatch(command, context) ??
       messageSearch.dispatch(command) ??
       pullRequests.dispatch(command) ??
+      pullRequestPages.dispatch(command) ??
       scratchpad.dispatch(command, context) ??
       drafts.dispatch(command, context) ??
       pairing.dispatch(command, context) ??

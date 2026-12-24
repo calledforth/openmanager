@@ -166,15 +166,15 @@ export function pullRequestQuery(refs: readonly PullRequestRef[]): {
   }
 }
 
-type Json = Record<string, unknown>
-const obj = (value: unknown): Json =>
+export type Json = Record<string, unknown>
+export const obj = (value: unknown): Json =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {}
-const str = (value: unknown): string | null => (typeof value === 'string' ? value : null)
-const count = (value: unknown): number | null =>
+export const str = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+export const count = (value: unknown): number | null =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
-const nodes = (value: unknown): Json[] =>
+export const nodes = (value: unknown): Json[] =>
   Array.isArray(obj(value).nodes) ? (obj(value).nodes as unknown[]).map(obj) : []
-const url = (value: unknown): string | null => {
+export const url = (value: unknown): string | null => {
   const text = str(value)
   if (!text || text.length > 2048) return null
   try {
@@ -184,27 +184,27 @@ const url = (value: unknown): string | null => {
     return null
   }
 }
-const timestamp = (value: unknown): string | null => {
+export const timestamp = (value: unknown): string | null => {
   const text = str(value)
   return text && !Number.isNaN(Date.parse(text)) ? new Date(text).toISOString() : null
 }
 // The protocol's bounds (pull-requests.ts), applied here so one odd pull
 // request cannot make a whole session's summary fail to parse.
-const clip = (text: string, max: number) => (text.length > max ? text.slice(0, max) : text)
-const person = (value: unknown) => {
+export const clip = (text: string, max: number) => (text.length > max ? text.slice(0, max) : text)
+export const person = (value: unknown) => {
   const record = obj(value)
   const login = str(record.login) ?? str(record.slug)
   return login ? { login: clip(login, 256), avatarUrl: url(record.avatarUrl) } : null
 }
 
-const CHECK_ROLLUP: Record<string, PullRequestDetail['checks']> = {
+export const CHECK_ROLLUP: Record<string, PullRequestDetail['checks']> = {
   SUCCESS: 'passing',
   FAILURE: 'failing',
   ERROR: 'failing',
   PENDING: 'pending',
   EXPECTED: 'pending',
 }
-const CONCLUSION: Record<string, PullRequestCheckRun['state']> = {
+export const CONCLUSION: Record<string, PullRequestCheckRun['state']> = {
   SUCCESS: 'success',
   FAILURE: 'failure',
   TIMED_OUT: 'failure',
@@ -215,7 +215,7 @@ const CONCLUSION: Record<string, PullRequestCheckRun['state']> = {
   STALE: 'neutral',
   SKIPPED: 'skipped',
 }
-const STATUS_STATE: Record<string, PullRequestCheckRun['state']> = {
+export const STATUS_STATE: Record<string, PullRequestCheckRun['state']> = {
   SUCCESS: 'success',
   FAILURE: 'failure',
   ERROR: 'failure',
@@ -227,24 +227,56 @@ const REVIEW_STATE: Record<string, PullRequestReviewer['state'] | undefined> = {
   CHANGES_REQUESTED: 'changes_requested',
   COMMENTED: 'commented',
 }
-const DECISION: Record<string, PullRequestDetail['reviewDecision']> = {
+export const DECISION: Record<string, PullRequestDetail['reviewDecision']> = {
   APPROVED: 'approved',
   CHANGES_REQUESTED: 'changes_requested',
   REVIEW_REQUIRED: 'review_required',
 }
 
+/** Whether it is open, a draft, merged or closed. */
+export const stateOf = (pr: Json): NonNullable<PullRequestDetail['state']> =>
+  pr.merged === true || pr.state === 'MERGED'
+    ? 'merged'
+    : pr.state === 'CLOSED'
+      ? 'closed'
+      : pr.isDraft === true
+        ? 'draft'
+        : 'open'
+
+export const labelsOf = (pr: Json): PullRequestDetail['labels'] =>
+  nodes(pr.labels)
+    .flatMap((label) => {
+      const name = str(label.name)
+      const color = str(label.color)
+      return name && color && /^[0-9a-fA-F]{6}$/.test(color)
+        ? [{ name: clip(name, 256), color }]
+        : []
+    })
+    .slice(0, 100)
+
+/** Who reviewed it and how, then who has been asked and has not yet. */
+export const reviewersOf = (pr: Json): PullRequestReviewer[] => {
+  const reviewers: PullRequestReviewer[] = []
+  const seen = new Set<string>()
+  for (const review of nodes(pr.latestReviews)) {
+    const reviewState = REVIEW_STATE[str(review.state) ?? '']
+    const author = person(review.author)
+    if (!reviewState || !author || seen.has(author.login)) continue
+    seen.add(author.login)
+    reviewers.push({ ...author, state: reviewState })
+  }
+  for (const request of nodes(pr.reviewRequests)) {
+    const reviewer = person(request.requestedReviewer)
+    if (!reviewer || seen.has(reviewer.login)) continue
+    seen.add(reviewer.login)
+    reviewers.push({ ...reviewer, state: 'requested' })
+  }
+  return reviewers.slice(0, 100)
+}
+
 /** One GraphQL `PullRequest` as the protocol states it. */
 export function pullRequestFromGraphQL(ref: PullRequestRef, node: unknown): PullRequestRead {
   const pr = obj(node)
-  const merged = pr.merged === true
-  const state =
-    merged || pr.state === 'MERGED'
-      ? 'merged'
-      : pr.state === 'CLOSED'
-        ? 'closed'
-        : pr.isDraft === true
-          ? 'draft'
-          : 'open'
   const rollup = obj(obj(nodes(pr.headCommit)[0]?.commit).statusCheckRollup)
   const checkRuns: PullRequestCheckRun[] = []
   const checkRunsTotal = count(obj(rollup.contexts).totalCount)
@@ -271,36 +303,13 @@ export function pullRequestFromGraphQL(ref: PullRequestRef, node: unknown): Pull
       })
     }
   }
-  const reviewers: PullRequestReviewer[] = []
-  const seen = new Set<string>()
-  for (const review of nodes(pr.latestReviews)) {
-    const reviewState = REVIEW_STATE[str(review.state) ?? '']
-    const author = person(review.author)
-    if (!reviewState || !author || seen.has(author.login)) continue
-    seen.add(author.login)
-    reviewers.push({ ...author, state: reviewState })
-  }
-  for (const request of nodes(pr.reviewRequests)) {
-    const reviewer = person(request.requestedReviewer)
-    if (!reviewer || seen.has(reviewer.login)) continue
-    seen.add(reviewer.login)
-    reviewers.push({ ...reviewer, state: 'requested' })
-  }
   return {
     url: url(pr.url) ?? ref.url,
     repository: ref.repository,
     number: ref.number,
     title: str(pr.title) === null ? null : clip(str(pr.title)!, 1024),
-    state,
-    labels: nodes(pr.labels)
-      .flatMap((label) => {
-        const name = str(label.name)
-        const color = str(label.color)
-        return name && color && /^[0-9a-fA-F]{6}$/.test(color)
-          ? [{ name: clip(name, 256), color }]
-          : []
-      })
-      .slice(0, 100),
+    state: stateOf(pr),
+    labels: labelsOf(pr),
     checks: CHECK_ROLLUP[str(rollup.state) ?? ''] ?? null,
     reviewDecision: DECISION[str(pr.reviewDecision) ?? ''] ?? null,
     additions: count(pr.additions),
@@ -315,7 +324,7 @@ export function pullRequestFromGraphQL(ref: PullRequestRef, node: unknown): Pull
     closedAt: timestamp(pr.closedAt),
     changedFiles: count(pr.changedFiles),
     commits: count(obj(pr.commits).totalCount),
-    reviewers: reviewers.slice(0, 100),
+    reviewers: reviewersOf(pr),
     checkRuns,
     // GitHub's count, when it says one; `checkRuns` holds at most one page.
     ...(checkRunsTotal === null ? {} : { checkRunsTotal }),

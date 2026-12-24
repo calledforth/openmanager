@@ -13,6 +13,7 @@ import {
 } from './tunnel.ts'
 import type { WorkspaceRuntimeResolver } from './thread-service.ts'
 import type { EventRepositoryOptions } from './db/event-repository.ts'
+import type { GitHubApi } from './pull-requests/api.ts'
 import type { GitHubReader } from './pull-requests/github.ts'
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error', 'silent'] as const
@@ -95,6 +96,8 @@ export interface ServerConfig {
   commitHooks?: Pick<EventRepositoryOptions, 'beforeCommit' | 'afterCommit'>
   /** Test-only GitHub reader for linked pull requests; production uses the user's `gh` login. */
   github?: GitHubReader
+  /** Test-only GitHub for the pull request pages and actions; production uses the same login. */
+  githubApi?: GitHubApi
   /** Test-only connector seams (fake cloudflared, fake self-check, short timers). */
   tunnelOptions?: Pick<TunnelSupervisorOptions, 'spawn' | 'fetch' | 'now' | 'timing' | 'env'>
 }

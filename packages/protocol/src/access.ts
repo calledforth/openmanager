@@ -44,7 +44,13 @@ import {
 } from './drafts.js'
 import { SEARCH_MESSAGES_CAPABILITY, SearchCommandSchemas } from './search.js'
 import { STEER_SEND_NOW_CAPABILITY, SteerCommandSchemas } from './steer.js'
-import { PULL_REQUEST_GET_CAPABILITY, PullRequestCommandSchemas } from './pull-requests.js'
+import {
+  PULL_REQUEST_ACT_CAPABILITY,
+  PULL_REQUEST_GET_CAPABILITY,
+  PULL_REQUEST_LIST_CAPABILITY,
+  PULL_REQUEST_VIEW_CAPABILITY,
+  PullRequestCommandSchemas,
+} from './pull-requests.js'
 import {
   SCRATCHPAD_GET_CAPABILITY,
   SCRATCHPAD_SAVE_CAPABILITY,
@@ -117,6 +123,9 @@ export const COMMAND_ACCESS = Object.freeze({
   [SEARCH_MESSAGES_CAPABILITY]: 'read',
   // Reads what the session summary already lists, in full.
   [PULL_REQUEST_GET_CAPABILITY]: 'read',
+  // The pull requests of the environment's own projects, and only theirs.
+  [PULL_REQUEST_LIST_CAPABILITY]: 'read',
+  [PULL_REQUEST_VIEW_CAPABILITY]: 'read',
   // A project's notes, which its agents can already read in the project.
   [SCRATCHPAD_GET_CAPABILITY]: 'read',
   'session.create': 'operate',
@@ -160,6 +169,9 @@ export const COMMAND_ACCESS = Object.freeze({
   'session.background.stop': 'agent',
   'subagent.stop': 'agent',
   'interaction.respond': 'agent',
+  // Merges and approves as the owner's GitHub account, which only running
+  // the agent could do before.
+  [PULL_REQUEST_ACT_CAPABILITY]: 'agent',
   // Writes files someone else chose into any folder the environment can
   // write to (a dotfile folder, a folder on PATH), which is as good as
   // running code there; so it needs the grant that runs the agent.
