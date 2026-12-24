@@ -233,10 +233,10 @@ export function verdictOf(pr: PullRequestView, now: number): Verdict {
   const allowsMerge = merge.state === 'clean' || merge.state === 'unstable'
   /** For one that something holds up, without a rule that says it must wait. */
   const anyway = (): VerdictAct[] =>
-    allowsMerge || (merge.state === 'blocked' && viewer.canMergeAsAdmin)
-      ? merge.queue
-        ? []
-        : mergeNow('Merge anyway')
+    pr.state !== 'draft' &&
+    !merge.queue &&
+    (allowsMerge || (merge.state === 'blocked' && viewer.canMergeAsAdmin))
+      ? mergeNow('Merge anyway')
       : []
   const later = (): VerdictAct[] =>
     viewer.canAutoMerge && !merge.queue
@@ -245,6 +245,23 @@ export function verdictOf(pr: PullRequestView, now: number): Verdict {
           'auto',
         ).map(({ label, action, confirm }) => ({ label, action, confirm }))
       : []
+  const ready: VerdictAct[] = viewer.canUpdate
+    ? [{ label: 'Mark ready for review', action: { type: 'ready' } }]
+    : []
+  const leaveQueue: VerdictAct[] = viewer.canMerge
+    ? [{ label: 'Leave queue', action: { type: 'dequeue' } }]
+    : []
+  const autoOff = (label: string): VerdictAct[] =>
+    viewer.canMerge ? [{ label, action: { type: 'auto_merge_off' } }] : []
+  /** What it is besides broken, which the trouble named first must not hide. */
+  const besides = (): VerdictAct[] =>
+    pr.state === 'draft'
+      ? ready
+      : merge.queuePosition
+        ? leaveQueue
+        : merge.autoMerge
+          ? autoOff('Turn off auto-merge')
+          : []
   const say = (rest: Omit<Verdict, 'situation' | 'tone' | 'acts'> & { acts?: VerdictAct[] }) => ({
     situation,
     tone: situation === 'merged' ? ('done' as const) : TONE[situation],
@@ -283,6 +300,7 @@ export function verdictOf(pr: PullRequestView, now: number): Verdict {
           label: 'Resolve with agent',
           text: `${name} conflicts with ${base}. Merge ${base} into ${pr.headRef ?? 'its branch'}, resolve the conflicts and push.`,
         },
+        acts: besides(),
       })
     case 'failing': {
       const again = failed.some((check) => check.rerunnable)
@@ -303,6 +321,7 @@ export function verdictOf(pr: PullRequestView, now: number): Verdict {
           ...(again
             ? [{ label: 'Run again', action: { type: 'rerun', checks: 'failed' } } as const]
             : []),
+          ...besides(),
           ...anyway(),
         ],
       })
@@ -323,7 +342,7 @@ export function verdictOf(pr: PullRequestView, now: number): Verdict {
           label: 'Address with agent',
           text: `Go through the review comments on ${name}${open.length ? ` (${open.length} open)` : ''}. Fix what is right, tell me where you disagree, and push.`,
         },
-        acts: anyway(),
+        acts: [...besides(), ...anyway()],
       })
     }
     case 'draft':
@@ -332,15 +351,13 @@ export function verdictOf(pr: PullRequestView, now: number): Verdict {
         ...(pr.stackedOn
           ? { body: `It builds on #${pr.stackedOn.number}, which merges first.` }
           : {}),
-        acts: viewer.canUpdate
-          ? [{ label: 'Mark ready for review', action: { type: 'ready' } }]
-          : [],
+        acts: ready,
       })
     case 'queued':
       return say({
         title: `Number ${merge.queuePosition} in the merge queue`,
         body: 'GitHub merges it when its turn comes.',
-        acts: viewer.canMerge ? [{ label: 'Leave queue', action: { type: 'dequeue' } }] : [],
+        acts: leaveQueue,
       })
     case 'auto':
       return say({
@@ -350,7 +367,7 @@ export function verdictOf(pr: PullRequestView, now: number): Verdict {
           : asked.length
             ? `Waiting for ${listed(asked)} to review.`
             : 'GitHub merges it once everything it waits for passes.',
-        acts: viewer.canMerge ? [{ label: 'Turn off', action: { type: 'auto_merge_off' } }] : [],
+        acts: autoOff('Turn off'),
       })
     case 'running': {
       const passed = pr.checkRuns.filter((check) => check.state === 'success').length

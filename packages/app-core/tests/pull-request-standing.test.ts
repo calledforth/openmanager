@@ -51,6 +51,25 @@ describe('where a pull request stands', () => {
     }
   })
 
+  it('keeps a draft’s, a queued and an auto-merging one’s own button when something is broken', () => {
+    const labels = (view: PullRequestView) => verdict(view).acts.map((act) => act.label)
+    const broken: Parameters<typeof pullRequestView>[0][] = [
+      { checkRuns: FAILING },
+      { merge: { mergeable: 'conflicts' } },
+      { reviewDecision: 'changes_requested' },
+    ]
+    for (const patch of broken) {
+      const merge = { ...patch?.merge }
+      const draft = labels(pullRequestView({ ...patch, state: 'draft' }))
+      expect(draft).toContain('Mark ready for review')
+      expect(draft).not.toContain('Merge anyway')
+      const auto = { ...merge, autoMerge: 'squash' as const }
+      expect(labels(pullRequestView({ ...patch, merge: auto }))).toContain('Turn off auto-merge')
+      const queued = { ...merge, queue: true, queuePosition: 2 }
+      expect(labels(pullRequestView({ ...patch, merge: queued }))).toContain('Leave queue')
+    }
+  })
+
   it('claims only what a chat’s summary knows', () => {
     // Nothing in it says whether it conflicts or may merge.
     expect(standingOf(summaryOf(pullRequestView())).text).toBe('Approved')
