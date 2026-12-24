@@ -74,9 +74,9 @@ describe('schema migrations', () => {
   it('initializes a fresh database to the latest numbered version', async () => {
     const database = openEnvironmentDatabase(await dataDir())
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(database.prepare('PRAGMA user_version').get() as { user_version: number }).toEqual({
-      user_version: 38,
+      user_version: 39,
     })
     expect(database.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).toEqual({
       journal_mode: 'wal',
@@ -128,7 +128,7 @@ describe('schema migrations', () => {
       'workspace_composer_preferences',
       'workspaces',
     ])
-    expect(runMigrations(database, MIGRATIONS)).toBe(38)
+    expect(runMigrations(database, MIGRATIONS)).toBe(39)
   })
 
   it('upgrades sequentially across restarts and leaves already-applied versions untouched', async () => {
@@ -215,7 +215,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(database.prepare('SELECT provider_id FROM provider_profiles').all()).toEqual([
       { provider_id: 'cursor' },
     ])
@@ -346,7 +346,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(database.prepare('SELECT * FROM attachments ORDER BY attachment_id').all()).toEqual(
       before,
     )
@@ -385,7 +385,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(
       database
         .prepare('SELECT client_id, kind, expires_at FROM authorized_clients ORDER BY client_id')
@@ -429,7 +429,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(
       database
         .prepare(
@@ -467,7 +467,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(tableNames(database)).toContain('audit_events')
     expect(database.prepare('SELECT client_id FROM authorized_clients').all()).toEqual([
       { client_id: 'client-1' },
@@ -699,7 +699,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(
       database
         .prepare('SELECT title, settled_at, pinned_at, cooking_at, updated_at FROM sessions')
@@ -727,7 +727,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(database.prepare('SELECT message_id, phase FROM messages').all()).toEqual([
       { message_id: 'message-1', phase: null },
     ])
@@ -768,7 +768,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(database.prepare('SELECT turn_id, provider_turn_id FROM turns').all()).toEqual([
       { turn_id: 'turn-1', provider_turn_id: null },
       { turn_id: 'turn-2', provider_turn_id: null },
@@ -814,7 +814,7 @@ describe('schema migrations', () => {
 
     const database = openEnvironmentDatabase(directory)
     databases.push(database)
-    expect(readSchemaVersion(database)).toBe(38)
+    expect(readSchemaVersion(database)).toBe(39)
     expect(database.prepare('SELECT turn_id, origin FROM turns ORDER BY turn_id').all()).toEqual([
       { turn_id: 'turn-1', origin: null },
       { turn_id: 'turn-2', origin: 'background' },
@@ -831,6 +831,30 @@ describe('schema migrations', () => {
     // The messages under the turns stayed where they were.
     expect(database.prepare('SELECT message_id, turn_id FROM messages').all()).toEqual([
       { message_id: 'message-1', turn_id: 'turn-1' },
+    ])
+  })
+
+  it('adds the provider’s id to subagents, null on one filed before it', async () => {
+    const directory = await dataDir()
+    const previous = openEnvironmentDatabase(directory, MIGRATIONS.slice(0, 38))
+    previous.exec(`
+      INSERT INTO workspaces (workspace_id, name, path, created_at, updated_at)
+        VALUES ('workspace-1', 'one', '/one', 1, 1);
+      INSERT INTO sessions (session_id, workspace_id, provider_id, status, created_at, updated_at)
+        VALUES ('session-1', 'workspace-1', 'claude', 'idle', 1, 1);
+      INSERT INTO threads (thread_id, session_id, workspace_id, created_at, updated_at)
+        VALUES ('thread-1', 'session-1', 'workspace-1', 1, 1);
+      INSERT INTO subagents (subagent_id, thread_id, owner_session_id, task_id, status,
+        record_json, created_at, updated_at)
+        VALUES ('subagent-1', 'thread-1', 'session-1', 'toolu_1', 'completed', '{}', 1, 1);
+    `)
+    previous.close()
+
+    const database = openEnvironmentDatabase(directory)
+    databases.push(database)
+    expect(readSchemaVersion(database)).toBe(39)
+    expect(database.prepare('SELECT task_id, provider_task_id FROM subagents').all()).toEqual([
+      { task_id: 'toolu_1', provider_task_id: null },
     ])
   })
 

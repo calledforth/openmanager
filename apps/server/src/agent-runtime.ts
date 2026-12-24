@@ -30,6 +30,7 @@ export function mountAgentRuntime(
   stateDir?: HostDeps['stateDir'],
   /** This server's version, which agents are told when they ask who we are. */
   clientVersion?: HostDeps['clientVersion'],
+  knownSubtask?: HostDeps['knownSubtask'],
 ): AgentRuntime {
   const runtime = new AgentRuntime(
     {
@@ -44,6 +45,7 @@ export function mountAgentRuntime(
       ...(sessionHistory ? { sessionHistory } : {}),
       ...(stateDir ? { stateDir } : {}),
       ...(clientVersion ? { clientVersion } : {}),
+      ...(knownSubtask ? { knownSubtask } : {}),
     },
     providers,
     runtimeOptions,

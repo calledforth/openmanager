@@ -105,7 +105,11 @@ import { reconcileAfterRestart } from './db/boot-reconcile.ts'
 import { createEventRetention } from './db/event-retention.ts'
 import { createReplayReader } from './db/replay.ts'
 import { readWorkspaceListing } from './db/composer-rows.ts'
-import { getSessionSummary, readThreadListing } from './db/session-store.ts'
+import {
+  findSubagentByProviderTask,
+  getSessionSummary,
+  readThreadListing,
+} from './db/session-store.ts'
 import { createLogger, resolveLogSink } from './logger.ts'
 import { createProviderLimits, openProviderLimitsStore } from './provider-limits.ts'
 import { createProviderAuth } from './provider-auth.ts'
@@ -505,6 +509,10 @@ export async function startServer(config: ServerConfig) {
     ({ threadId }) => readSessionHistory(eventDatabase, threadId),
     config.dataDir,
     serverVersion(),
+    ({ threadId, providerTaskId }) => {
+      const stored = findSubagentByProviderTask(eventDatabase, threadId, providerTaskId)
+      return stored && { taskId: stored.taskId, depth: stored.record.depth }
+    },
   )
   let observeProviderCatalog: (providerId: string, result: RuntimeProviderBootstrap) => void = () =>
     undefined
@@ -665,6 +673,7 @@ export async function startServer(config: ServerConfig) {
       },
       onQueueProblem: (message, data) => log('warn', message, data),
       onMoveProblem: (message, data) => log('warn', message, data),
+      onSubagentProblem: (message, data) => log('warn', message, data),
       ...(config.movableProviders ? { movableProviders: config.movableProviders } : {}),
       spawnProviders: () =>
         providerService.snapshot().map((provider) => {

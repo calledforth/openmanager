@@ -12,6 +12,7 @@ import {
 import { runMigrations } from '../src/db/migrate.js'
 import { MIGRATIONS } from '../src/db/migrations.js'
 import { reconcileAfterRestart } from '../src/db/boot-reconcile.js'
+import { findSubagentByProviderTask } from '../src/db/session-store.js'
 import { createReplayReader } from '../src/db/replay.js'
 import { createPersistentEventService } from '../src/event-service.js'
 import { createThreadService, type WorkspaceRuntimeResolver } from '../src/thread-service.js'
@@ -37,6 +38,7 @@ function setup() {
      VALUES ('${WORKSPACE}', 'Project', '${WORKSPACE}', 1, 1)`,
   )
   const published: ProofEvent[] = []
+  const problems: { message: string; data: Record<string, unknown> }[] = []
   const events = createPersistentEventService(database, (record) => published.push(record.event))
   const runtime = {
     ensureSession: vi.fn().mockResolvedValue({ sessionId: 'provider-parent', state: 'created' }),
@@ -64,6 +66,7 @@ function setup() {
         flush: events.flush,
         appendAtomic: events.appendAtomic,
         finalizeNow: events.finalizeNow,
+        onSubagentProblem: (message, data) => problems.push({ message, data }),
       },
     )
     service.setEnvironmentId(ENVIRONMENT)
@@ -151,6 +154,7 @@ function setup() {
   return {
     database,
     published,
+    problems,
     events,
     runtime,
     created,
@@ -572,6 +576,73 @@ describe('subagents', () => {
         content: [{ type: 'text', text: 'And the threads?' }],
       })
       expect(h.stateOf(h.parent).subagents).toMatchObject([{ status: 'running' }])
+    } finally {
+      h.close()
+    }
+  })
+
+  it("keeps the provider's id for a subagent, so a later process finds the call it is filed under", async () => {
+    const h = setup()
+    const known = (providerTaskId: string, threadId = h.parent.threadId) =>
+      findSubagentByProviderTask(h.database, threadId, providerTaskId)
+    try {
+      const childId = await delegate(h)
+      // Named once its task starts, after the record was filed.
+      h.subtask({ taskId: 'toolu_agent_1', status: 'running', providerTaskId: 'agent-a' })
+      h.subtask({ taskId: 'toolu_agent_2', status: 'running', providerTaskId: 'agent-b' })
+      expect(known('agent-a')).toMatchObject({ taskId: 'toolu_agent_1', record: { depth: 1 } })
+      expect(known('agent-b')).toMatchObject({ taskId: 'toolu_agent_2' })
+      expect(known('agent-c')).toBeUndefined()
+      // Another thread's agents are its own.
+      expect(known('agent-a', h.threadOf(childId).threadId)).toBeUndefined()
+
+      h.subtask({ taskId: 'toolu_agent_1', status: 'completed' })
+      h.restart()
+      expect(known('agent-a')).toMatchObject({ taskId: 'toolu_agent_1' })
+
+      // Continued under that key, its work shows in the child it always had.
+      h.dispatch('session.open', { sessionId: h.created.session.sessionId })
+      await h.startParentTurn('Ask it again')
+      h.subtask({
+        taskId: 'toolu_agent_1',
+        status: 'running',
+        prompt: 'And the threads?',
+        providerTaskId: 'agent-a',
+      })
+      h.text('toolu_agent_1', 'Keyed by thread id.')
+      h.events.flush()
+      expect(h.childOf(h.created.session.sessionId)).toHaveLength(2)
+      expect(
+        h.stateOf(h.threadOf(childId)).messages.map((message) => [message.role, message.content]),
+      ).toEqual([
+        ['user', [{ type: 'text', text: expect.stringContaining('Find where sessions') }]],
+        ['user', [{ type: 'text', text: 'And the threads?' }]],
+        ['assistant', [{ type: 'text', text: 'Keyed by thread id.' }]],
+      ])
+    } finally {
+      h.close()
+    }
+  })
+
+  it('says once that work of a settled subagent had nowhere to go', async () => {
+    const h = setup()
+    try {
+      const childId = await delegate(h)
+      h.text('toolu_agent_1', 'Looking.')
+      h.subtask({ taskId: 'toolu_agent_1', status: 'completed' })
+      expect(h.problems).toEqual([])
+      h.text('toolu_agent_1', 'One more thing.')
+      h.text('toolu_agent_1', 'And another.')
+      expect(h.problems).toEqual([
+        {
+          message: 'a subagent worked with no turn open to file it in',
+          data: expect.objectContaining({
+            sessionId: childId,
+            status: 'completed',
+            event: 'agent_message_chunk',
+          }),
+        },
+      ])
     } finally {
       h.close()
     }

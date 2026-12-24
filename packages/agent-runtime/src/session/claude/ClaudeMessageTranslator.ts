@@ -154,6 +154,9 @@ export type ClaudeMessageTranslatorDeps = {
   subtasks?: SubtaskAdapter
   /** Whether a turn is open. Absent means one always is. */
   turnOpen?: () => boolean
+  /** The subagent the host filed under Claude Code's `agentId`, asked when a
+   * task frame names one this translator never saw (`HostDeps.knownSubtask`). */
+  knownSubtask?: (agentId: string) => { taskId: string; depth: number } | undefined
 }
 
 /** SDK messages in, `BackendEvent`s out.
@@ -196,6 +199,7 @@ export class ClaudeMessageTranslator {
   private readonly log: Pick<HostDeps, 'log'>['log']
   private readonly subtasks: SubtaskAdapter | undefined
   private readonly turnOpen: () => boolean
+  private readonly knownSubtask: NonNullable<ClaudeMessageTranslatorDeps['knownSubtask']>
 
   // -- message-scoped ------------------------------------------------------
   private blocks = new Map<number, BlockState>()
@@ -242,6 +246,7 @@ export class ClaudeMessageTranslator {
     this.log = deps.log
     this.subtasks = deps.subtasks
     this.turnOpen = deps.turnOpen ?? (() => true)
+    this.knownSubtask = deps.knownSubtask ?? (() => undefined)
   }
 
   /** A new turn was dispatched. What the last one flagged, refused, showed or
@@ -278,7 +283,13 @@ export class ClaudeMessageTranslator {
     // A subagent's work, never the main agent's: it must not reach the turn's
     // block map, usage or result handling, and everything it produces is
     // tagged so it lands in the subagent's session rather than the parent's.
-    if (parent) return { events: tagged(this.subagentFrame(message, parent), parent) }
+    if (parent) {
+      // Named by the call that first started it, except a continued subagent
+      // the host could not say that of: its card is keyed by its `agentId`.
+      const agentId = string(object(message).agent_id)
+      const taskId = (agentId && this.agentTaskIds.get(agentId)) || parent
+      return { events: tagged(this.subagentFrame(message, taskId), taskId) }
+    }
 
     switch (message.type) {
       case 'stream_event':
@@ -1018,11 +1029,22 @@ export class ClaudeMessageTranslator {
     const agentId = string(raw.task_id)
     if (!agentId) return []
     let record = this.taskRecord(raw)
+    if (!record) {
+      if (claudeTaskKind(string(raw.task_type)) !== 'agent') return []
+      // One an earlier process ran, continued by `SendMessage`: the host still
+      // has it under the call that started it, and Claude Code still tags its
+      // work with that call.
+      const known = this.knownSubtask(agentId)
+      if (known) {
+        record = this.subagentRecord(known.taskId, undefined, known.depth)
+        record.agentId = agentId
+        this.agentTaskIds.set(agentId, record.taskId)
+      }
+    }
     const fresh = !record
     if (!record) {
-      // An agent whose `Agent` call we never saw (it was made before this
-      // process attached). Still a subagent; it is keyed by what we have.
-      if (claudeTaskKind(string(raw.task_type)) !== 'agent') return []
+      // An agent whose `Agent` call nobody saw. Still a subagent; it is keyed
+      // by what we have.
       const parentAgent = string(raw.parent_task_id)
       const parentTaskId = parentAgent ? this.agentTaskIds.get(parentAgent) : undefined
       const spawnDepth = number(raw.spawn_depth)

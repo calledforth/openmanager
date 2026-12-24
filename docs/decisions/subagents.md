@@ -27,7 +27,7 @@ The runtime picks a `taskId` that is stable for the subagent's whole life within
 
 | Provider | `taskId`                                                                                                   |
 | -------- | ---------------------------------------------------------------------------------------------------------- |
-| Claude   | the spawning `Agent` tool call id. Every frame of the subagent carries it as `parent_tool_use_id`, **including after a `SendMessage` revives it under a new tool call**, so it is known from the first frame and never changes. The runtime maps `task_*` frames (keyed by `agentId`) back to it, and keeps `agentId` as `providerTaskId` for `stopTask` and history. |
+| Claude   | the spawning `Agent` tool call id. Every frame of the subagent carries it as `parent_tool_use_id`, **including after a `SendMessage` revives it under a new tool call**, so it is known from the first frame and never changes. The runtime maps `task_*` frames (keyed by `agentId`) back to it, and keeps `agentId` as `providerTaskId` for `stopTask` and history. The server stores it with the record, and a process that never saw the subagent start (a restart, an idle reap) asks for it (`HostDeps.knownSubtask`) when a `SendMessage` continues one. |
 | Cursor   | `subagentSessionId`, joined to the parent call through `_meta.cursor.toolCallId` (later).                   |
 | OpenCode | the child `sessionId` (later).                                                                             |
 | Codex    | the child `threadId` (after Codex integration).                                                            |

@@ -1379,6 +1379,18 @@ export const MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    version: 39,
+    name: 'subagent_provider_task',
+    up(database) {
+      // The provider's own id for a subagent (Claude Code's `agentId`), as its
+      // runtime reported it: a subagent continued by a later process is named
+      // only by that id. Null for a subagent filed before this.
+      const columns = database.prepare('PRAGMA table_info(subagents)').all() as { name: string }[]
+      if (columns.some((column) => column.name === 'provider_task_id')) return
+      database.exec('ALTER TABLE subagents ADD COLUMN provider_task_id TEXT')
+    },
+  },
 ]
 
 type RetainedActivityRow = {

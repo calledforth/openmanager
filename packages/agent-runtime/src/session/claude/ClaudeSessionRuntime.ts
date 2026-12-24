@@ -126,7 +126,7 @@ type PermissionProtocolResponse = {
 
 export type ClaudeSessionRuntimeDeps = {
   config: ClaudeProviderConfig
-  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools'>
+  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'knownSubtask'>
   permissions: PermissionBroker
   interactions: InteractionBroker
   timeouts?: Partial<RuntimeTimeouts>
@@ -308,7 +308,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
   private appliedAt: string | undefined
 
   private readonly config: ClaudeProviderConfig
-  private readonly host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools'>
+  private readonly host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'knownSubtask'>
   private readonly permissions: PermissionBroker
   private readonly interactions: InteractionBroker
   private readonly timeouts: RuntimeTimeouts
@@ -354,6 +354,8 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
       route: () => this.route(),
       log: this.host.log,
       turnOpen: () => this.turn !== undefined,
+      knownSubtask: (providerTaskId) =>
+        this.host.knownSubtask?.({ threadId: this.threadId, providerTaskId }),
       ...(this.config.subtasks ? { subtasks: this.config.subtasks } : {}),
     })
     this.exited = new Promise<SessionRuntimeExit>((resolve) => {

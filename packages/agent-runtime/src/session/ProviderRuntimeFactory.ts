@@ -44,7 +44,13 @@ export type ProviderSessionRuntimeFactoryDeps = {
   configs: Readonly<Record<ProviderId, ProviderConfig>>
   host: Pick<
     HostDeps,
-    'log' | 'onSessionTitle' | 'agentTools' | 'sessionHistory' | 'stateDir' | 'clientVersion'
+    | 'log'
+    | 'onSessionTitle'
+    | 'agentTools'
+    | 'sessionHistory'
+    | 'knownSubtask'
+    | 'stateDir'
+    | 'clientVersion'
   >
   permissions: PermissionBroker
   interactions: InteractionBroker
