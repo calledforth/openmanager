@@ -282,6 +282,69 @@ describe('subagents', () => {
     }
   })
 
+  it("opens the child's turn with the prompt, once the call that starts it has been written", async () => {
+    const h = setup()
+    try {
+      await h.startParentTurn()
+      // Claude names the call before it streams what the subagent is asked.
+      h.subtask({ taskId: 'toolu_agent_1', status: 'pending' })
+      h.events.flush()
+      const childId = h.childOf(h.created.session.sessionId)[0]!
+      expect(h.stateOf(h.parent).subagents).toMatchObject([
+        { status: 'pending', childSessionId: childId },
+      ])
+      expect(h.stateOf(h.threadOf(childId)).turns).toEqual([])
+
+      h.subtask({
+        taskId: 'toolu_agent_1',
+        status: 'running',
+        title: 'Find the session store',
+        prompt: 'Find where sessions are stored.',
+      })
+      h.subtask({
+        taskId: 'toolu_agent_1',
+        status: 'running',
+        prompt: 'Find where sessions are stored.',
+      })
+      const { turns, messages } = h.stateOf(h.threadOf(childId))
+      expect(turns).toMatchObject([{ state: 'running', origin: 'delegated' }])
+      expect(messages).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: 'Find where sessions are stored.' }] },
+      ])
+      expect(h.summary(childId)).toMatchObject({
+        title: 'Find the session store',
+        status: 'running',
+      })
+    } finally {
+      h.close()
+    }
+  })
+
+  it('keeps the work of a subagent whose prompt is never said, under its title', async () => {
+    const h = setup()
+    try {
+      await h.startParentTurn()
+      h.subtask({ taskId: 'toolu_agent_1', status: 'pending', title: 'Look around' })
+      h.text('toolu_agent_1', 'Looking.')
+      h.events.flush()
+      const childId = h.childOf(h.created.session.sessionId)[0]!
+      expect(h.stateOf(h.threadOf(childId)).messages).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: 'Look around' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Looking.' }] },
+      ])
+
+      // One stopped before it was asked anything holds no turn at all.
+      h.subtask({ taskId: 'toolu_agent_2', status: 'pending' })
+      h.subtask({ taskId: 'toolu_agent_2', status: 'cancelled' })
+      h.events.flush()
+      const second = h.childOf(h.created.session.sessionId).find((id) => id !== childId)!
+      expect(h.stateOf(h.threadOf(second)).turns).toEqual([])
+      expect(h.summary(second)).toMatchObject({ status: 'idle' })
+    } finally {
+      h.close()
+    }
+  })
+
   it("files a subagent's work in its child and never in the parent's transcript", async () => {
     const h = setup()
     try {

@@ -50,7 +50,7 @@ Claude specifics: the query sets `forwardSubagentText: true` and `agentProgressS
 
 ## Persistence
 
-A child's events are stored as the child thread's own turns, messages and tool calls in the event log, so reload and replay come from our store even when the provider cannot replay (Cursor). A child turn opens when the subagent starts or is revived (`origin: 'delegated'`, its user message is the prompt the parent gave) and settles with the subagent. The parent's transcript keeps the `Agent` tool call as an ordinary tool call; clients show the card in its place by `toolCallId`. The guard that drops events for a turn that is not active applies to the child's turn, not the parent's, so a background subagent that outlives the parent turn keeps streaming into its own child. Filling a child from `getSubagentMessages` for history we never saw is left for later.
+A child's events are stored as the child thread's own turns, messages and tool calls in the event log, so reload and replay come from our store even when the provider cannot replay (Cursor). A child turn opens when the subagent starts or is revived (`origin: 'delegated'`, its user message is the prompt the parent gave, so a record reported while the call is still being written has a child with no turn until the prompt arrives) and settles with the subagent. The parent's transcript keeps the `Agent` tool call as an ordinary tool call; clients show the card in its place by `toolCallId`. The guard that drops events for a turn that is not active applies to the child's turn, not the parent's, so a background subagent that outlives the parent turn keeps streaming into its own child. Filling a child from `getSubagentMessages` for history we never saw is left for later.
 
 ## Permissions and questions
 
