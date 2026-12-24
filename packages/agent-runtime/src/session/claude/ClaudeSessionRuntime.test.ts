@@ -1381,8 +1381,7 @@ describe('ClaudeSessionRuntime usage', () => {
       used: 12_000,
       size: 200_000,
     })
-    // Once at start, for the window in force, and once for the turn.
-    expect(sdk.last.contextUsageCalls).toBe(2)
+    expect(sdk.last.contextUsageCalls).toBe(1)
   })
 
   it('still settles the turn when the context read fails', async () => {
@@ -2123,7 +2122,8 @@ describe('ClaudeSessionRuntime context window', () => {
     return built
   }
   const contextOption = (runtime: { applied?: { options: ReadonlyMap<string, unknown> } }) =>
-    runtime.applied?.options.get('context_window') as { currentValue: string } | undefined
+    runtime.applied?.options.get('context_window') as
+      { currentValue: string; description: string } | undefined
   const windowOf = (sdk: FakeClaudeSdk, tokens: number) => {
     sdk.last.contextUsage = { ...sdk.last.contextUsage, maxTokens: tokens, rawMaxTokens: tokens }
   }
@@ -2131,11 +2131,32 @@ describe('ClaudeSessionRuntime context window', () => {
   it('offers the choice only on a model that has both windows', async () => {
     const { runtime } = withModels({ desiredConfig: { modelId: 'claude-opus-5-5' } })
     await runtime.start()
-    // The fake CLI reports 200K, and the option says what is in force.
-    expect(contextOption(runtime)?.currentValue).toBe('200k')
+    expect(contextOption(runtime)).toBeDefined()
 
     await runtime.setModel('haiku')
     expect(contextOption(runtime)).toBeUndefined()
+  })
+
+  it("marks neither window until one is chosen, and says the size of Claude Code's own", async () => {
+    const { runtime, events, sdk } = withModels({ desiredConfig: { modelId: 'claude-opus-5-5' } })
+    await runtime.start()
+    expect(contextOption(runtime)).toMatchObject({
+      currentValue: '',
+      description: expect.stringContaining('its own default'),
+    })
+
+    // Claude Code settles on 400K in the first turn.
+    windowOf(sdk, 400_000)
+    const turn = runtime.prompt({ prompt: { text: 'hi', blocks: [] } })
+    await vi.waitFor(() => expect(sdk.last.prompts).toHaveLength(1))
+    sdk.last.emitResult()
+    await turn
+
+    await vi.waitFor(() => expect(names(events)).toContain('config_option_update'))
+    expect(contextOption(runtime)).toMatchObject({
+      currentValue: '',
+      description: expect.stringContaining('using 400K'),
+    })
   })
 
   it('asks for 1M by suffix, clearing the 200K switch first', async () => {
@@ -2145,7 +2166,10 @@ describe('ClaudeSessionRuntime context window', () => {
 
     await runtime.setConfigOption('context_window', '1m')
 
-    expect(sdk.last.flagSettings).toContainEqual({ env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '0' } })
+    // Without the compact window Claude Code would still compact at 400K.
+    expect(sdk.last.flagSettings).toContainEqual({
+      env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '0', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '1000000' },
+    })
     expect(sdk.last.models.at(-1)).toBe('claude-opus-5-5[1m]')
     expect(contextOption(runtime)?.currentValue).toBe('1m')
     // The composer's model stays the catalog id; only the CLI sees the suffix.
@@ -2163,7 +2187,9 @@ describe('ClaudeSessionRuntime context window', () => {
 
     // The CLI refuses a `[1m]` id while the switch is on, so the order matters.
     expect(sdk.last.models.at(-1)).toBe('claude-opus-5-5')
-    expect(sdk.last.flagSettings.at(-1)).toEqual({ env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' } })
+    expect(sdk.last.flagSettings.at(-1)).toEqual({
+      env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '' },
+    })
     expect(contextOption(runtime)?.currentValue).toBe('200k')
   })
 
@@ -2217,6 +2243,37 @@ describe('ClaudeSessionRuntime context window', () => {
     await runtime.applyDesiredConfig({ values: { context_window: '1m' } })
 
     expect(sdk.last.models).toHaveLength(writes)
+  })
+
+  it('asks once for a window the CLI does not give, and never shows it as another', async () => {
+    const { runtime, sdk } = withModels({ desiredConfig: { modelId: 'claude-opus-5-5' } })
+    await runtime.start()
+    windowOf(sdk, 400_000)
+    await runtime.setConfigOption('context_window', '1m')
+    expect(contextOption(runtime)).toMatchObject({
+      currentValue: '',
+      description: expect.stringContaining('using 400K'),
+    })
+    const writes = [sdk.last.models.length, sdk.last.flagSettings.length]
+
+    await runtime.applyDesiredConfig({ values: { context_window: '1m' } })
+
+    expect([sdk.last.models.length, sdk.last.flagSettings.length]).toEqual(writes)
+  })
+
+  it('judges a model the CLI did not list by its own name', async () => {
+    const { runtime, sdk } = withModels({ desiredConfig: { modelId: 'claude-opus-5-5' } })
+    await runtime.start()
+    await runtime.setConfigOption('context_window', '1m')
+
+    // Not a row, so the first one, which has the choice, must not speak for it.
+    await runtime.setModel('claude-haiku-4-5')
+    expect(sdk.last.models.at(-1)).toBe('claude-haiku-4-5')
+    expect(contextOption(runtime)).toBeUndefined()
+
+    await runtime.setModel('claude-opus-4-8')
+    expect(sdk.last.models.at(-1)).toBe('claude-opus-4-8[1m]')
+    expect(contextOption(runtime)).toBeDefined()
   })
 
   it('refuses a window the model does not have', async () => {

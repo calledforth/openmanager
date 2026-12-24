@@ -56,6 +56,22 @@ describe('model configuration helpers', () => {
     expect(sessionConfigSummary(fast)).toEqual(['Fast'])
   })
 
+  it('leaves out a setting nobody chose', () => {
+    const context: SessionConfigOption = {
+      id: 'context_window',
+      name: 'Context window',
+      category: 'model_config',
+      type: 'select',
+      currentValue: '',
+      options: [
+        { value: '200k', name: '200K' },
+        { value: '1m', name: '1M' },
+      ],
+    }
+    expect(sessionConfigSummary([context])).toEqual([])
+    expect(sessionConfigSummary([{ ...context, currentValue: '1m' }])).toEqual(['1M'])
+  })
+
   it('finds the effort control under every name the providers use', () => {
     expect(effortConfigOption(options)?.id).toBe('reasoning')
     // Cursor files a `thinking` on/off switch under the same category; it is
