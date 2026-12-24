@@ -1,8 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import type { ProviderLimitWindow } from '@openmanager/protocol'
 import {
-  ProviderLimitsCard,
-  UsageRing,
+  UsageCard,
+  UsagePie,
+  UsageSections,
   type ProviderLimitsEntry,
 } from '../../components/usage/UsageLimits'
 import { ThemeProvider } from '../../providers/theme-provider'
@@ -21,8 +22,14 @@ const window = (patch: Partial<ProviderLimitWindow>): ProviderLimitWindow => ({
 
 const WINDOWS = [
   window({}),
-  window({ id: 'seven_day', label: 'Weekly limit', group: 'weekly', usedPercent: 81 }),
-  window({ id: 'model', label: 'Weekly, top model', group: 'weekly', usedPercent: 96 }),
+  window({
+    id: 'seven_day',
+    label: 'Weekly · all models',
+    group: 'weekly',
+    usedPercent: 81,
+    resetsAt: '2026-11-06T03:00:00.000Z',
+  }),
+  window({ id: 'model', label: 'Weekly · Opus', group: 'weekly', usedPercent: 96 }),
   window({ id: 'fresh', label: 'Monthly', group: 'weekly', usedPercent: 0, resetsAt: null }),
 ]
 
@@ -50,30 +57,42 @@ const meta = {
 export default meta
 type Story = StoryObj
 
+const CODEX: ProviderLimitsEntry = {
+  ...ENTRY,
+  providerId: 'codex',
+  displayName: 'Codex',
+  limits: {
+    ...ENTRY.limits,
+    reading: {
+      windows: [
+        window({ usedPercent: 12, resetsAt: '2026-11-03T14:11:00.000Z' }),
+        window({ id: 'seven_day', label: 'Weekly', group: 'weekly', usedPercent: null }),
+      ],
+      extraUsage: null,
+      credits: { hasCredits: true, unlimited: false, balance: '120' },
+      at: '2026-11-03T09:40:00.000Z',
+    },
+  },
+}
+
 /**
- * Plan limits as fuel gauges: each window starts full and empties from the
- * right as it is used, amber once a quarter is left and red at a tenth. The
- * sidebar's hover card on the left, the Usage page's card on the right, and
- * the sidebar ring at each level.
+ * What is left of every limit, a bar each, with a notch where the time left
+ * until its reset falls: a bar short of its notch runs out early at this
+ * pace. The sidebar's hover card, the Usage page, and the sidebar's icon.
  */
 export const Limits: Story = {
   render: () => (
     <ThemeProvider>
       <div className="flex items-start gap-8 bg-background p-8 text-foreground">
-        <div className="w-[272px] rounded-float bg-float p-3 shadow-float">
-          <ProviderLimitsCard entry={ENTRY} now={NOW} onRefresh={() => undefined} />
+        <div className="rounded-float bg-float shadow-float">
+          <UsageCard entries={[ENTRY, CODEX]} now={NOW} />
         </div>
-        <div className="w-[36rem] rounded-2xl bg-hover/70 px-5 py-4">
-          <ProviderLimitsCard
-            entry={ENTRY}
-            now={NOW}
-            size="comfortable"
-            onRefresh={() => undefined}
-          />
+        <div className="w-[45rem]">
+          <UsageSections entries={[ENTRY, CODEX]} now={NOW} onRefresh={() => undefined} />
         </div>
         <div className="flex gap-3">
           {WINDOWS.map((item) => (
-            <UsageRing key={item.id} window={item} />
+            <UsagePie key={item.id} window={item} now={NOW} />
           ))}
         </div>
       </div>

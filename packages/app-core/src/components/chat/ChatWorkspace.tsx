@@ -4,7 +4,22 @@ import { ChatView } from './ChatView'
 import { FloatingChatComposer } from './FloatingChatComposer'
 import { MessageInput } from './MessageInput'
 import { SessionBackgroundTasks } from './BackgroundTasksPill'
-import { SessionSubagentDock, SessionSubagentRail } from './SubagentDock'
+import { ChatColumn, ChatColumnLine, useChatColumn } from './ChatColumn'
+import { PaneColumn } from './PaneColumn'
+import { useComposerDraftStore } from './composerDraftStore'
+import { AskBar } from '../pull-requests/AskBar'
+import {
+  PullRequestPage,
+  PullRequestStatus,
+  usePullRequestPage,
+} from '../pull-requests/PullRequestPage'
+import {
+  AskAgentContext,
+  appendAsk,
+  takeAsk,
+  usePendingAsk,
+} from '../../lib/pull-requests/ask-agent'
+import type { PullRequestTarget } from '../../lib/pull-requests/navigation'
 import { SessionQueuedMessages } from './QueuedMessages'
 import { SessionLaunchPill } from './SessionLaunchPill'
 import { SyncingPill } from './SyncingPill'
@@ -15,11 +30,20 @@ import {
   useChildSessionView,
   type ChildSessionView,
 } from './SubagentSession'
-import { useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import { noticeAnchorRef } from '../../lib/notice-anchors'
 import { cn } from '../../lib/utils'
 import { describeUnavailableWorkspace } from '../../lib/workspace-availability'
 import { useFailureNamer } from '../../providers/environment-availability'
+import type { EnvironmentState } from '@openmanager/environment-client'
 import {
   useEnvironmentClientOptional,
   useEnvironmentState,
@@ -173,38 +197,198 @@ export function ChildSessionBanner({ onBack }: { onBack: () => void }) {
  * read-only banner when a subagent transcript is open. Hosts wrap it in
  * their own chrome (title bar, sidebar, panels).
  */
-export function ChatWorkspace({ connectionProblem = false }: { connectionProblem?: boolean }) {
+export function ChatWorkspace({
+  connectionProblem = false,
+  pullRequest = null,
+}: {
+  connectionProblem?: boolean
+  /** One of the open chat's pull requests, shown in place of its conversation. */
+  pullRequest?: PullRequestTarget | null
+}) {
   const client = useEnvironmentClientOptional()
   return client ? (
     <SessionOpenBoundary>
-      <ChatWorkspaceContent connectionProblem={connectionProblem} />
+      <EnvironmentChatWorkspace connectionProblem={connectionProblem} pullRequest={pullRequest} />
     </SessionOpenBoundary>
-  ) : (
-    <ChatWorkspaceContent connectionProblem={connectionProblem} />
-  )
-}
-
-function ChatWorkspaceContent({ connectionProblem }: { connectionProblem: boolean }) {
-  const client = useEnvironmentClientOptional()
-  return client ? (
-    <EnvironmentChatWorkspaceContent connectionProblem={connectionProblem} />
   ) : (
     <ChatWorkspaceBody connectionProblem={connectionProblem} child={null} />
   )
 }
 
-function EnvironmentChatWorkspaceContent({ connectionProblem }: { connectionProblem: boolean }) {
+/** The chat with what goes on beside it, or one of its pull requests in its place. */
+function EnvironmentChatWorkspace({
+  connectionProblem,
+  pullRequest,
+}: {
+  connectionProblem: boolean
+  pullRequest: PullRequestTarget | null
+}) {
   const child = useChildSessionView()
-  return <ChatWorkspaceBody connectionProblem={connectionProblem} child={child} />
+  const content = useChatColumn()
+  const [asking, setAsking] = useState(false)
+  const composer = useRef<HTMLDivElement>(null)
+  const { activeSessionId, newSessionDraftId, isSessionDraftOpen } = useSessionState()
+  const drafts = useComposerDraftStore()
+  const draftKey = activeSessionId
+    ? `session:${activeSessionId}`
+    : newSessionDraftId
+      ? `new:${newSessionDraftId}`
+      : null
+  const key = pullRequest ? `${pullRequest.repository}#${pullRequest.number}` : null
+  // Another page starts with its composer folded.
+  const [shownKey, setShownKey] = useState(key)
+  if (shownKey !== key) {
+    setShownKey(key)
+    setAsking(false)
+  }
+
+  const ask = useCallback(
+    (text = '') => {
+      if (draftKey && text) drafts.setText(draftKey, appendAsk(drafts.getText(draftKey), text))
+      setAsking(true)
+      // After the composer has unfolded and taken the text.
+      requestAnimationFrame(() => {
+        const field = composer.current?.querySelector('textarea')
+        field?.focus()
+        field?.setSelectionRange(field.value.length, field.value.length)
+      })
+    },
+    [draftKey, drafts],
+  )
+
+  // Asked from a page this chat was not on.
+  const pending = usePendingAsk()
+  useEffect(() => {
+    if (!pending || (!activeSessionId && !(isSessionDraftOpen && newSessionDraftId))) return
+    const taken = takeAsk(activeSessionId ?? null)
+    if (taken) ask(taken.text)
+  }, [pending, activeSessionId, isSessionDraftOpen, newSessionDraftId, ask])
+
+  // A click on the page, or Escape in the composer, folds it; the draft stays.
+  const folds = pullRequest !== null && asking
+  useEffect(() => {
+    if (!folds) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null
+      if (target?.closest('[data-page]') && !target.closest('button,a')) setAsking(false)
+    }
+    // Before the composer hears it: there, Escape stops the agent.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !composer.current?.contains(event.target as Node)) return
+      event.stopImmediatePropagation()
+      setAsking(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [folds])
+
+  if (pullRequest) {
+    return (
+      <AskAgentContext.Provider value={ask}>
+        <SessionPullRequest
+          key={key}
+          target={pullRequest}
+          sessionId={content.sessionId}
+          connectionProblem={connectionProblem}
+          asking={asking}
+          onAsk={ask}
+          draftKey={draftKey}
+          composerRef={composer}
+        />
+      </AskAgentContext.Provider>
+    )
+  }
+  return (
+    <PaneColumn
+      label="Pull requests and subagents"
+      column={content.empty ? null : <ChatColumn key={content.sessionId} content={content} />}
+    >
+      {(place) => (
+        <ChatWorkspaceBody
+          connectionProblem={connectionProblem}
+          child={child}
+          composerRef={composer}
+          above={place === 'none' ? <ChatColumnLine content={content} /> : null}
+        />
+      )}
+    </PaneColumn>
+  )
+}
+
+const selectActiveSession = (state: EnvironmentState) =>
+  state.activeSessionId ? state.sessions[state.activeSessionId] : undefined
+
+/**
+ * A pull request over the chat it belongs to: the chat's own composer, folded
+ * to one line until it is wanted.
+ */
+function SessionPullRequest({
+  target,
+  sessionId,
+  connectionProblem,
+  asking,
+  onAsk,
+  draftKey,
+  composerRef,
+}: {
+  target: PullRequestTarget
+  sessionId: string | null
+  connectionProblem: boolean
+  asking: boolean
+  onAsk: () => void
+  draftKey: string | null
+  composerRef: RefObject<HTMLDivElement | null>
+}) {
+  const state = usePullRequestPage(target, sessionId)
+  const session = useEnvironmentState(selectActiveSession)
+  const drafts = useComposerDraftStore()
+  const readDraft = () => (draftKey ? drafts.getText(draftKey) : '')
+  const draft = useSyncExternalStore(drafts.subscribe, readDraft, readDraft)
+  return (
+    <PaneColumn label="Status" column={<PullRequestStatus state={state} />}>
+      {(place) => (
+        <>
+          <PullRequestPage state={state} column={place !== 'none'} />
+          <div className={asking ? 'contents' : 'hidden'}>
+            <ChatComposer connectionProblem={connectionProblem} composerRef={composerRef} />
+          </div>
+          {asking || !session ? null : (
+            <AskBar
+              label={`Ask about #${target.number}`}
+              draft={draft}
+              providerId={session.providerId}
+              tone={
+                session.status === 'waiting'
+                  ? 'needs'
+                  : session.status === 'running'
+                    ? 'working'
+                    : undefined
+              }
+              onOpen={() => onAsk()}
+            />
+          )}
+        </>
+      )}
+    </PaneColumn>
+  )
 }
 
 function ChatWorkspaceBody({
   connectionProblem,
   child,
+  composerRef,
+  above = null,
 }: {
   connectionProblem: boolean
   /** The open session as a subagent's child, from the environment; null otherwise. */
   child: ChildSessionView | null
+  composerRef?: RefObject<HTMLDivElement | null>
+  /** What the pane has no column for, over the composer. */
+  above?: ReactNode
 }) {
   const { closeChildSession } = useSessionState()
   const { activeThread } = useActiveThreadState()
@@ -223,10 +407,9 @@ function ChatWorkspaceBody({
   return (
     <>
       <ChatView />
-      <SessionSubagentRail />
       {readOnly && child ? (
         <FloatingChatComposer>
-          <SessionSubagentDock />
+          {above}
           <SubagentReadOnlyFooter
             parentTitle={child.parentTitle}
             identity={child.identity}
@@ -236,18 +419,38 @@ function ChatWorkspaceBody({
       ) : readOnly && backToParent ? (
         <ChildSessionBanner onBack={backToParent} />
       ) : (
-        <FloatingChatComposer>
-          {/* Registered so a notice (a discarded draft's undo) can sit above it. */}
-          <div ref={noticeAnchorRef('composer')}>
-            <SessionLaunchPill />
-            <SyncingPill connectionProblem={connectionProblem} />
-            <SessionSubagentDock />
-            <SessionBackgroundTasks />
-            <SessionQueuedMessages />
-            <MessageInput />
-          </div>
-        </FloatingChatComposer>
+        <ChatComposer
+          connectionProblem={connectionProblem}
+          composerRef={composerRef}
+          above={above}
+        />
       )}
     </>
+  )
+}
+
+function ChatComposer({
+  connectionProblem,
+  composerRef,
+  above = null,
+}: {
+  connectionProblem: boolean
+  composerRef?: RefObject<HTMLDivElement | null>
+  above?: ReactNode
+}) {
+  return (
+    <FloatingChatComposer>
+      {/* Registered so a notice (a discarded draft's undo) can sit above it. */}
+      <div ref={noticeAnchorRef('composer')}>
+        <div ref={composerRef}>
+          <SessionLaunchPill />
+          <SyncingPill connectionProblem={connectionProblem} />
+          {above}
+          <SessionBackgroundTasks />
+          <SessionQueuedMessages />
+          <MessageInput />
+        </div>
+      </div>
+    </FloatingChatComposer>
   )
 }

@@ -190,11 +190,10 @@ function App({ client }: { client: MockEnvironmentClient }) {
 
 const button = (label: string) =>
   container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
-/** A row in the sidebar header ("New agent", "Add project"): labelled by its
- *  text, not an aria-label. */
-const headerRow = (text: string) =>
-  [...container.querySelectorAll<HTMLButtonElement>('[data-sidebar="header"] button')].find(
-    (node) => node.textContent?.includes(text),
+/** An icon in the sidebar header: "New agent" or "New project". */
+const headerRow = (label: string) =>
+  container.querySelector<HTMLButtonElement>(
+    `[data-sidebar="header"] button[aria-label="${label}"]`,
   )
 const sessionButtons = () =>
   [...container.querySelectorAll<HTMLButtonElement>('button')].filter(

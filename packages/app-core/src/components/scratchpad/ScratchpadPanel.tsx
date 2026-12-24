@@ -9,7 +9,7 @@ import { Tooltip } from '../fluid/ui/tooltip'
 import { Markdown } from '../markdown/Markdown'
 import { ago } from '../pull-requests/pull-request-status'
 import { Kbd } from '../side-panel/Kbd'
-import { PanelSubheader, usePanelKeys } from '../side-panel/PanelDeck'
+import { PanelSubheader, usePanelKeys } from '../side-panel/PanelKeys'
 import { diffLines, diffStat } from './line-diff'
 
 /**
@@ -561,27 +561,5 @@ function Footer({
         {status}
       </span>
     </div>
-  )
-}
-
-/** The home row's summary for the scratchpad view. */
-export function scratchpadSummary(
-  content: string,
-  lastEdit: ScratchpadEdit | null,
-  now: number,
-): ReactNode {
-  if (content.trim() === '') return 'Empty — jot something down'
-  const firstLine =
-    content
-      .split('\n')
-      .map((line) => line.replace(/^#+\s*|^[-*]\s+(\[.\]\s*)?/g, '').trim())
-      .find(Boolean) ?? ''
-  if (!lastEdit) return firstLine
-  return (
-    <>
-      <AuthorName by={lastEdit.by} />
-      <span className="text-[var(--basis-text-faint)]">·</span>
-      <span className="truncate">{ago(lastEdit.at, now)}</span>
-    </>
   )
 }

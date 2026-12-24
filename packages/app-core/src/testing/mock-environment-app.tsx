@@ -3,6 +3,7 @@ import type { EnvironmentClient } from '@openmanager/environment-client'
 import { ChatWorkspace } from '../components/chat/ChatWorkspace'
 import { SidebarInset, SidebarProvider } from '../components/fluid/ui/sidebar'
 import { WorkspaceSidebar } from '../components/sidebar/WorkspaceSidebar'
+import type { PullRequestTarget } from '../lib/pull-requests/navigation'
 import { EnvironmentApplicationProviders } from '../providers/environment-application'
 import { EnvironmentClientProvider } from '../providers/environment-client'
 import { ThemeProvider } from '../providers/theme-provider'
@@ -16,11 +17,17 @@ export function MockEnvironmentApp({
   client,
   addWorkspace,
   header,
+  page,
+  pullRequest,
 }: {
   client: EnvironmentClient
   addWorkspace?: () => Promise<void>
   /** Above the chat, as a host's title bar would be; inside the providers. */
   header?: ReactNode
+  /** Another page in place of the chat. */
+  page?: ReactNode
+  /** One of the open chat's pull requests, in place of its conversation. */
+  pullRequest?: PullRequestTarget | null
 }) {
   return (
     <ThemeProvider>
@@ -33,7 +40,7 @@ export function MockEnvironmentApp({
             <WorkspaceSidebar />
             <SidebarInset className="overflow-hidden">
               {header}
-              <ChatWorkspace />
+              {page ?? <ChatWorkspace pullRequest={pullRequest} />}
             </SidebarInset>
           </SidebarProvider>
         </EnvironmentApplicationProviders>

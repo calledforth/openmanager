@@ -15,8 +15,11 @@ import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as UsageRouteImport } from './routes/usage'
 import { Route as ChatIndexRouteImport } from './routes/_chat/index'
 import { Route as PlaygroundConnectionRouteImport } from './routes/playground.connection'
+import { Route as PullRequestsIndexRouteImport } from './routes/pull-requests.index'
 import { Route as ChatDraftsDraftIdRouteImport } from './routes/_chat/drafts.$draftId'
 import { Route as ChatSessionsSessionIdRouteImport } from './routes/_chat/sessions.$sessionId'
+import { Route as PullRequestsOwnerRepoNumberRouteImport } from './routes/pull-requests.$owner.$repo.$number'
+import { Route as ChatSessionsSessionIdPullRequestsOwnerRepoNumberRouteImport } from './routes/_chat/sessions.$sessionId.pull-requests.$owner.$repo.$number'
 
 const ChatRoute = ChatRouteImport.update({
   id: '/_chat',
@@ -47,6 +50,11 @@ const PlaygroundConnectionRoute = PlaygroundConnectionRouteImport.update({
   path: '/playground/connection',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PullRequestsIndexRoute = PullRequestsIndexRouteImport.update({
+  id: '/pull-requests/',
+  path: '/pull-requests/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChatDraftsDraftIdRoute = ChatDraftsDraftIdRouteImport.update({
   id: '/drafts/$draftId',
   path: '/drafts/$draftId',
@@ -57,6 +65,18 @@ const ChatSessionsSessionIdRoute = ChatSessionsSessionIdRouteImport.update({
   path: '/sessions/$sessionId',
   getParentRoute: () => ChatRoute,
 } as any)
+const PullRequestsOwnerRepoNumberRoute =
+  PullRequestsOwnerRepoNumberRouteImport.update({
+    id: '/pull-requests/$owner/$repo/$number',
+    path: '/pull-requests/$owner/$repo/$number',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute =
+  ChatSessionsSessionIdPullRequestsOwnerRepoNumberRouteImport.update({
+    id: '/pull-requests/$owner/$repo/$number',
+    path: '/pull-requests/$owner/$repo/$number',
+    getParentRoute: () => ChatSessionsSessionIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof ChatIndexRoute
@@ -64,8 +84,11 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/usage': typeof UsageRoute
   '/playground/connection': typeof PlaygroundConnectionRoute
+  '/pull-requests/': typeof PullRequestsIndexRoute
   '/drafts/$draftId': typeof ChatDraftsDraftIdRoute
-  '/sessions/$sessionId': typeof ChatSessionsSessionIdRoute
+  '/sessions/$sessionId': typeof ChatSessionsSessionIdRouteWithChildren
+  '/pull-requests/$owner/$repo/$number': typeof PullRequestsOwnerRepoNumberRoute
+  '/sessions/$sessionId/pull-requests/$owner/$repo/$number': typeof ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute
 }
 export interface FileRoutesByTo {
   '/pair': typeof PairRoute
@@ -73,8 +96,11 @@ export interface FileRoutesByTo {
   '/usage': typeof UsageRoute
   '/playground/connection': typeof PlaygroundConnectionRoute
   '/': typeof ChatIndexRoute
+  '/pull-requests': typeof PullRequestsIndexRoute
   '/drafts/$draftId': typeof ChatDraftsDraftIdRoute
-  '/sessions/$sessionId': typeof ChatSessionsSessionIdRoute
+  '/sessions/$sessionId': typeof ChatSessionsSessionIdRouteWithChildren
+  '/pull-requests/$owner/$repo/$number': typeof PullRequestsOwnerRepoNumberRoute
+  '/sessions/$sessionId/pull-requests/$owner/$repo/$number': typeof ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -84,8 +110,11 @@ export interface FileRoutesById {
   '/usage': typeof UsageRoute
   '/playground/connection': typeof PlaygroundConnectionRoute
   '/_chat/': typeof ChatIndexRoute
+  '/pull-requests/': typeof PullRequestsIndexRoute
   '/_chat/drafts/$draftId': typeof ChatDraftsDraftIdRoute
-  '/_chat/sessions/$sessionId': typeof ChatSessionsSessionIdRoute
+  '/_chat/sessions/$sessionId': typeof ChatSessionsSessionIdRouteWithChildren
+  '/pull-requests/$owner/$repo/$number': typeof PullRequestsOwnerRepoNumberRoute
+  '/_chat/sessions/$sessionId/pull-requests/$owner/$repo/$number': typeof ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -95,8 +124,11 @@ export interface FileRouteTypes {
     | '/settings'
     | '/usage'
     | '/playground/connection'
+    | '/pull-requests/'
     | '/drafts/$draftId'
     | '/sessions/$sessionId'
+    | '/pull-requests/$owner/$repo/$number'
+    | '/sessions/$sessionId/pull-requests/$owner/$repo/$number'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/pair'
@@ -104,8 +136,11 @@ export interface FileRouteTypes {
     | '/usage'
     | '/playground/connection'
     | '/'
+    | '/pull-requests'
     | '/drafts/$draftId'
     | '/sessions/$sessionId'
+    | '/pull-requests/$owner/$repo/$number'
+    | '/sessions/$sessionId/pull-requests/$owner/$repo/$number'
   id:
     | '__root__'
     | '/_chat'
@@ -114,8 +149,11 @@ export interface FileRouteTypes {
     | '/usage'
     | '/playground/connection'
     | '/_chat/'
+    | '/pull-requests/'
     | '/_chat/drafts/$draftId'
     | '/_chat/sessions/$sessionId'
+    | '/pull-requests/$owner/$repo/$number'
+    | '/_chat/sessions/$sessionId/pull-requests/$owner/$repo/$number'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -124,6 +162,8 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   UsageRoute: typeof UsageRoute
   PlaygroundConnectionRoute: typeof PlaygroundConnectionRoute
+  PullRequestsIndexRoute: typeof PullRequestsIndexRoute
+  PullRequestsOwnerRepoNumberRoute: typeof PullRequestsOwnerRepoNumberRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -170,6 +210,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PlaygroundConnectionRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pull-requests/': {
+      id: '/pull-requests/'
+      path: '/pull-requests'
+      fullPath: '/pull-requests/'
+      preLoaderRoute: typeof PullRequestsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_chat/drafts/$draftId': {
       id: '/_chat/drafts/$draftId'
       path: '/drafts/$draftId'
@@ -184,19 +231,47 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSessionsSessionIdRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/pull-requests/$owner/$repo/$number': {
+      id: '/pull-requests/$owner/$repo/$number'
+      path: '/pull-requests/$owner/$repo/$number'
+      fullPath: '/pull-requests/$owner/$repo/$number'
+      preLoaderRoute: typeof PullRequestsOwnerRepoNumberRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_chat/sessions/$sessionId/pull-requests/$owner/$repo/$number': {
+      id: '/_chat/sessions/$sessionId/pull-requests/$owner/$repo/$number'
+      path: '/pull-requests/$owner/$repo/$number'
+      fullPath: '/sessions/$sessionId/pull-requests/$owner/$repo/$number'
+      preLoaderRoute: typeof ChatSessionsSessionIdPullRequestsOwnerRepoNumberRouteImport
+      parentRoute: typeof ChatSessionsSessionIdRoute
+    }
   }
 }
+
+interface ChatSessionsSessionIdRouteChildren {
+  ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute: typeof ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute
+}
+
+const ChatSessionsSessionIdRouteChildren: ChatSessionsSessionIdRouteChildren = {
+  ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute:
+    ChatSessionsSessionIdPullRequestsOwnerRepoNumberRoute,
+}
+
+const ChatSessionsSessionIdRouteWithChildren =
+  ChatSessionsSessionIdRoute._addFileChildren(
+    ChatSessionsSessionIdRouteChildren,
+  )
 
 interface ChatRouteChildren {
   ChatIndexRoute: typeof ChatIndexRoute
   ChatDraftsDraftIdRoute: typeof ChatDraftsDraftIdRoute
-  ChatSessionsSessionIdRoute: typeof ChatSessionsSessionIdRoute
+  ChatSessionsSessionIdRoute: typeof ChatSessionsSessionIdRouteWithChildren
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
   ChatIndexRoute: ChatIndexRoute,
   ChatDraftsDraftIdRoute: ChatDraftsDraftIdRoute,
-  ChatSessionsSessionIdRoute: ChatSessionsSessionIdRoute,
+  ChatSessionsSessionIdRoute: ChatSessionsSessionIdRouteWithChildren,
 }
 
 const ChatRouteWithChildren = ChatRoute._addFileChildren(ChatRouteChildren)
@@ -207,6 +282,8 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   UsageRoute: UsageRoute,
   PlaygroundConnectionRoute: PlaygroundConnectionRoute,
+  PullRequestsIndexRoute: PullRequestsIndexRoute,
+  PullRequestsOwnerRepoNumberRoute: PullRequestsOwnerRepoNumberRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

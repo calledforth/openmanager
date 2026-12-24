@@ -565,10 +565,7 @@ describe('the composer over the environment client', () => {
 
     await act(() => probe.thread.sendMessage('plan this'))
     await settle(client)
-    expect(inputOf(client, 'createSession')).toMatchObject({
-      firstMessage: 'plan this',
-      modeId: 'plan',
-    })
+    expect(inputOf(client, 'createSession')).toMatchObject({ firstMessage: 'plan this', modeId: 'plan' })
     // The environment runs the first message in the mode; nothing follows it.
     expect(commandsOf(client)).not.toContain('setSessionMode')
     expect(commandsOf(client)).not.toContain('sendTurn')
@@ -634,7 +631,10 @@ describe('the composer over the environment client', () => {
     await act(() => probe.composer.setDraftMode('plan'))
     await act(() => probe.thread.sendMessage('plan this'))
     await settle(client)
-    expect(inputOf(client, 'createSession')).toMatchObject({ firstMessage: 'plan this', modeId: 'plan' })
+    expect(inputOf(client, 'createSession')).toMatchObject({
+      firstMessage: 'plan this',
+      modeId: 'plan',
+    })
   })
 
   it('keeps the draft open with what was typed when the environment refuses the launch', async () => {
@@ -863,8 +863,8 @@ describe('the composer over the environment client', () => {
     await act(() => root.render(<MockEnvironmentApp client={client} />))
     await settle(client)
     await act(() =>
-      [...container.querySelectorAll<HTMLButtonElement>('[data-sidebar="header"] button')]
-        .find((node) => node.textContent?.includes('New agent'))!
+      container
+        .querySelector<HTMLButtonElement>('[data-sidebar="header"] button[aria-label="New agent"]')!
         .click(),
     )
     await settle(client)

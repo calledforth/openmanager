@@ -186,8 +186,6 @@ export function usePullRequestDetail(
   return { detail, loading, error }
 }
 
-export { requestOpenPullRequest, useOpenPullRequestRequests } from './open-request'
-
 /**
  * The session whose pull requests the open one shows. Links are kept on the
  * root session (a subagent's pull request belongs to the chat that started

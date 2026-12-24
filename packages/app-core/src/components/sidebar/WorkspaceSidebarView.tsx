@@ -73,6 +73,7 @@ import {
   type SidebarSession,
   type SidebarWorkspace,
 } from './sidebar-sessions'
+import { SidebarIconButton } from './SidebarIconButton'
 
 const SETTLED_PREVIEW_LIMIT = 10
 const SETTLED_PAGE_SIZE = 25
@@ -108,8 +109,6 @@ const cardBodyClass =
   'relative flex w-full min-w-0 flex-col gap-1 rounded-[10px] px-3 py-2.5 text-left'
 
 // Fluid rows take an icon component that maps their stroke to a Phosphor weight.
-const NewAgentIcon = phosphorIcon(NotePencilIcon)
-const AddProjectIcon = phosphorIcon(FolderPlusIcon)
 const ShowMoreIcon = phosphorIcon(CaretDownIcon)
 const ChildSessionIcon = phosphorIcon(GitBranchIcon)
 const OpenDraftIcon = phosphorIcon(ArrowUpRightIcon)
@@ -1179,7 +1178,7 @@ const MemoCookingShelf = memo(
 )
 
 /**
- * New agent and Add project. Its own memoized piece: server updates re-render
+ * New agent and New project, as icons in a row. Its own memoized piece: server updates re-render
  * the session list, and these two buttons (and their tooltips) have no part
  * in that. Only where a new agent would start changes them.
  */
@@ -1199,28 +1198,24 @@ function SidebarActions({
 }) {
   return (
     <SidebarHeader>
-      <SidebarMenu>
-        <SidebarMenuItem>
-          <SidebarMenuButton
-            icon={NewAgentIcon}
-            disabled={!newThreadTarget}
-            onClick={() => {
-              if (newThreadTarget) onCreateSession(newThreadTarget, newThreadEnvironmentId)
-            }}
-          >
-            New agent
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-        <SidebarMenuItem>
-          <SidebarMenuButton
-            icon={AddProjectIcon}
-            disabled={addWorkspaceDisabled}
-            onClick={onAddWorkspace}
-          >
-            Add project
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      </SidebarMenu>
+      <div className="flex items-center gap-0.5">
+        <SidebarIconButton
+          label="New agent"
+          disabled={!newThreadTarget}
+          onClick={() => {
+            if (newThreadTarget) onCreateSession(newThreadTarget, newThreadEnvironmentId)
+          }}
+        >
+          <NotePencilIcon size={24} aria-hidden />
+        </SidebarIconButton>
+        <SidebarIconButton
+          label="New project"
+          disabled={addWorkspaceDisabled}
+          onClick={onAddWorkspace}
+        >
+          <FolderPlusIcon size={24} aria-hidden />
+        </SidebarIconButton>
+      </div>
     </SidebarHeader>
   )
 }

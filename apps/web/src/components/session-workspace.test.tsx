@@ -405,7 +405,7 @@ describe('session workspace', () => {
       home: 'C:/work',
       folders: { 'C:/work': ['other'], 'C:/work/other': [] },
     })
-    await user.click(await screen.findByRole('button', { name: 'Add project' }))
+    await user.click(await screen.findByRole('button', { name: 'New project' }))
     const dialog = await screen.findByRole('dialog', { name: 'Add a project' })
     await waitFor(() => expect(screen.getByLabelText('Folder path')).toHaveValue('C:/work/'))
     await user.type(screen.getByLabelText('Folder path'), 'other')

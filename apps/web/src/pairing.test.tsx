@@ -133,7 +133,7 @@ function trackClients(seed?: (environmentId: string) => MockEnvironmentClient) {
  * The shell swaps in the connected layout once the saved environment's socket
  * is up, which remounts the page; a click before that lands on the old one.
  */
-const connectedShell = () => screen.findByRole('button', { name: 'Add project' })
+const connectedShell = () => screen.findByRole('button', { name: 'New project' })
 
 function stored() {
   return JSON.parse(localStorage.getItem(ENVIRONMENT_STORAGE_KEY) ?? '{}') as {

@@ -5,6 +5,7 @@ import {
 } from '@openmanager/app-core/providers/environment-client'
 import { useNavigate } from '@tanstack/react-router'
 import { ChatWorkspace } from '@openmanager/app-core/components/chat/ChatWorkspace'
+import type { PullRequestTarget } from '@openmanager/app-core/lib/pull-requests/navigation'
 import { isEnvironmentClientError, type EnvironmentState } from '@openmanager/environment-client'
 import { useAddressLookup, type AddressLookup } from '../providers/address-environment'
 import { useConnection } from '../providers/connection-provider'
@@ -16,14 +17,27 @@ const selectConnected = (state: EnvironmentState) => state.connection.phase === 
  * workspace renders; the `/sessions/$sessionId` route additionally opens the
  * session the URL names once the catalog knows it.
  */
-export function SessionWorkspace({ sessionId }: { sessionId?: string }) {
+export function SessionWorkspace({
+  sessionId,
+  pullRequest = null,
+}: {
+  sessionId?: string
+  /** One of the session's pull requests, shown over its conversation. */
+  pullRequest?: PullRequestTarget | null
+}) {
   const client = useEnvironmentClientOptional()
   const lookup = useAddressLookup()
   if (!client) return <SessionPlaceholder sessionId={sessionId} lookup={lookup} />
-  return <ConnectedSessionWorkspace sessionId={sessionId} />
+  return <ConnectedSessionWorkspace sessionId={sessionId} pullRequest={pullRequest} />
 }
 
-function ConnectedSessionWorkspace({ sessionId }: { sessionId?: string }) {
+function ConnectedSessionWorkspace({
+  sessionId,
+  pullRequest,
+}: {
+  sessionId?: string
+  pullRequest: PullRequestTarget | null
+}) {
   // Its commands, not the client: the same environment's client is handed over
   // under this page as it connects, and that is no reason to open the chat again.
   const { commands, setActiveSession } = useEnvironmentClientOptional()!
@@ -108,7 +122,7 @@ function ConnectedSessionWorkspace({ sessionId }: { sessionId?: string }) {
   if (sessionId && !known && (!connected || status === 'offline')) {
     return <SessionPlaceholder sessionId={sessionId} lookup={lookup} />
   }
-  return <ChatWorkspace connectionProblem={ui.kind !== 'ready'} />
+  return <ChatWorkspace connectionProblem={ui.kind !== 'ready'} pullRequest={pullRequest} />
 }
 
 /**
@@ -124,13 +138,7 @@ function mayBeOn(offline: readonly string[], several: boolean) {
   return `This session may be on ${names}, which ${offline.length > 1 ? 'are' : 'is'} offline.`
 }
 
-function SessionPlaceholder({
-  sessionId,
-  lookup,
-}: {
-  sessionId?: string
-  lookup: AddressLookup
-}) {
+function SessionPlaceholder({ sessionId, lookup }: { sessionId?: string; lookup: AddressLookup }) {
   // More than one saved: what the others have is in the sidebar right now.
   const several = useConnection().environments.length > 1
   return (
