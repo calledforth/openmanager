@@ -88,13 +88,7 @@ export function claudeModeListing(currentMode?: string, model?: ModelOption): Mo
  * tasks · ~2× usage vs Sonnet'}`. Both are carried through — the picker needs
  * the second one to tell "Opus" from "Opus 5", and to explain what the
  * `default` row currently resolves to. */
-export function claudeModelCatalog(
-  models: readonly ModelInfo[] | undefined,
-  /** The window a model with the choice starts on for this account, when the
-   * probe could measure it. Unknown falls back to 1M, the measured default on
-   * subscription accounts. */
-  defaultContextWindow?: ClaudeContextWindow,
-): ModelOption[] {
+export function claudeModelCatalog(models: readonly ModelInfo[] | undefined): ModelOption[] {
   return (models ?? []).map((model) => {
     const row: ModelOption = {
       id: model.value,
@@ -123,7 +117,8 @@ export function claudeModelCatalog(
         model: row,
         effort: undefined,
         fastMode: false,
-        contextWindow: defaultContextWindow,
+        contextChoice: claudeSupportsContextChoice(row),
+        contextWindow: undefined,
         outputStyle: undefined,
         outputStyles: [],
       }),
@@ -149,6 +144,11 @@ export function claudeModelCatalog(
  *
  * Fable 5.2, Sonnet 5.5 and Haiku 5.5 measured the same way on CLI 2.1.332,
  * 2026-12-02: 1M with no suffix, 200K under the switch.
+ *
+ * From CLI 2.1.334 on (rolling out by account) a model nobody asked a window
+ * of is still a 1M one but compacts at 400K, and reports 1M until its first
+ * turn is over (measured on 2.1.358, 2026-12-24). What keeps the whole 1M is
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
  *
  * Keyed by family and version as the CLI names them in ids and labels
  * (`claude-opus-5-5`, "Opus 5.5"). A model missing here gets no control: a
@@ -212,9 +212,18 @@ export function claudeSupportsContextChoice(model: ModelOption | undefined): boo
   return claudeContextWindow(model)?.choice === true
 }
 
-/** The window a token count is, as a context-window value. */
-export function claudeContextWindowOf(tokens: number): ClaudeContextWindow {
-  return tokens >= 1_000_000 ? CLAUDE_CONTEXT_WINDOW.extended : CLAUDE_CONTEXT_WINDOW.standard
+/** The choice a token count is, if it is one: Claude Code's own default, 400K,
+ * is neither. */
+function claudeContextWindowOf(tokens: number): ClaudeContextWindow | undefined {
+  if (tokens >= 1_000_000) return CLAUDE_CONTEXT_WINDOW.extended
+  return tokens === 200_000 ? CLAUDE_CONTEXT_WINDOW.standard : undefined
+}
+
+/** "400K", "1M". */
+function shortTokens(tokens: number): string {
+  return tokens >= 1_000_000
+    ? `${+(tokens / 1_000_000).toFixed(1)}M`
+    : `${Math.round(tokens / 1_000)}K`
 }
 
 /** The modes this *model* can actually run in.
@@ -285,9 +294,12 @@ export function claudeConfigOptions(args: {
   model: ModelOption | undefined
   effort: string | undefined
   fastMode: boolean
-  /** The window in force, when known. A model that offers the choice runs at
-   * 1M by default on the accounts measured, so that is what an unknown shows. */
+  /** Whether the model runs at 200K or 1M as the user picks. */
+  contextChoice: boolean
+  /** The window the user asked for, if they did. */
   contextWindow: ClaudeContextWindow | undefined
+  /** The size of the window in force, when known. */
+  contextTokens?: number | undefined
   outputStyle: string | undefined
   outputStyles: readonly string[]
 }): SessionConfigOption[] {
@@ -307,19 +319,31 @@ export function claudeConfigOptions(args: {
         ...(EFFORT_DETAIL[level] ? { description: EFFORT_DETAIL[level] } : {}),
       })),
     })
-  if (claudeSupportsContextChoice(args.model))
+  if (args.contextChoice) {
+    // Blank, like effort, when nobody asked: Claude Code's own window is
+    // neither choice, and marking one would claim a setting never sent. Blank
+    // too when the CLI is on another window than the one asked for.
+    const { contextWindow, contextTokens } = args
+    const inForce =
+      contextTokens === undefined || claudeContextWindowOf(contextTokens) === contextWindow
+    const current = (inForce && contextWindow) || ''
     options.push({
       type: 'select',
       id: CLAUDE_CONFIG.contextWindow,
       name: 'Context window',
       category: 'model_config',
-      description: 'How much of the conversation Claude keeps before compacting.',
-      currentValue: args.contextWindow ?? CLAUDE_CONTEXT_WINDOW.extended,
+      description: `How much of the conversation Claude keeps before compacting.${
+        current
+          ? ''
+          : ` Claude Code is using ${contextTokens ? shortTokens(contextTokens) : 'its own default'}.`
+      }`,
+      currentValue: current,
       options: [
         { value: CLAUDE_CONTEXT_WINDOW.standard, name: '200K', description: '200,000 tokens' },
         { value: CLAUDE_CONTEXT_WINDOW.extended, name: '1M', description: '1,000,000 tokens' },
       ],
     })
+  }
   if (args.model?.supportsFastMode)
     options.push({
       type: 'boolean',

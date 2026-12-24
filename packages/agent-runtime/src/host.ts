@@ -68,6 +68,15 @@ export type HostDeps = {
     providerId: ProviderId
     threadId: string
   }) => readonly SessionHistoryMessage[] | undefined
+  /** The subagent this thread reported under the provider's own id for it
+   * (`SubtaskUpdate.providerTaskId`), as the host filed it. A pull, read when
+   * the provider continues a subagent this process never saw start (Claude
+   * Code's `SendMessage` after a restart), so its report goes on under the
+   * `taskId` it had. Absent, or answering undefined, it is a new one. */
+  knownSubtask?: (args: {
+    threadId: string
+    providerTaskId: string
+  }) => { taskId: string; depth: number } | undefined
   /** Tools the host serves to every session as one MCP server (its own
    * actions, such as linking a pull request to the session). Absent, agents
    * get none. The probe runtimes never get them: a probe is no session. */

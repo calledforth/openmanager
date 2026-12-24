@@ -69,7 +69,7 @@ import {
   CLAUDE_DEFAULT_MODE,
   CLAUDE_DEFAULT_MODEL_ID,
   claudeConfigOptions,
-  claudeContextWindowOf,
+  claudeContextWindow,
   claudeModeListing,
   claudeModelCatalog,
   claudeModeId,
@@ -126,7 +126,7 @@ type PermissionProtocolResponse = {
 
 export type ClaudeSessionRuntimeDeps = {
   config: ClaudeProviderConfig
-  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools'>
+  host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'knownSubtask'>
   permissions: PermissionBroker
   interactions: InteractionBroker
   timeouts?: Partial<RuntimeTimeouts>
@@ -170,6 +170,8 @@ type ActiveTurn = {
   kind: 'user' | 'background' | 'steered'
   sessionId: string
   state: 'dispatched' | 'completing'
+  /** The user pressed Stop: calls that fail from here on were stopped too. */
+  stopped?: boolean
   settle: (error?: unknown) => void
   /** Resolves when this turn leaves the state machine, however it leaves. */
   done: Promise<void>
@@ -287,9 +289,9 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
   /** The window the user asked for, if they did. What decides whether a model
    * switch carries the `[1m]` suffix. */
   private requestedContextWindow: ClaudeContextWindow | undefined
-  /** The window the CLI says is in force, read back after every change. The
-   * two differ when nothing was asked: the account's default decides. */
-  private observedContextWindow: ClaudeContextWindow | undefined
+  /** The size of the window the CLI says is in force, read back after every
+   * change and every turn. With nothing asked, the CLI's default decides. */
+  private observedContextTokens: number | undefined
   private appliedModelId: string | undefined
   private appliedModeId: string | undefined
   /** Set when an `ExitPlanMode` review is approved, until the CLI reports the
@@ -308,7 +310,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
   private appliedAt: string | undefined
 
   private readonly config: ClaudeProviderConfig
-  private readonly host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools'>
+  private readonly host: Pick<HostDeps, 'log' | 'onSessionTitle' | 'agentTools' | 'knownSubtask'>
   private readonly permissions: PermissionBroker
   private readonly interactions: InteractionBroker
   private readonly timeouts: RuntimeTimeouts
@@ -354,6 +356,9 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
       route: () => this.route(),
       log: this.host.log,
       turnOpen: () => this.turn !== undefined,
+      turnStopped: () => this.turn?.stopped === true,
+      knownSubtask: (providerTaskId) =>
+        this.host.knownSubtask?.({ threadId: this.threadId, providerTaskId }),
       ...(this.config.subtasks ? { subtasks: this.config.subtasks } : {}),
     })
     this.exited = new Promise<SessionRuntimeExit>((resolve) => {
@@ -648,7 +653,6 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     })
     // After `noteApplied`, so the model is known and can gate what applies.
     await this.applyLaunchSettings(desiredValues)
-    await this.readContextWindow()
 
     this.emit(
       routeEvent(this.route(), undefined, 'lifecycle', 'process_spawned', {
@@ -1571,6 +1575,17 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
    * inventing the denominator. Polled once per completed turn rather than
    * streamed, because the number only meaningfully changes when a turn ends. */
   private async publishContextUsage(sessionId: string): Promise<void> {
+    const before = this.observedContextTokens
+    await this.readContextUsage(sessionId)
+    // The CLI settles on its default window in the first turn, not at launch.
+    if (this.observedContextTokens !== before && this.currentContextChoice())
+      this.publishConfigOptions(sessionId)
+  }
+
+  /** Ask the CLI for its context usage, noting the window in force; with a
+   * session to publish it on, the meter follows. Best-effort: a CLI that
+   * cannot say leaves the composer showing what was asked. */
+  private async readContextUsage(sessionId?: string): Promise<void> {
     const query = this.query
     if (!query) return
     try {
@@ -1583,7 +1598,8 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
       // Both halves or nothing: a meter with a zero denominator renders as
       // either 0% or NaN%, and both are worse than no meter.
       if (!usage || !usage.maxTokens) return
-      this.observedContextWindow = claudeContextWindowOf(usage.rawMaxTokens || usage.maxTokens)
+      this.observedContextTokens = usage.rawMaxTokens || usage.maxTokens
+      if (sessionId === undefined) return
       this.emit(
         routeEvent(this.route(), sessionId, 'session', 'usage_update', {
           used: usage.totalTokens,
@@ -1643,6 +1659,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     // loses that race (the SDK's own note on the interrupt receipt).
     await this.withdrawSteers()
     let receipt: unknown
+    if (turn) turn.stopped = true
     try {
       receipt = await withTimeout(
         query.interrupt(),
@@ -1650,6 +1667,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
         () => new RpcTimeoutError(this.providerId, 'interrupt', this.timeouts.controlRequestMs),
       )
     } catch (error) {
+      if (turn) turn.stopped = false
       this.emit(
         routeEvent(this.route(), sessionId, 'error', 'rpc_error', {
           source: 'interrupt',
@@ -1710,12 +1728,30 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     return this.modelCatalogValue.find((model) => model.id === id) ?? this.modelCatalogValue[0]
   }
 
+  /** Whether a model has both context windows. One the CLI did not list, as a
+   * typed id can be, goes by its own name: a 200K model given the 1M window
+   * would never compact in time. */
+  private hasContextChoice(modelId: string): boolean | undefined {
+    const row = this.modelCatalogValue.find((model) => model.id === modelId)
+    if (row) return claudeSupportsContextChoice(row)
+    return claudeContextWindow({ id: modelId, displayName: modelId })?.choice
+  }
+
+  private currentContextChoice(): boolean {
+    return (
+      this.hasContextChoice(this.appliedModelId ?? CLAUDE_DEFAULT_MODEL_ID) ??
+      claudeSupportsContextChoice(this.currentModel())
+    )
+  }
+
   private settingConfigOptions(): SessionConfigOption[] {
     return claudeConfigOptions({
       model: this.currentModel(),
       effort: this.appliedEffort,
       fastMode: this.appliedFastMode,
-      contextWindow: this.observedContextWindow ?? this.requestedContextWindow,
+      contextChoice: this.currentContextChoice(),
+      contextWindow: this.requestedContextWindow,
+      contextTokens: this.observedContextTokens,
       outputStyle: this.appliedOutputStyle,
       outputStyles: this.outputStylesValue,
     })
@@ -1725,30 +1761,10 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
    * asked for the 1M window on a model that has one. Without the suffix the
    * account's default decides, which is 1M on some plans and 200K on others. */
   private cliModelId(modelId: string): string {
-    const model = this.modelCatalogValue.find((row) => row.id === modelId)
     return this.requestedContextWindow === CLAUDE_CONTEXT_WINDOW.extended &&
-      claudeSupportsContextChoice(model)
+      this.hasContextChoice(modelId)
       ? `${modelId}[1m]`
       : modelId
-  }
-
-  /** Read the window in force back from the CLI. Best-effort: a CLI that
-   * cannot say leaves the last answer, and the composer shows what was asked. */
-  private async readContextWindow(): Promise<void> {
-    const query = this.query
-    if (!query) return
-    try {
-      const usage = await withTimeout(
-        query.getContextUsage(),
-        this.timeouts.controlRequestMs,
-        () =>
-          new RpcTimeoutError(this.providerId, 'getContextUsage', this.timeouts.controlRequestMs),
-      )
-      const tokens = usage?.rawMaxTokens || usage?.maxTokens
-      if (tokens) this.observedContextWindow = claudeContextWindowOf(tokens)
-    } catch {
-      // Cosmetic: the selection still says what was asked for.
-    }
   }
 
   /** Put the session on a 200K or 1M window, live.
@@ -1756,11 +1772,12 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
    * 200K has no model id: only `CLAUDE_CODE_DISABLE_1M_CONTEXT` holds a model
    * to it, and while that is set the CLI refuses a `[1m]` id outright, so the
    * suffix comes off first. 1M clears the switch, then asks by suffix, which
-   * is what gets 1M on an account whose default is 200K. */
-  private async applyContextWindow(window: ClaudeContextWindow): Promise<void> {
+   * is what gets 1M on an account whose default is 200K. The CLI compacts a 1M
+   * model at 400K unless told the window too; blank takes that back. */
+  private async applyContextWindow(window: ClaudeContextWindow, sessionId?: string): Promise<void> {
     const query = this.queryOrThrow()
     const modelId = this.appliedModelId ?? CLAUDE_DEFAULT_MODEL_ID
-    if (!claudeSupportsContextChoice(this.currentModel()))
+    if (!this.currentContextChoice())
       throw new Error(`${this.providerId} has no context window choice on this model`)
     const wasExtended = this.requestedContextWindow === CLAUDE_CONTEXT_WINDOW.extended
     try {
@@ -1771,17 +1788,21 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
           // writes must not put it back on a request nobody holds any more.
           this.requestedContextWindow = undefined
         }
-        await query.applyFlagSettings({ env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' } })
+        await query.applyFlagSettings({
+          env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '' },
+        })
       } else {
-        await query.applyFlagSettings({ env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '0' } })
+        await query.applyFlagSettings({
+          env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: '0', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '1000000' },
+        })
         await query.setModel(`${modelId}[1m]`)
       }
       this.requestedContextWindow = window
     } finally {
       // Whatever landed, the option reports the window the CLI is on now, not
       // the one asked for, so a half-done change never shows as done.
-      this.observedContextWindow = undefined
-      await this.readContextWindow()
+      this.observedContextTokens = undefined
+      await this.readContextUsage(sessionId)
     }
   }
 
@@ -1806,9 +1827,10 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     // composer a selection the session may have refused.
     this.noteApplied({ modelId })
     // Each model has its own default window, and the new one may have none to
-    // choose.
-    this.observedContextWindow = undefined
-    await this.readContextWindow()
+    // choose. Read back only where one was asked for: until a turn has run the
+    // CLI names 1M whatever its default turns out to be.
+    this.observedContextTokens = undefined
+    if (this.requestedContextWindow) await this.readContextUsage()
     // Catalog included for the same reason as `current_mode_update`: consumers
     // replace their listing wholesale, so a bare id blanks the picker.
     this.emit(
@@ -1900,10 +1922,11 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
       case CLAUDE_CONFIG.contextWindow: {
         if (!isClaudeContextWindow(value))
           throw new Error(`${this.providerId} has no "${String(value)}" context window`)
-        // Re-applied before every prompt, so an answer already in force costs
-        // nothing: a model switch per prompt would be the price otherwise.
-        if (value === this.requestedContextWindow && value === this.observedContextWindow) break
-        await this.applyContextWindow(value)
+        // Re-applied before every prompt, so one already asked for costs
+        // nothing, whatever window the CLI made of it: a model switch per
+        // prompt would be the price otherwise.
+        if (value === this.requestedContextWindow) break
+        await this.applyContextWindow(value, sessionId)
         break
       }
       default:
@@ -1957,7 +1980,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     // catalog that says whether this model has a choice only arrives with
     // `initialize`, and no turn has run yet, so switching now is free.
     const window = values[CLAUDE_CONFIG.contextWindow]
-    if (isClaudeContextWindow(window) && claudeSupportsContextChoice(model)) {
+    if (isClaudeContextWindow(window) && this.currentContextChoice()) {
       try {
         await this.applyContextWindow(window)
       } catch (error) {

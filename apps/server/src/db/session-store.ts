@@ -494,6 +494,29 @@ export function findSubagentByTask(
   )
 }
 
+/**
+ * The subagent a thread's runtime reported under the provider's own id for
+ * it: how a process that never saw it start finds it when the provider
+ * continues it (`HostDeps.knownSubtask`).
+ */
+export function findSubagentByProviderTask(
+  database: DatabaseSync,
+  threadId: string,
+  providerTaskId: string,
+): StoredSubagent | undefined {
+  return storedSubagent(
+    database
+      .prepare(
+        `SELECT record_json, subagents.thread_id, owner_session_id, task_id
+         FROM subagents
+         JOIN threads ON threads.session_id = subagents.owner_session_id
+         WHERE threads.thread_id = ? AND subagents.provider_task_id = ?
+         ORDER BY subagents.created_at DESC LIMIT 1`,
+      )
+      .get(threadId, providerTaskId) as SubagentRow | undefined,
+  )
+}
+
 export function getStoredSubagent(
   database: DatabaseSync,
   subagentId: string,

@@ -112,7 +112,9 @@ export function sessionConfigSummary(
     if (option.type === 'boolean') return option.currentValue ? [option.name] : []
     const selected = option.options.find((entry) => entry.value === option.currentValue)
     const normalized = option.currentValue.trim().toLowerCase()
-    if (normalized === 'false' || normalized === 'off' || normalized === 'none') return []
+    // Blank: nobody chose, and the provider uses its own.
+    if (!normalized || normalized === 'false' || normalized === 'off' || normalized === 'none')
+      return []
     if (normalized === 'true') return [option.name]
     return [selected?.name ?? option.currentValue]
   })

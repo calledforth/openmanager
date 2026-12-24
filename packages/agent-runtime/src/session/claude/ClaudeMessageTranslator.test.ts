@@ -3,17 +3,27 @@ import type { SubtaskUpdate } from '@agentpack/contract'
 import { describe, expect, it, vi } from 'vitest'
 import type { BackendEvent } from '../../backends/Backend.js'
 import { claude } from '../../providers/claude.js'
-import { ClaudeMessageTranslator } from './ClaudeMessageTranslator.js'
+import {
+  ClaudeMessageTranslator,
+  type ClaudeMessageTranslatorDeps,
+} from './ClaudeMessageTranslator.js'
 
 /** Drives the translator directly, without a process. Everything the runtime
  * does around it — turn binding, `prompt_completed`, `usage_update` — is
  * covered in `ClaudeSessionRuntime.test.ts`; this file is about the mapping. */
-function build(options: { subtasks?: boolean } = {}) {
+function build(
+  options: { subtasks?: boolean } & Pick<
+    ClaudeMessageTranslatorDeps,
+    'knownSubtask' | 'turnStopped'
+  > = {},
+) {
   const log = vi.fn()
   const translator = new ClaudeMessageTranslator({
     route: () => ({ threadId: 'thread-1', workspaceId: 'workspace-1' }),
     log,
     ...(options.subtasks && claude.subtasks ? { subtasks: claude.subtasks } : {}),
+    ...(options.knownSubtask ? { knownSubtask: options.knownSubtask } : {}),
+    ...(options.turnStopped ? { turnStopped: options.turnStopped } : {}),
   })
   const events: BackendEvent[] = []
   const feed = (message: unknown) => {
@@ -889,6 +899,49 @@ describe('ClaudeMessageTranslator subagents', () => {
     expect(translator.agentIdForSubtask('toolu_A')).toBe('agent00000000000a')
   })
 
+  it('continues a subagent an earlier process ran under the taskId the host has for it', () => {
+    const knownSubtask = vi.fn((agentId: string) =>
+      agentId === 'agent00000000000a' ? { taskId: 'toolu_A', depth: 2 } : undefined,
+    )
+    const { events, feed, translator } = build({ subtasks: true, knownSubtask })
+    feed(
+      taskStarted('agent00000000000a', 'toolu_send', {
+        prompt: 'Now the lexer too.',
+        is_backgrounded: true,
+      }),
+    )
+    expect(events).toHaveLength(1)
+    expect(events[0]?.data).toMatchObject({
+      taskId: 'toolu_A',
+      toolCallId: 'toolu_A',
+      status: 'running',
+      prompt: 'Now the lexer too.',
+      depth: 2,
+      background: true,
+    })
+    // Its card keeps the title it had, as when the same process continues it.
+    expect(events[0]?.data).not.toHaveProperty('title')
+    expect(translator.agentIdForSubtask('toolu_A')).toBe('agent00000000000a')
+
+    feed(assistant([{ type: 'text', text: 'The lexer is small.' }], 'toolu_A', 'uuid-r'))
+    expect(events.at(-1)).toMatchObject({ event: 'agent_message_chunk', subtaskId: 'toolu_A' })
+    feed(system('task_notification', { task_id: 'agent00000000000a', status: 'completed' }))
+    expect(subtasks(events).at(-1)?.data).toMatchObject({ taskId: 'toolu_A', status: 'completed' })
+    expect(knownSubtask).toHaveBeenCalledTimes(1)
+  })
+
+  it('files a continued subagent the host does not know, and its work, under the new call', () => {
+    const { events, feed } = build({ subtasks: true })
+    feed(taskStarted('agent00000000000a', 'toolu_send', { prompt: 'Now the lexer too.' }))
+    expect(events[0]?.data).toMatchObject({ taskId: 'toolu_send', title: 'Survey the parser' })
+    // Claude Code tags its work with the call that first started it.
+    feed({
+      ...assistant([{ type: 'text', text: 'The lexer is small.' }], 'toolu_A', 'uuid-r'),
+      agent_id: 'agent00000000000a',
+    })
+    expect(events.at(-1)?.subtaskId).toBe('toolu_send')
+  })
+
   it('keeps a background subagent running past its call, and after the turn', () => {
     const { events, feed } = build({ subtasks: true })
     spawn(feed, 0, 'toolu_A', { run_in_background: true })
@@ -965,6 +1018,24 @@ describe('ClaudeMessageTranslator subagents', () => {
     })
     feed(toolResult('toolu_A', 'interrupted', null, { isError: true }))
     expect(subtasks(events).at(-1)?.data).not.toHaveProperty('status')
+  })
+
+  it('takes a call rejected by Stop for a stopped subagent, and any other for a failed one', () => {
+    let stopped = false
+    const { events, feed } = build({ subtasks: true, turnStopped: () => stopped })
+    spawn(feed, 0, 'toolu_A')
+    feed(taskStarted('agent00000000000a', 'toolu_A'))
+    feed(toolResult('toolu_A', 'Agent terminated early', null, { isError: true }))
+    expect(subtasks(events).at(-1)?.data).toMatchObject({ status: 'failed', stoppable: false })
+
+    spawn(feed, 1, 'toolu_B')
+    feed(taskStarted('agent00000000000b', 'toolu_B'))
+    stopped = true
+    // The order Claude Code reports a stop in: the call first, then the task.
+    feed(toolResult('toolu_B', 'User rejected tool use', null, { isError: true }))
+    expect(subtasks(events).at(-1)?.data).toMatchObject({ status: 'cancelled', stoppable: false })
+    feed(system('task_updated', { task_id: 'agent00000000000b', patch: { status: 'killed' } }))
+    expect(subtasks(events).at(-1)?.data).toMatchObject({ status: 'cancelled' })
   })
 
   it('keeps a stopped subagent cancelled when its answer arrives afterwards', () => {

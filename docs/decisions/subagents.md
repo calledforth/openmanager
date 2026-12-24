@@ -27,7 +27,7 @@ The runtime picks a `taskId` that is stable for the subagent's whole life within
 
 | Provider | `taskId`                                                                                                   |
 | -------- | ---------------------------------------------------------------------------------------------------------- |
-| Claude   | the spawning `Agent` tool call id. Every frame of the subagent carries it as `parent_tool_use_id`, **including after a `SendMessage` revives it under a new tool call**, so it is known from the first frame and never changes. The runtime maps `task_*` frames (keyed by `agentId`) back to it, and keeps `agentId` as `providerTaskId` for `stopTask` and history. |
+| Claude   | the spawning `Agent` tool call id. Every frame of the subagent carries it as `parent_tool_use_id`, **including after a `SendMessage` revives it under a new tool call**, so it is known from the first frame and never changes. The runtime maps `task_*` frames (keyed by `agentId`) back to it, and keeps `agentId` as `providerTaskId` for `stopTask` and history. The server stores it with the record, and a process that never saw the subagent start (a restart, an idle reap) asks for it (`HostDeps.knownSubtask`) when a `SendMessage` continues one. |
 | Cursor   | `subagentSessionId`, joined to the parent call through `_meta.cursor.toolCallId` (later).                   |
 | OpenCode | the child `sessionId` (later).                                                                             |
 | Codex    | the child `threadId` (after Codex integration).                                                            |
@@ -50,7 +50,7 @@ Claude specifics: the query sets `forwardSubagentText: true` and `agentProgressS
 
 ## Persistence
 
-A child's events are stored as the child thread's own turns, messages and tool calls in the event log, so reload and replay come from our store even when the provider cannot replay (Cursor). A child turn opens when the subagent starts or is revived (`origin: 'delegated'`, its user message is the prompt the parent gave) and settles with the subagent. The parent's transcript keeps the `Agent` tool call as an ordinary tool call; clients show the card in its place by `toolCallId`. The guard that drops events for a turn that is not active applies to the child's turn, not the parent's, so a background subagent that outlives the parent turn keeps streaming into its own child. Filling a child from `getSubagentMessages` for history we never saw is left for later.
+A child's events are stored as the child thread's own turns, messages and tool calls in the event log, so reload and replay come from our store even when the provider cannot replay (Cursor). A child turn opens when the subagent starts or is revived (`origin: 'delegated'`, its user message is the prompt the parent gave, so a record reported while the call is still being written has a child with no turn until the prompt arrives) and settles with the subagent. The parent's transcript keeps the `Agent` tool call as an ordinary tool call; clients show the card in its place by `toolCallId`. The guard that drops events for a turn that is not active applies to the child's turn, not the parent's, so a background subagent that outlives the parent turn keeps streaming into its own child. Filling a child from `getSubagentMessages` for history we never saw is left for later.
 
 ## Permissions and questions
 

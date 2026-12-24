@@ -459,6 +459,8 @@ type SubagentEntry = {
   record: Subagent
   /** The child session holding its work, unless the user deleted it. */
   child?: ThreadRecord
+  /** Work that had no turn to go to was reported since its last one opened. */
+  dropping?: boolean
 }
 
 /**
@@ -726,6 +728,8 @@ export function createThreadService(
     movableProviders?: readonly string[]
     /** A move a session's agent asked for that could not be applied when its turn completed. */
     onMoveProblem?: (message: string, data: Record<string, unknown>) => void
+    /** Work of a subagent that could not be filed in its child. */
+    onSubagentProblem?: (message: string, data: Record<string, unknown>) => void
     /**
      * Tool calls the host wants to hear about when they end, by their input
      * (a shell command running `gh pr create`). Asked of every tool update
@@ -2644,9 +2648,17 @@ export function createThreadService(
   }
 
   /**
+   * Whether what a subagent was asked is still being written: Claude's agent
+   * streams the call after naming it. The child's turn waits for the prompt,
+   * its user message, which no later report could change.
+   */
+  const awaitingPrompt = (report: SubtaskUpdate) =>
+    report.status === 'pending' && !report.prompt?.trim()
+
+  /**
    * A delegated turn: begun by the parent agent, its user message what the
-   * parent asked. A runtime that has not said the prompt yet has said what
-   * the subagent is for, and that stands in for it.
+   * parent asked. A runtime that starts a subagent without saying the prompt
+   * has said what the subagent is for, and that stands in for it.
    */
   const delegatedTurn = (thread: Thread, asked: string, at: string) => {
     const turn: Turn = {
@@ -2771,6 +2783,22 @@ export function createThreadService(
     }
     child.detached = undefined
     child.runtimeSession = Promise.resolve(providerSessionId)
+  }
+
+  /**
+   * Keep the provider's own id for a subagent with its row, so a process that
+   * never saw it start knows it when the provider continues it. Host-private
+   * and not activity, like any identity's stamp.
+   */
+  const stampProviderTask = (entry: SubagentEntry, providerTaskId: string | undefined) => {
+    if (!providerTaskId || !options.database) return
+    try {
+      options.database
+        .prepare('UPDATE subagents SET provider_task_id = ? WHERE subagent_id = ?')
+        .run(providerTaskId, entry.record.subagentId)
+    } catch (error) {
+      options.onPersistenceError?.(error, 'subagent.updated')
+    }
   }
 
   /**
@@ -2933,9 +2961,10 @@ export function createThreadService(
       origin: 'native',
       promptable: record.promptable,
     }
-    const start = isSettledSubagentStatus(record.status)
-      ? undefined
-      : delegatedTurn(thread, report.prompt?.trim() ? report.prompt : record.title, at)
+    const start =
+      isSettledSubagentStatus(record.status) || awaitingPrompt(report)
+        ? undefined
+        : delegatedTurn(thread, report.prompt?.trim() ? report.prompt : record.title, at)
     try {
       // The row, its thread, the record that names it and its first turn are
       // one write, so neither a card without its child nor a child without
@@ -3008,18 +3037,21 @@ export function createThreadService(
         active.reasoningRunId = undefined
         closeOpenReasoning(filed.holder, active, at)
       }
+      if (filed) stampProviderTask(filed, update.providerTaskId)
       return filed
     }
     const before = entry.report
     entry.report = mergeReport(before, update)
+    if (update.providerTaskId !== before.providerTaskId)
+      stampProviderTask(entry, update.providerTaskId)
     const child = entry.child
     if (update.childSessionId && child?.detached) attachChildSession(child, update.childSessionId)
     const status = subagentStatusOf(entry.report.status) ?? 'running'
     const settled = isSettledSubagentStatus(status)
-    // Started again (revived), or its first turn could not be written: a
-    // person's turn in a child they can prompt holds it, and the subagent's
-    // work waits for its own turn.
-    if (child && !settled && !threadBusy(child)) {
+    // Its prompt arrived, it started again (revived), or its first turn could
+    // not be written: a person's turn in a child they can prompt holds it, and
+    // the subagent's work waits for its own turn.
+    if (child && !settled && !awaitingPrompt(entry.report) && !threadBusy(child)) {
       openDelegatedTurn(child, update.prompt?.trim() ? update.prompt : restate(entry, at).title, at)
     }
     if (child && update.title?.trim() && update.title !== before.title) {
@@ -3045,8 +3077,25 @@ export function createThreadService(
       subagentEntries.get(subagentKey(owner, taskId)) ??
       applySubtask(owner, { taskId }, event.timestamp)
     const child = entry?.child
-    const active = child?.activeTurn
-    if (!child || !active || active.turn.origin !== 'delegated') return
+    if (!entry || !child) return
+    // At work already: its runtime is not going to say the prompt first.
+    if (awaitingPrompt(entry.report) && !threadBusy(child)) {
+      openDelegatedTurn(child, entry.record.title, event.timestamp)
+    }
+    const active = child.activeTurn
+    if (active?.turn.origin !== 'delegated') {
+      if (!entry.dropping) {
+        options.onSubagentProblem?.('a subagent worked with no turn open to file it in', {
+          sessionId: child.session.sessionId,
+          subagentId: entry.record.subagentId,
+          status: entry.record.status,
+          event: event.event,
+        })
+      }
+      entry.dropping = true
+      return
+    }
+    entry.dropping = false
     projectRuntimeEvent(child, event, active)
   }
 
