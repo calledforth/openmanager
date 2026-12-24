@@ -44,6 +44,25 @@ describe('filters typed into the search', () => {
     expect(typed('-label:nope')).toEqual([1, 2, 3])
   })
 
+  it('take a repository by its short name or its full one', () => {
+    const { repository } = all[0]!.pr
+    expect(repository).toContain('/')
+    expect(typed(`repo:${repository}`)).toEqual([1, 2, 3])
+    expect(typed(`-repo:${repository}`)).toEqual([])
+    expect(typed(`repo:${repository.split('/')[1]}`)).toEqual([1, 2, 3])
+  })
+
+  it('find the same typed out as picked from the suggestions', () => {
+    const filters = [{ field: 'label', not: false, values: ['bug'] }] as Query['filters']
+    for (const [text, value, not] of [
+      ['label:good-first-issue', 'good first issue', false],
+      ['-label:docs', 'docs', true],
+    ] as const) {
+      const picked = toggleValue(query({ filters }), 'label', value, not)
+      expect(numbers(query({ filters, text }))).toEqual(numbers(picked))
+    }
+  })
+
   it('leave a word that only looks like one to the titles', () => {
     expect(typed('fix: cart')).toEqual([1])
   })

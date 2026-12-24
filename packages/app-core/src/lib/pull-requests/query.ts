@@ -223,14 +223,15 @@ const matches = (entry: Entry, filter: Filter) => {
 const oneWord = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, '-')
 
 /**
- * The search as a test. `checks:failing -label:docs` filters as its chips
- * would, by the value named or else every value holding what was typed; any
- * other word must be somewhere in the pull request.
+ * The query with what is typed read into it. `checks:failing -label:docs` joins
+ * the filters just as picking them would, by the value named or else every
+ * value holding what was typed; any other word must be somewhere in the pull
+ * request.
  */
-function readText(all: readonly Entry[], text: string): (entry: Entry) => boolean {
+function readText(all: readonly Entry[], query: Query): { filters: Filter[]; words: string[] } {
   const words: string[] = []
-  const filters: Filter[] = []
-  for (const word of text.toLowerCase().split(/\s+/)) {
+  let filters = query.filters
+  for (const word of query.text.toLowerCase().split(/\s+/)) {
     if (!word) continue
     const [, minus, name, typed] = /^(-?)(\w+):(.*)$/.exec(word) ?? []
     // `repo:` with nothing after it yet narrows nothing.
@@ -240,17 +241,22 @@ function readText(all: readonly Entry[], text: string): (entry: Entry) => boolea
       words.push(word)
       continue
     }
-    const values = [...new Set(all.flatMap((entry) => entry.values[field.id]))]
+    // Each value by the names it goes by: a repository also by its full one.
+    const names = all.flatMap((entry) => [
+      ...entry.values[field.id].map((value) => [oneWord(value), value] as const),
+      ...(field.id === 'repo' ? [[oneWord(entry.pr.repository), entry.repo] as const] : []),
+    ])
     const wanted = oneWord(typed)
-    const exact = values.filter((value) => oneWord(value) === wanted)
-    const found = exact.length ? exact : values.filter((value) => oneWord(value).includes(wanted))
+    const exact = names.filter(([called]) => called === wanted)
+    const found = exact.length ? exact : names.filter(([called]) => called.includes(wanted))
     // A value nothing has: `label:nope` finds nothing, `-label:nope` everything.
-    filters.push({ field: field.id, not: minus === '-', values: found.length ? found : [typed] })
+    const values = found.length ? [...new Set(found.map(([, value]) => value))] : [typed]
+    filters = mergeFilter(filters, { field: field.id, not: minus === '-', values })
   }
-  return (entry) =>
-    filters.every((filter) => matches(entry, filter)) &&
-    words.every((word) => entry.words.includes(word))
+  return { filters, words }
 }
+const says = (entry: Entry, words: readonly string[]) =>
+  words.every((word) => entry.words.includes(word))
 
 const SORT: Record<Sort, (pr: PullRequestListItem) => string | number> = {
   updated: (pr) => pr.updatedAt ?? '',
@@ -263,9 +269,9 @@ export function runQuery(
   query: Query,
 ): { groups: [string, Entry[]][]; flat: Entry[] } {
   const by = SORT[query.sort]
-  const says = readText(all, query.text)
+  const { filters, words } = readText(all, query)
   const hits = all
-    .filter((entry) => query.filters.every((f) => matches(entry, f)) && says(entry))
+    .filter((entry) => filters.every((f) => matches(entry, f)) && says(entry, words))
     .sort((a, b) => {
       const [left, right] = [by(a.pr), by(b.pr)]
       return left === right ? a.key.localeCompare(b.key) : left < right ? 1 : -1
@@ -288,9 +294,9 @@ export function runQuery(
 export function valuesOf(all: readonly Entry[], query: Query, id: FieldId): [string, number][] {
   const order = fieldOf(id).order ?? []
   const counts = new Map<string, number>()
-  const says = readText(all, query.text)
+  const { filters, words } = readText(all, query)
   for (const entry of all) {
-    const shown = query.filters.every((f) => f.field === id || matches(entry, f)) && says(entry)
+    const shown = filters.every((f) => f.field === id || matches(entry, f)) && says(entry, words)
     for (const value of entry.values[id]) {
       counts.set(value, (counts.get(value) ?? 0) + (shown ? 1 : 0))
     }
@@ -319,7 +325,7 @@ export function toggleValue(query: Query, field: FieldId, value: string, not?: b
 }
 
 /** `filters` with one more, joined to the one of its field and sense. */
-function mergeFilter(filters: readonly Filter[], added: Filter): Filter[] {
+function mergeFilter(filters: Filter[], added: Filter): Filter[] {
   const same = (filter: Filter) => filter.field === added.field && filter.not === added.not
   if (!filters.some(same)) return [...filters, added]
   return filters.map((filter) =>
