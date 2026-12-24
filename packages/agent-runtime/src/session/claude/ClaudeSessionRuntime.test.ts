@@ -1612,6 +1612,27 @@ describe('ClaudeSessionRuntime subagents', () => {
     expect(sdk.last.options.agentProgressSummaries).toBe(true)
   })
 
+  it('reports the subagent a stopped turn was waiting on as cancelled, not failed', async () => {
+    const { runtime, events, sdk } = build()
+    await runtime.start()
+    const turn = runtime.prompt({ prompt: { text: 'review it', blocks: [] } })
+    await vi.waitFor(() => expect(sdk.last.prompts).toHaveLength(1))
+    sdk.last.emitMessageStart()
+    sdk.last.emitToolStart(0, 'toolu_agent', 'Agent')
+    sdk.last.emitToolInput(0, JSON.stringify({ description: 'Review', prompt: 'Review.' }))
+    sdk.last.emitAgentStarted(AGENT, 'toolu_agent', {})
+    const cancelled = runtime.cancel()
+    await vi.waitFor(() => expect(sdk.last.interrupts).toBe(1))
+    sdk.last.emitToolResult('toolu_agent', 'User rejected tool use', true)
+    sdk.last.emitResult({ stopReason: 'abort' })
+    await turn
+    await cancelled
+
+    const statuses = subtaskUpdates(events).map((update) => update.status)
+    expect(statuses.at(-1)).toBe('cancelled')
+    expect(statuses).not.toContain('failed')
+  })
+
   it("files a background subagent's work in its own session after the turn ends", async () => {
     const { runtime, events, sdk } = build()
     await runtime.start()

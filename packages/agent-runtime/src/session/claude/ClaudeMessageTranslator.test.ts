@@ -12,7 +12,10 @@ import {
  * does around it — turn binding, `prompt_completed`, `usage_update` — is
  * covered in `ClaudeSessionRuntime.test.ts`; this file is about the mapping. */
 function build(
-  options: { subtasks?: boolean } & Pick<ClaudeMessageTranslatorDeps, 'knownSubtask'> = {},
+  options: { subtasks?: boolean } & Pick<
+    ClaudeMessageTranslatorDeps,
+    'knownSubtask' | 'turnStopped'
+  > = {},
 ) {
   const log = vi.fn()
   const translator = new ClaudeMessageTranslator({
@@ -20,6 +23,7 @@ function build(
     log,
     ...(options.subtasks && claude.subtasks ? { subtasks: claude.subtasks } : {}),
     ...(options.knownSubtask ? { knownSubtask: options.knownSubtask } : {}),
+    ...(options.turnStopped ? { turnStopped: options.turnStopped } : {}),
   })
   const events: BackendEvent[] = []
   const feed = (message: unknown) => {
@@ -1014,6 +1018,24 @@ describe('ClaudeMessageTranslator subagents', () => {
     })
     feed(toolResult('toolu_A', 'interrupted', null, { isError: true }))
     expect(subtasks(events).at(-1)?.data).not.toHaveProperty('status')
+  })
+
+  it('takes a call rejected by Stop for a stopped subagent, and any other for a failed one', () => {
+    let stopped = false
+    const { events, feed } = build({ subtasks: true, turnStopped: () => stopped })
+    spawn(feed, 0, 'toolu_A')
+    feed(taskStarted('agent00000000000a', 'toolu_A'))
+    feed(toolResult('toolu_A', 'Agent terminated early', null, { isError: true }))
+    expect(subtasks(events).at(-1)?.data).toMatchObject({ status: 'failed', stoppable: false })
+
+    spawn(feed, 1, 'toolu_B')
+    feed(taskStarted('agent00000000000b', 'toolu_B'))
+    stopped = true
+    // The order Claude Code reports a stop in: the call first, then the task.
+    feed(toolResult('toolu_B', 'User rejected tool use', null, { isError: true }))
+    expect(subtasks(events).at(-1)?.data).toMatchObject({ status: 'cancelled', stoppable: false })
+    feed(system('task_updated', { task_id: 'agent00000000000b', patch: { status: 'killed' } }))
+    expect(subtasks(events).at(-1)?.data).toMatchObject({ status: 'cancelled' })
   })
 
   it('keeps a stopped subagent cancelled when its answer arrives afterwards', () => {

@@ -170,6 +170,8 @@ type ActiveTurn = {
   kind: 'user' | 'background' | 'steered'
   sessionId: string
   state: 'dispatched' | 'completing'
+  /** The user pressed Stop: calls that fail from here on were stopped too. */
+  stopped?: boolean
   settle: (error?: unknown) => void
   /** Resolves when this turn leaves the state machine, however it leaves. */
   done: Promise<void>
@@ -354,6 +356,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
       route: () => this.route(),
       log: this.host.log,
       turnOpen: () => this.turn !== undefined,
+      turnStopped: () => this.turn?.stopped === true,
       knownSubtask: (providerTaskId) =>
         this.host.knownSubtask?.({ threadId: this.threadId, providerTaskId }),
       ...(this.config.subtasks ? { subtasks: this.config.subtasks } : {}),
@@ -1645,6 +1648,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
     // loses that race (the SDK's own note on the interrupt receipt).
     await this.withdrawSteers()
     let receipt: unknown
+    if (turn) turn.stopped = true
     try {
       receipt = await withTimeout(
         query.interrupt(),
@@ -1652,6 +1656,7 @@ export class ClaudeSessionRuntime implements ManagedSessionRuntime {
         () => new RpcTimeoutError(this.providerId, 'interrupt', this.timeouts.controlRequestMs),
       )
     } catch (error) {
+      if (turn) turn.stopped = false
       this.emit(
         routeEvent(this.route(), sessionId, 'error', 'rpc_error', {
           source: 'interrupt',

@@ -154,6 +154,8 @@ export type ClaudeMessageTranslatorDeps = {
   subtasks?: SubtaskAdapter
   /** Whether a turn is open. Absent means one always is. */
   turnOpen?: () => boolean
+  /** Whether somebody stopped the open turn. Absent means nobody ever does. */
+  turnStopped?: () => boolean
   /** The subagent the host filed under Claude Code's `agentId`, asked when a
    * task frame names one this translator never saw (`HostDeps.knownSubtask`). */
   knownSubtask?: (agentId: string) => { taskId: string; depth: number } | undefined
@@ -199,6 +201,7 @@ export class ClaudeMessageTranslator {
   private readonly log: Pick<HostDeps, 'log'>['log']
   private readonly subtasks: SubtaskAdapter | undefined
   private readonly turnOpen: () => boolean
+  private readonly turnStopped: () => boolean
   private readonly knownSubtask: NonNullable<ClaudeMessageTranslatorDeps['knownSubtask']>
 
   // -- message-scoped ------------------------------------------------------
@@ -246,6 +249,7 @@ export class ClaudeMessageTranslator {
     this.log = deps.log
     this.subtasks = deps.subtasks
     this.turnOpen = deps.turnOpen ?? (() => true)
+    this.turnStopped = deps.turnStopped ?? (() => false)
     this.knownSubtask = deps.knownSubtask ?? (() => undefined)
   }
 
@@ -1241,7 +1245,10 @@ export class ClaudeMessageTranslator {
     if (record.background || record.settled) return withoutStatus(update)
     if (update.status && SETTLED.has(update.status)) {
       record.settled = true
-      return { ...update, stoppable: false }
+      // Stop rejects the call a foreground subagent runs in before the task
+      // itself says it was killed, and the first end is the one a run keeps.
+      const stopped = update.status === 'failed' && this.turnStopped()
+      return { ...update, ...(stopped ? { status: 'cancelled' } : {}), stoppable: false }
     }
     return update
   }
