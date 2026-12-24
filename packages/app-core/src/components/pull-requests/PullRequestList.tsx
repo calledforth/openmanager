@@ -20,6 +20,7 @@ import {
   NO_AGENT,
   VIEWS,
   fieldOf,
+  flipFilter,
   readLastWord,
   runQuery,
   sameQuery,
@@ -399,8 +400,15 @@ function valueIcon(field: FieldId, value: string, all: readonly Entry[]): ReactN
   return undefined
 }
 
-const valueItems = (all: readonly Entry[], query: Query, field: FieldId): PickItem[] => {
-  const picked = query.filters.find((filter) => filter.field === field)?.values ?? []
+const pickedOf = (query: Query, field: FieldId) =>
+  query.filters.flatMap((filter) => (filter.field === field ? filter.values : []))
+
+const valueItems = (
+  all: readonly Entry[],
+  query: Query,
+  field: FieldId,
+  picked = pickedOf(query, field),
+): PickItem[] => {
   return valuesOf(all, query, field).map(([value, count]) => ({
     id: value,
     label: value,
@@ -438,7 +446,7 @@ function Repos({ all, query }: FilterProps) {
                 onClick={() =>
                   setQuery({
                     ...query,
-                    filters: query.filters.filter((filter) => filter !== picked),
+                    filters: query.filters.filter((filter) => filter.field !== 'repo'),
                   })
                 }
               >
@@ -575,7 +583,7 @@ function AddFilter({ all, query }: FilterProps) {
         words: valuesOf(all, query, item.id)
           .map(([value]) => value)
           .join(' '),
-        meta: query.filters.find((filter) => filter.field === item.id)?.values.length,
+        meta: pickedOf(query, item.id).length || undefined,
       }))
   return (
     <PickMenu
@@ -695,19 +703,18 @@ function Chips({
 }) {
   const [naming, setNaming] = useState<string | null>(null)
   if (!changed && !saved) return null
-  const swap = (filter: Filter, next: Filter | null) =>
-    setQuery({
-      ...query,
-      filters: query.filters.flatMap((item) => (item === filter ? (next ? [next] : []) : [item])),
-    })
+  const remove = (filter: Filter) =>
+    setQuery({ ...query, filters: query.filters.filter((item) => item !== filter) })
   const part = cn('h-6 cursor-pointer px-1.5 hover:bg-hover hover:text-[var(--basis-text)]', FOCUS)
   return (
     <div className="flex flex-wrap items-center gap-1 px-1 pt-2">
       {query.filters.map((filter) => {
         const field = fieldOf(filter.field)
+        // A field may have an "is" and an "is not"; turning one round keeps its chip.
+        const second = query.filters.find((item) => item.field === filter.field) !== filter
         return (
           <span
-            key={filter.field}
+            key={second ? `${filter.field} 2` : filter.field}
             className={cn(
               'flex h-6 max-w-full min-w-0 items-center overflow-hidden rounded-md bg-hover',
               MUTED,
@@ -717,7 +724,7 @@ function Chips({
             <button
               type="button"
               title="Switch between is and is not"
-              onClick={() => swap(filter, { ...filter, not: !filter.not })}
+              onClick={() => setQuery(flipFilter(query, filter))}
               className={cn(part, 'shrink-0')}
             >
               <span className="text-ui-xs">{filter.not ? 'is not' : 'is'}</span>
@@ -739,15 +746,15 @@ function Chips({
                   multi
                   label={field.label}
                   search={field.label}
-                  items={valueItems(all, query, filter.field)}
-                  onPick={(value) => setQuery(toggleValue(query, filter.field, value))}
+                  items={valueItems(all, query, filter.field, filter.values)}
+                  onPick={(value) => setQuery(toggleValue(query, filter.field, value, filter.not))}
                 />
               )}
             </PickMenu>
             <button
               type="button"
               aria-label={`Remove ${field.label} filter`}
-              onClick={() => swap(filter, null)}
+              onClick={() => remove(filter)}
               className={cn(part, 'shrink-0')}
             >
               <XIcon size={9} aria-hidden />

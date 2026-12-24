@@ -248,7 +248,8 @@ export function UsageVerdict({
       </p>
     )
   }
-  return windows.some(({ pace }) => pace) ? (
+  // Only where every one of them can be told: one that cannot may be the first to go.
+  return windows.length > 0 && windows.every(({ pace }) => pace !== null && pace.spare !== null) ? (
     <p className={cn(line, MUTED)}>At this pace every limit lasts until it resets.</p>
   ) : null
 }

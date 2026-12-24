@@ -138,7 +138,8 @@ function fakeGitHub(pr: () => Record<string, unknown> = () => pullRequest()) {
             viewer: { login: 'sam' },
             repository: {
               ...REPOSITORY,
-              nameWithOwner: `acme/${String(variables.name)}`,
+              nameWithOwner:
+                variables.name === 'old' ? 'acme/app' : `acme/${String(variables.name)}`,
               open: {
                 pageInfo: more ? { hasNextPage: true, endCursor: 'c1' } : { hasNextPage: false },
                 nodes: [variables.after ? { ...pr(), number: 8 } : pr()],
@@ -393,6 +394,34 @@ describe('pull_request.view', () => {
       })
       expect(answer.error?.code).toBe('not_found')
     }
+  })
+
+  it('opens a renamed repository by its new name, with the chats that link the old one', async () => {
+    const { ask, act, database, refreshLinked } = await setup(fakeGitHub(), [
+      { repository: 'acme/old', workspaceIds: ['w1'] },
+    ])
+    database.exec(`
+      INSERT INTO workspaces (workspace_id, name, path, created_at, updated_at)
+      VALUES ('w1', 'app', '/app', 1, 1);
+      INSERT INTO sessions (session_id, workspace_id, provider_id, status, created_at, updated_at)
+      VALUES ('s1', 'w1', 'claude', 'idle', 1, 1);
+      INSERT INTO session_pull_requests
+        (session_id, repository, number, url, linked_at, source, summary_json)
+      VALUES ('s1', 'acme/old', 7, 'https://github.com/acme/old/pull/7', 1, 'tool', '{}');
+    `)
+    // By its address, before any list has told the new name.
+    const { payload } = await ask('pull_request.view', { repository: 'acme/app', number: 7 })
+    expect(payload.pullRequest).toMatchObject({
+      repository: 'acme/app',
+      sessions: [{ sessionId: 's1' }],
+    })
+    const list = await ask('pull_request.list', {})
+    expect(list.payload.pullRequests[0].sessions).toHaveLength(1)
+    expect((await act({ type: 'ready' })).type).toBe('response')
+    expect(refreshLinked).toHaveBeenCalledWith([
+      expect.objectContaining({ repository: 'acme/app' }),
+      expect.objectContaining({ repository: 'acme/old' }),
+    ])
   })
 
   it('leaves out a diff too large to send, never the file', () => {

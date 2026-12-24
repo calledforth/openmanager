@@ -219,13 +219,38 @@ const matches = (entry: Entry, filter: Filter) => {
   const hit = entry.values[filter.field].some((value) => filter.values.includes(value))
   return filter.not ? !hit : hit
 }
-/** Every word must be somewhere; a half-typed `repo:` is not a word yet. */
-const says = (entry: Entry, text: string) =>
-  text
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((word) => word && !/^-?\w+:/.test(word))
-    .every((word) => entry.words.includes(word))
+/** "Needs you" as it can be typed in one word: `needs-you`. */
+const oneWord = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, '-')
+
+/**
+ * The search as a test. `checks:failing -label:docs` filters as its chips
+ * would, by the value named or else every value holding what was typed; any
+ * other word must be somewhere in the pull request.
+ */
+function readText(all: readonly Entry[], text: string): (entry: Entry) => boolean {
+  const words: string[] = []
+  const filters: Filter[] = []
+  for (const word of text.toLowerCase().split(/\s+/)) {
+    if (!word) continue
+    const [, minus, name, typed] = /^(-?)(\w+):(.*)$/.exec(word) ?? []
+    // `repo:` with nothing after it yet narrows nothing.
+    if (name && !typed && FIELDS.some((item) => item.id.startsWith(name))) continue
+    const field = FIELDS.find((item) => item.id === name)
+    if (!field || !typed) {
+      words.push(word)
+      continue
+    }
+    const values = [...new Set(all.flatMap((entry) => entry.values[field.id]))]
+    const wanted = oneWord(typed)
+    const exact = values.filter((value) => oneWord(value) === wanted)
+    const found = exact.length ? exact : values.filter((value) => oneWord(value).includes(wanted))
+    // A value nothing has: `label:nope` finds nothing, `-label:nope` everything.
+    filters.push({ field: field.id, not: minus === '-', values: found.length ? found : [typed] })
+  }
+  return (entry) =>
+    filters.every((filter) => matches(entry, filter)) &&
+    words.every((word) => entry.words.includes(word))
+}
 
 const SORT: Record<Sort, (pr: PullRequestListItem) => string | number> = {
   updated: (pr) => pr.updatedAt ?? '',
@@ -238,8 +263,9 @@ export function runQuery(
   query: Query,
 ): { groups: [string, Entry[]][]; flat: Entry[] } {
   const by = SORT[query.sort]
+  const says = readText(all, query.text)
   const hits = all
-    .filter((entry) => query.filters.every((f) => matches(entry, f)) && says(entry, query.text))
+    .filter((entry) => query.filters.every((f) => matches(entry, f)) && says(entry))
     .sort((a, b) => {
       const [left, right] = [by(a.pr), by(b.pr)]
       return left === right ? a.key.localeCompare(b.key) : left < right ? 1 : -1
@@ -262,9 +288,9 @@ export function runQuery(
 export function valuesOf(all: readonly Entry[], query: Query, id: FieldId): [string, number][] {
   const order = fieldOf(id).order ?? []
   const counts = new Map<string, number>()
+  const says = readText(all, query.text)
   for (const entry of all) {
-    const shown =
-      query.filters.every((f) => f.field === id || matches(entry, f)) && says(entry, query.text)
+    const shown = query.filters.every((f) => f.field === id || matches(entry, f)) && says(entry)
     for (const value of entry.values[id]) {
       counts.set(value, (counts.get(value) ?? 0) + (shown ? 1 : 0))
     }
@@ -276,18 +302,43 @@ export function valuesOf(all: readonly Entry[], query: Query, id: FieldId): [str
   return [...counts].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b) || a.localeCompare(b))
 }
 
-/** Adds one value to a field's filter, or takes it out. */
-export function toggleValue(query: Query, field: FieldId, value: string, not = false): Query {
-  const held = query.filters.find((filter) => filter.field === field)
-  if (!held) return { ...query, filters: [...query.filters, { field, not, values: [value] }] }
-  const values = held.values.includes(value)
-    ? held.values.filter((item) => item !== value)
-    : [...held.values, value]
+/**
+ * Adds one value to a field's filter, or takes it out. A field has at most one
+ * "is" and one "is not"; without `not`, the value goes to the one it has.
+ */
+export function toggleValue(query: Query, field: FieldId, value: string, not?: boolean): Query {
+  const holder = query.filters.find((f) => f.field === field && f.values.includes(value))
+  const without = query.filters.flatMap((filter) => {
+    if (filter !== holder) return [filter]
+    const values = filter.values.filter((item) => item !== value)
+    return values.length ? [{ ...filter, values }] : []
+  })
+  if (holder && (not === undefined || holder.not === not)) return { ...query, filters: without }
+  const sense = not ?? without.find((filter) => filter.field === field)?.not ?? false
+  return { ...query, filters: mergeFilter(without, { field, not: sense, values: [value] }) }
+}
+
+/** `filters` with one more, joined to the one of its field and sense. */
+function mergeFilter(filters: readonly Filter[], added: Filter): Filter[] {
+  const same = (filter: Filter) => filter.field === added.field && filter.not === added.not
+  if (!filters.some(same)) return [...filters, added]
+  return filters.map((filter) =>
+    same(filter)
+      ? { ...filter, values: [...new Set([...filter.values, ...added.values])] }
+      : filter,
+  )
+}
+
+/** Turns "is" into "is not" and back. */
+export function flipFilter(query: Query, filter: Filter): Query {
+  const flipped = { ...filter, not: !filter.not }
+  const others = query.filters.filter((item) => item !== filter)
+  const joins = others.some((item) => item.field === filter.field && item.not === flipped.not)
   return {
     ...query,
-    filters: query.filters.flatMap((filter) =>
-      filter !== held ? [filter] : values.length ? [{ ...held, values, not: not || held.not }] : [],
-    ),
+    filters: joins
+      ? mergeFilter(others, flipped)
+      : query.filters.map((item) => (item === filter ? flipped : item)),
   }
 }
 
@@ -310,7 +361,7 @@ export function readLastWord(text: string) {
 
 /** Filters the words being typed may mean. */
 export function suggest(all: readonly Entry[], query: Query, max = 8) {
-  const { field, word } = readLastWord(query.text)
+  const { before, field, word } = readLastWord(query.text)
   if (!field && word.length < 2) return []
   const named = (label: string, by: string) => label.toLowerCase().startsWith(by)
   const fields = field
@@ -318,7 +369,7 @@ export function suggest(all: readonly Entry[], query: Query, max = 8) {
     : FIELDS
   return fields
     .flatMap((item) =>
-      valuesOf(all, { ...query, text: '' }, item.id)
+      valuesOf(all, { ...query, text: before }, item.id)
         .filter(
           ([value]) => value.toLowerCase().includes(word) || (!field && named(item.label, word)),
         )

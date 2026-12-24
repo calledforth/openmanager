@@ -49,6 +49,8 @@ export function PickList({
     box.current?.querySelector('[data-on]')?.scrollIntoView?.({ block: 'nearest' })
   }, [on])
   const onKeyDown = (event: KeyboardEvent) => {
+    // Enter on the footer's button is that button's.
+    if ((event.target as HTMLElement).closest('button')) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1

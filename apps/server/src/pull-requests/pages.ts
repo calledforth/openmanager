@@ -94,6 +94,14 @@ export function createPullRequestPages(deps: PullRequestPagesDeps) {
     return [...own, ...linked]
   }
 
+  // A renamed repository answers to its new name while the remotes and links
+  // here still say the old one: old name, in lower case, to GitHub's name.
+  const renamed = new Map<string, string>()
+  const learnName = (asked: string, answered: string) => {
+    if (asked.toLowerCase() !== answered.toLowerCase()) renamed.set(asked.toLowerCase(), answered)
+  }
+  const nameNow = (repository: string) => renamed.get(repository.toLowerCase()) ?? repository
+
   type SessionRow = {
     repository: string
     number: number
@@ -106,7 +114,7 @@ export function createPullRequestPages(deps: PullRequestPagesDeps) {
     deps.flush()
     const all = new Map<string, PullRequestSession[]>()
     for (const row of q.sessions.all() as SessionRow[]) {
-      const key = keyOf(row.repository, row.number)
+      const key = keyOf(nameNow(row.repository), row.number)
       const sessions = all.get(key) ?? []
       if (sessions.length < 50) {
         sessions.push({
@@ -146,6 +154,7 @@ export function createPullRequestPages(deps: PullRequestPagesDeps) {
           viewer,
         }
       }
+      learnName(entry.repository, repository)
       const open = nodes(read.open)
       let page = obj(obj(read.open).pageInfo)
       for (let pages = 1; pages < LIST_PAGES_MAX && page.hasNextPage === true; pages++) {
@@ -231,8 +240,15 @@ export function createPullRequestPages(deps: PullRequestPagesDeps) {
 
   // ------------------------------------------------------------- the page
 
-  const mayRead = async (repository: string) =>
-    (await covered()).some((entry) => entry.repository.toLowerCase() === repository.toLowerCase())
+  const mayRead = async (repository: string) => {
+    const wanted = repository.toLowerCase()
+    const isNewName = () => [...renamed.values()].some((name) => name.toLowerCase() === wanted)
+    if (isNewName()) return true
+    if ((await covered()).some((entry) => entry.repository.toLowerCase() === wanted)) return true
+    // Maybe the new name of one of them, which reading them all tells.
+    await listNow()
+    return isNewName()
+  }
 
   const readView = async (repository: string, number: number): Promise<PullRequestViewResult> => {
     const [owner, name] = repository.split('/') as [string, string]
@@ -266,6 +282,7 @@ export function createPullRequestPages(deps: PullRequestPagesDeps) {
           : {}
       const view = viewOf({ data, files, base: beside })
       if (!view) return { pullRequest: null, problem: 'not_found' }
+      learnName(repository, view.repository)
       const pullRequest: PullRequestView = {
         ...view,
         sessions: readSessions()(view.repository, view.number),
@@ -417,10 +434,21 @@ export function createPullRequestPages(deps: PullRequestPagesDeps) {
     deps.log('info', 'a pull request action was taken', what)
     list = undefined
     const { pullRequest } = await readView(repository, number)
+    // Chats may link it by a name the repository had before.
+    const names = [
+      repository,
+      ...[...renamed].flatMap(([old, name]) =>
+        name.toLowerCase() === repository.toLowerCase() ? [old] : [],
+      ),
+    ]
     void deps
-      .refreshLinked([
-        { repository, number, url: `https://github.com/${repository}/pull/${number}` },
-      ])
+      .refreshLinked(
+        names.map((name) => ({
+          repository: name,
+          number,
+          url: `https://github.com/${name}/pull/${number}`,
+        })),
+      )
       .catch(() => undefined)
     return PullRequestResponseSchemas[PULL_REQUEST_ACT_CAPABILITY].parse({
       type: 'response',
