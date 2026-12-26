@@ -38,6 +38,8 @@ export interface TranscriptVideo {
 
 /** Grants a mounted player renews before it counts the video as broken. */
 const MAX_RETRIES = 3
+/** If playback was active within this window before an error, resume playing on renewal. */
+const RECENTLY_PLAYING_MS = 2_000
 
 /** A card is no wider than this, as an image card is not. */
 const CARD_MAX_WIDTH = 360
@@ -121,11 +123,15 @@ export const VideoPart = memo(
     })
 
     // Only request a stream grant on mount if we still need the poster/metadata
-    // OR the user has activated playback (or a warm player already exists).
+    // OR the user has activated playback without an already-warm player.
     // Previously visited cards with poster + metadata on disk make ZERO network
-    // calls until the user taps Play.
+    // calls until Play is tapped; warm players keep their working URL across reconnects
+    // until an actual error triggers `retry()`.
+    const [renewalCount, setRenewalCount] = useState(0)
     const needsGrant =
-      activated || !posterUri || (cachedMetaOnDisk?.width === undefined && ratio === DEFAULT_RATIO)
+      (activated && (warmEntry === undefined || renewalCount > 0)) ||
+      !posterUri ||
+      (cachedMetaOnDisk?.width === undefined && ratio === DEFAULT_RATIO)
     const stream = useArtifactStream(video.artifact, { enabled: needsGrant })
     const { retry } = stream
 
@@ -181,24 +187,70 @@ export const VideoPart = memo(
 
     // Auto-play only when the user explicitly tapped Play on an idle card.
     const autoPlayRequested = useRef(false)
-    const resumeAt = useRef<number | null>(null)
+    const resumeAt = useRef<{ time: number; play: boolean } | null>(null)
     const retrying = useRef(false)
     const retries = useRef(0)
 
     const onPressPlay = useCallback(() => {
       tap()
+      if (poolKey) videoPlayerPool.markPlayIntent(poolKey)
       autoPlayRequested.current = true
       setActivated(true)
-    }, [])
+    }, [poolKey])
+
+    // Keep an already-warm player's URL across reconnects unless a renewal was explicitly requested.
+    const currentWarm = videoPlayerPool.peek(poolKey)
+    const effectiveUrl =
+      renewalCount > 0 || !currentWarm ? (stream.url ?? currentWarm?.url) : currentWarm.url
 
     // Acquire or re-attach a pooled native player once activated and a stream URL is ready.
-    const effectiveUrl = stream.url ?? videoPlayerPool.peek(poolKey)?.url
     useEffect(() => {
       if (!activated || !effectiveUrl || !sessionId || !artifactId || unplayable) return
-      const { entry: acquired, reused } = videoPlayerPool.acquire(
-        { environmentId, sessionId, artifactId },
-        effectiveUrl,
-      )
+
+      let disposed = false
+      const handleError = (acquired: PooledVideoEntry) => {
+        if (disposed) return
+        if (retrying.current || retries.current >= MAX_RETRIES) {
+          videoPlayerPool.release(acquired.key)
+          setEntry(null)
+          setUnplayable(true)
+          return
+        }
+        retrying.current = true
+        retries.current += 1
+        let time = acquired.lastTime
+        try {
+          const live = acquired.player.currentTime
+          if (Number.isFinite(live) && live > 0) time = live
+        } catch {
+          // Fall back to cached lastTime.
+        }
+        const wasPlaying =
+          acquired.lastPlaying ||
+          acquired.player.playing ||
+          autoPlayRequested.current ||
+          Date.now() - acquired.lastPlayingAt < RECENTLY_PLAYING_MS
+        resumeAt.current = { time, play: wasPlaying }
+        setRenewalCount((count) => count + 1)
+        retry()
+      }
+
+      const {
+        entry: acquired,
+        reused,
+        replaced,
+      } = videoPlayerPool.acquire({ environmentId, sessionId, artifactId }, effectiveUrl, {
+        onEvict: () => {
+          if (disposed) return
+          autoPlayRequested.current = false
+          setEntry(null)
+          setActivated(false)
+        },
+        onReplaceError: () => {
+          const live = videoPlayerPool.peek(poolKey)
+          if (live) handleError(live)
+        },
+      })
       setEntry(acquired)
       setFirstFrameRendered(acquired.hasRenderedFirstFrame)
 
@@ -206,31 +258,42 @@ export const VideoPart = memo(
       let releasePosterHold: (() => void) | undefined
 
       const applyResume = () => {
+        const pendingResume = resumeAt.current
         const remembered = playbackMemory.peek({ sessionId, artifactId })
-        const time = resumeAt.current ?? remembered?.time ?? null
+        const time = pendingResume?.time ?? remembered?.time ?? null
+        const shouldPlay =
+          pendingResume?.play ??
+          ((autoPlayRequested.current && videoPlayerPool.isLatestPlayIntent(acquired.key)) ||
+            Boolean(remembered?.playing))
         resumeAt.current = null
+        autoPlayRequested.current = false
         if (remembered) playbackMemory.clear({ sessionId, artifactId })
-        if (time !== null && Math.abs(acquired.lastTime - time) > 0.25) {
-          player.currentTime = time
-          acquired.lastTime = time
+
+        if (time !== null && time > 0) {
+          // Always seek on grant renewal (new source starts at 0) or when offset differs.
+          let current = 0
+          try {
+            current = Number.isFinite(player.currentTime) ? player.currentTime : 0
+          } catch {
+            current = 0
+          }
+          if (pendingResume !== null || Math.abs(current - time) > 0.25) {
+            player.currentTime = time
+            acquired.lastTime = time
+          }
         }
-        if (autoPlayRequested.current || remembered?.playing) {
-          autoPlayRequested.current = false
+        if (shouldPlay) {
           videoPlayerPool.pauseOthers(acquired.key)
           player.play()
         }
       }
 
-      // If this is a freshly tapped card (or warm player resumed via tap), kick off play.
-      if (reused && autoPlayRequested.current) {
-        autoPlayRequested.current = false
+      // Kick off immediate playback on cold tap or warm-resume tap (never while `replaceAsync`
+      // is mid-flight, where `sourceLoad` -> `applyResume` handles seeking & resuming).
+      if (!replaced && autoPlayRequested.current && videoPlayerPool.isLatestPlayIntent(acquired.key)) {
         videoPlayerPool.pauseOthers(acquired.key)
         player.play()
-      } else if (!reused && autoPlayRequested.current) {
-        // Queue play right away so ExoPlayer/AVPlayer begins streaming & plays
-        // as soon as the initial buffer threshold is satisfied.
-        videoPlayerPool.pauseOthers(acquired.key)
-        player.play()
+        if (reused) autoPlayRequested.current = false
       }
 
       const loaded = player.addListener('sourceLoad', (event) => {
@@ -261,7 +324,12 @@ export const VideoPart = memo(
       const playing = player.addListener('playingChange', (event) => {
         acquired.lastPlaying = event.isPlaying
         if (event.isPlaying) {
+          acquired.lastPlayingAt = Date.now()
           acquired.ended = false
+          // Fallback in case `onFirstFrameRender` does not re-emit after `replaceAsync` on iOS.
+          acquired.hasRenderedFirstFrame = true
+          setFirstFrameRendered(true)
+          videoPlayerPool.markPlayIntent(acquired.key)
           videoPlayerPool.pauseOthers(acquired.key)
           releasePosterHold ??= holdVideoPosterDownloads()
         } else {
@@ -281,36 +349,45 @@ export const VideoPart = memo(
         if (event.status === 'readyToPlay') {
           retrying.current = false
           setBuffering(false)
+          if (replaced) {
+            acquired.hasRenderedFirstFrame = true
+            setFirstFrameRendered(true)
+          }
         }
         if (event.status !== 'error') return
-        if (retrying.current || retries.current >= MAX_RETRIES) {
-          videoPlayerPool.release(acquired.key)
-          setEntry(null)
-          setUnplayable(true)
-          return
-        }
-        retrying.current = true
-        retries.current += 1
-        resumeAt.current = acquired.lastTime
-        retry()
+        handleError(acquired)
       })
 
+      // Recover if a warm player transitioned to `error` while detached from the list.
+      if (reused && !replaced && player.status === 'error') {
+        handleError(acquired)
+      }
+
       return () => {
+        disposed = true
         releasePosterHold?.()
         loaded.remove()
         timed.remove()
         playing.remove()
         ended.remove()
         status.remove()
-        if (acquired.lastTime > 0 && !acquired.ended) {
+        let time = acquired.lastTime
+        try {
+          const live = player.currentTime
+          if (Number.isFinite(live) && live > 0) time = live
+        } catch {
+          // Fall back to cached lastTime.
+        }
+        acquired.lastTime = time
+        if (time > 0 && !acquired.ended) {
           playbackMemory.save(
             { sessionId, artifactId },
-            { time: acquired.lastTime, playing: acquired.lastPlaying },
+            { time, playing: acquired.lastPlaying },
           )
         }
         videoPlayerPool.detach(acquired.key)
       }
-    }, [activated, artifactId, effectiveUrl, environmentId, retry, sessionId, unplayable])
+    }, [activated, artifactId, effectiveUrl, environmentId, poolKey, retry, sessionId, unplayable])
 
     const handleFirstFrame = useCallback(() => {
       if (entry) entry.hasRenderedFirstFrame = true

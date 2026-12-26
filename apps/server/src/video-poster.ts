@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Logger } from './logger.ts'
 import { readMp4Metadata, type Mp4VideoMetadata } from './mp4-metadata.ts'
@@ -12,9 +12,10 @@ import { readMp4Metadata, type Mp4VideoMetadata } from './mp4-metadata.ts'
  * megabytes before the user ever taps Play. Instead, the server extracts one
  * compact JPEG poster frame (~15–40 KB) via ffmpeg when available, and reads
  * upright width, height, and duration straight from the MP4/MOV `moov` box in
- * pure JS (<1 ms). Posters are cached under `uploads/posters/` and cleaned up
- * with their artifacts; hosts without ffmpeg still return container metadata
- * and cleanly skip posters.
+ * pure JS (<1 ms). Posters are cached under `uploads/previews/<id>.poster.jpg`
+ * beside image previews (keeping the `uploads/` directory layout unchanged)
+ * and cleaned up with their artifacts; hosts without ffmpeg still return
+ * container metadata and cleanly skip posters.
  */
 
 /** Longest edge of a generated poster JPEG, large enough for a sharp mobile/web card. */
@@ -25,6 +26,8 @@ const POSTER_TIMEOUT_MS = 10_000
 const MAX_CONCURRENT_POSTERS = 2
 /** Maximum cached container metadata entries held in memory. */
 const METADATA_CACHE_LIMIT = 512
+/** File suffix under `uploads/previews/` so posters never collide with image previews. */
+const POSTER_SUFFIX = '.poster.jpg'
 
 export type VideoPosterFile = { path: string; sizeBytes: number; mimeType: 'image/jpeg' }
 
@@ -122,7 +125,7 @@ export function createVideoPosters(options: {
   ffmpegBinary?: string
   timeoutMs?: number
 }) {
-  const posterDir = join(options.directory, 'posters')
+  const posterDir = join(options.directory, 'previews')
   const ffmpegBinary = options.ffmpegBinary ?? 'ffmpeg'
   const timeoutMs = options.timeoutMs ?? POSTER_TIMEOUT_MS
   mkdirSync(posterDir, { recursive: true })
@@ -146,26 +149,41 @@ export function createVideoPosters(options: {
   /** Artifacts whose poster generation failed permanently (corrupt or audio-only). */
   const unextractable = new Set<string>()
   const inFlight = new Map<string, Promise<VideoPosterFile | undefined>>()
+  /** Track removed artifact IDs so an in-flight extraction never writes an orphan poster. */
+  const removedIds = new Set<string>()
 
-  // Simple concurrency limiter so a burst of shared videos never floods CPU.
+  // Race-free concurrency limiter: hand off slots directly without decrementing
+  // `running` while waiters exist, so callers can never bypass MAX_CONCURRENT_POSTERS.
   let running = 0
   const queue: Array<() => void> = []
-  const withSlot = async <T>(work: () => Promise<T>): Promise<T> => {
-    if (running >= MAX_CONCURRENT_POSTERS) {
-      await new Promise<void>((resolve) => queue.push(resolve))
+  const acquireSlot = async () => {
+    if (running < MAX_CONCURRENT_POSTERS) {
+      running += 1
+      return
     }
-    running += 1
+    await new Promise<void>((resolve) => queue.push(resolve))
+  }
+  const releaseSlot = () => {
+    const next = queue.shift()
+    if (next) {
+      // Slot transfers directly to the woken waiter (`running` stays unchanged).
+      next()
+    } else {
+      running -= 1
+    }
+  }
+  const withSlot = async <T>(work: () => Promise<T>): Promise<T> => {
+    await acquireSlot()
     try {
       return await work()
     } finally {
-      running -= 1
-      queue.shift()?.()
+      releaseSlot()
     }
   }
 
   const posterPath = (artifactId: string) => {
     if (!SAFE_ARTIFACT_ID.test(artifactId)) throw new Error('Invalid artifact id')
-    return join(posterDir, `${artifactId}.jpg`)
+    return join(posterDir, `${artifactId}${POSTER_SUFFIX}`)
   }
 
   const existing = (artifactId: string): VideoPosterFile | undefined => {
@@ -192,15 +210,16 @@ export function createVideoPosters(options: {
     if (!(await hasFfmpeg())) return undefined
 
     return withSlot(async () => {
+      if (removedIds.has(artifactId)) return undefined
       const again = existing(artifactId)
       if (again) return again
       const finalPath = posterPath(artifactId)
       const partialPath = `${finalPath}.part`
       rmSync(partialPath, { force: true })
       const ok = await runFfmpegPoster(ffmpegBinary, source.path, partialPath, timeoutMs)
-      if (!ok) {
+      if (!ok || removedIds.has(artifactId) || !existsSync(source.path)) {
         rmSync(partialPath, { force: true })
-        unextractable.add(artifactId)
+        if (!ok) unextractable.add(artifactId)
         return undefined
       }
       try {
@@ -225,6 +244,7 @@ export function createVideoPosters(options: {
 
   const get = (artifactId: string, source: VideoSourceInput): Promise<VideoPosterFile | undefined> => {
     if (!source.mimeType.startsWith('video/')) return Promise.resolve(undefined)
+    removedIds.delete(artifactId)
     const cached = existing(artifactId)
     if (cached) return Promise.resolve(cached)
     if (unextractable.has(artifactId)) return Promise.resolve(undefined)
@@ -271,6 +291,7 @@ export function createVideoPosters(options: {
     },
     /** Drop cached poster & metadata when an artifact is removed. */
     remove(artifactId: string) {
+      if (inFlight.has(artifactId)) removedIds.add(artifactId)
       metaCache.delete(artifactId)
       unextractable.delete(artifactId)
       try {
@@ -281,17 +302,17 @@ export function createVideoPosters(options: {
         // Invalid artifact id has no file.
       }
     },
-    /** Remove leftover partial files and posters for artifacts that no longer exist. */
+    /** Remove leftover partial poster files and posters for artifacts that no longer exist. */
     sweep(isLive: (artifactId: string) => boolean) {
       try {
         for (const entry of readdirSync(posterDir, { withFileTypes: true })) {
           if (!entry.isFile()) continue
-          if (entry.name.endsWith('.part')) {
+          if (entry.name.endsWith(`${POSTER_SUFFIX}.part`)) {
             rmSync(join(posterDir, entry.name), { force: true })
             continue
           }
-          const match = /^([^.]+)\.jpg$/.exec(entry.name)
-          const id = match?.[1]
+          if (!entry.name.endsWith(POSTER_SUFFIX)) continue
+          const id = entry.name.slice(0, -POSTER_SUFFIX.length)
           if (!id || !isLive(id)) {
             rmSync(join(posterDir, entry.name), { force: true })
           }

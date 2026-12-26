@@ -114,9 +114,6 @@ export function GeneratedVideoPart({ part }: { part: GeneratedVideo }) {
   const retries = useRef(0)
   const [unplayable, setUnplayable] = useState(false)
   const slotRef = useRef<HTMLDivElement | null>(null)
-  // The element as last mounted. Kept after React detaches it, so cleanup can
-  // still read where it was.
-  const element = useRef<HTMLVideoElement | null>(null)
   const artifact = part.artifact
   const sessionId = artifact?.sessionId
   const artifactId = artifact?.artifactId
@@ -152,7 +149,6 @@ export function GeneratedVideoPart({ part }: { part: GeneratedVideo }) {
 
     const pooled = client && poolKey ? videoElementPool.acquire(client, poolKey) : null
     const video = pooled ? pooled.video : document.createElement('video')
-    element.current = video
 
     video.controls = true
     video.playsInline = true
@@ -166,9 +162,13 @@ export function GeneratedVideoPart({ part }: { part: GeneratedVideo }) {
       video.removeAttribute('poster')
     }
 
-    // With a poster available and nothing buffered yet, avoid eager metadata/media
-    // range requests until the user plays; once buffered or without a poster, keep metadata.
-    const desiredPreload = posterUrl && video.readyState === 0 ? 'none' : 'metadata'
+    // With a poster available and nothing buffered yet (and not actively renewing a grant),
+    // avoid eager metadata/media range requests until the user plays; during retry or once
+    // buffered, use `metadata` so `loadedmetadata` and `canplay` fire normally.
+    const desiredPreload =
+      posterUrl && video.readyState === 0 && !retrying.current && !resumeAt.current
+        ? 'none'
+        : 'metadata'
     if (video.preload !== desiredPreload) video.preload = desiredPreload
 
     const srcChanged = video.getAttribute('src') !== url
@@ -241,7 +241,11 @@ export function GeneratedVideoPart({ part }: { part: GeneratedVideo }) {
     video.addEventListener('ended', onEnded)
     video.addEventListener('error', onError)
 
-    // If a reused element was already loaded, sync its known dimensions immediately.
+    // A reused element already holds its own position and frame; clear any stale
+    // playbackMemory snapshot and sync its known dimensions immediately.
+    if (pooled?.reused && !srcChanged && video.readyState > 0) {
+      if (sessionId && artifactId) playbackMemory.clear({ sessionId, artifactId })
+    }
     if (pooled?.reused && video.videoWidth > 0 && video.videoHeight > 0) {
       const width = video.videoWidth
       const height = video.videoHeight
@@ -257,11 +261,15 @@ export function GeneratedVideoPart({ part }: { part: GeneratedVideo }) {
       video.removeEventListener('play', onPlay)
       video.removeEventListener('ended', onEnded)
       video.removeEventListener('error', onError)
-      if (sessionId && artifactId && video.currentTime > 0 && !video.ended) {
-        playbackMemory.save(
-          { sessionId, artifactId },
-          { time: video.currentTime, playing: !video.paused },
-        )
+      if (sessionId && artifactId) {
+        if (video.currentTime > 0 && !video.ended) {
+          playbackMemory.save(
+            { sessionId, artifactId },
+            { time: video.currentTime, playing: !video.paused },
+          )
+        } else {
+          playbackMemory.clear({ sessionId, artifactId })
+        }
       }
       if (video.parentElement === slot) {
         slot.removeChild(video)

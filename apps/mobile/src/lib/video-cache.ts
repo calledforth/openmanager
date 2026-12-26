@@ -10,14 +10,15 @@ import { Directory, File, Paths } from 'expo-file-system'
  * ExoPlayer/AVPlayer until the user taps Play.
  *
  * Posters are downloaded natively via `File.downloadFileAsync` (never base64
- * through JS) with bounded concurrency, and automatically pause while a video
- * is actively playing so poster fetches never compete for tunnel bandwidth.
+ * through JS) with strict bounded concurrency, and automatically pause while a
+ * video is actively playing so poster fetches never compete for tunnel bandwidth.
  */
 
 /** Total disk budget for cached video posters across all environments. */
 export const VIDEO_POSTER_CACHE_BUDGET_BYTES = 40 * 1024 * 1024
 /** At most this many poster downloads run at once. */
-const MAX_CONCURRENT_POSTERS = 2
+export const MAX_CONCURRENT_POSTERS = 2
+const TRIM_DEBOUNCE_MS = 5_000
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/
 
@@ -46,11 +47,33 @@ const cacheKey = (environmentId: string, artifactId: string) => `${environmentId
 const posterUriMem = new Map<string, string | null>()
 const metaMem = new Map<string, CachedVideoMeta | null>()
 const inFlight = new Map<string, Promise<string | undefined>>()
+/** Active `.part` filenames (`<envId>/<artifactId>.jpg.part`) protected from cache trimming. */
+const inFlightParts = new Set<string>()
 
-let trimmed = false
+let trimTimer: ReturnType<typeof setTimeout> | undefined
 let activeDownloads = 0
 let heldByVideoCount = 0
 const waitingDownloads: Array<() => void> = []
+
+function scheduleTrim() {
+  if (trimTimer !== undefined) return
+  trimTimer = setTimeout(() => {
+    trimTimer = undefined
+    trimKeptVideoPosters()
+  }, TRIM_DEBOUNCE_MS)
+}
+
+/**
+ * Reserve a download slot synchronously at handoff so waking queued downloads
+ * can never exceed `MAX_CONCURRENT_POSTERS` or start while playback holds the link.
+ */
+function acquireDownloadSlot(): Promise<void> {
+  if (heldByVideoCount === 0 && activeDownloads < MAX_CONCURRENT_POSTERS) {
+    activeDownloads += 1
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve) => waitingDownloads.push(resolve))
+}
 
 function drainPosterQueue() {
   while (
@@ -58,9 +81,15 @@ function drainPosterQueue() {
     activeDownloads < MAX_CONCURRENT_POSTERS &&
     waitingDownloads.length > 0
   ) {
-    const next = waitingDownloads.shift()
-    next?.()
+    activeDownloads += 1
+    const next = waitingDownloads.shift()!
+    next()
   }
+}
+
+function releaseDownloadSlot() {
+  activeDownloads = Math.max(0, activeDownloads - 1)
+  drainPosterQueue()
 }
 
 /**
@@ -175,18 +204,18 @@ export function keepVideoPoster(
   if (pending) return pending
 
   const work = (async (): Promise<string | undefined> => {
-    if (heldByVideoCount > 0 || activeDownloads >= MAX_CONCURRENT_POSTERS) {
-      await new Promise<void>((resolve) => waitingDownloads.push(resolve))
-    }
-    const already = keptVideoPosterUri(environmentId, artifactId)
-    if (already) return already
-    activeDownloads += 1
+    await acquireDownloadSlot()
+    const partName = `${artifactId}.jpg.part`
+    const partKey = `${environmentId}/${partName}`
+    inFlightParts.add(partKey)
     try {
+      const already = keptVideoPosterUri(environmentId, artifactId)
+      if (already) return already
       const file = posterFileOf(environmentId, artifactId)
       if (!file) return undefined
       const folder = folderOf(environmentId)
       folder.create({ intermediates: true, idempotent: true })
-      const partial = new File(folder, `${artifactId}.jpg.part`)
+      const partial = new File(folder, partName)
       try {
         if (partial.exists) partial.delete()
       } catch {
@@ -204,16 +233,13 @@ export function keepVideoPoster(
       if (file.exists) file.delete()
       partial.move(file)
       posterUriMem.set(key, file.uri)
-      if (!trimmed) {
-        trimmed = true
-        setTimeout(() => trimKeptVideoPosters(), 5_000)
-      }
+      scheduleTrim()
       return file.uri
     } catch {
       return undefined
     } finally {
-      activeDownloads -= 1
-      drainPosterQueue()
+      inFlightParts.delete(partKey)
+      releaseDownloadSlot()
     }
   })().finally(() => {
     inFlight.delete(key)
@@ -223,29 +249,46 @@ export function keepVideoPoster(
   return work
 }
 
-/** Drop the oldest cached video posters until total disk usage fits `budget`. */
+/**
+ * Drop the oldest cached video posters until total disk usage fits `budget`.
+ * Skips any `.part` file currently being downloaded and evicts deleted entries
+ * from the in-memory lookup maps so remounted cards never read a deleted URI.
+ */
 export function trimKeptVideoPosters(budget: number = VIDEO_POSTER_CACHE_BUDGET_BYTES) {
   try {
     const top = root()
     if (!top.exists) return
-    const files: Array<{ file: File; size: number; at: number }> = []
+    const files: Array<{
+      envId: string
+      name: string
+      file: File
+      size: number
+      at: number
+    }> = []
     for (const folder of top.list()) {
       if (!(folder instanceof Directory)) continue
+      const envId = folder.name
       for (const entry of folder.list()) {
         if (!(entry instanceof File)) continue
+        if (inFlightParts.has(`${envId}/${entry.name}`)) continue
         const at = entry.name.endsWith('.part') ? 0 : (entry.lastModified ?? 0)
-        files.push({ file: entry, size: entry.size, at })
+        files.push({ envId, name: entry.name, file: entry, size: entry.size, at })
       }
     }
     let total = files.reduce((sum, { size }) => sum + size, 0)
     files.sort((a, b) => a.at - b.at)
-    for (const { file, size, at } of files) {
+    for (const { envId, name, file, size, at } of files) {
       if (total <= budget && at !== 0) break
       file.delete()
       total -= size
+      if (name.endsWith('.jpg')) {
+        posterUriMem.delete(cacheKey(envId, name.slice(0, -4)))
+      } else if (name.endsWith('.json')) {
+        metaMem.delete(cacheKey(envId, name.slice(0, -5)))
+      }
     }
   } catch {
-    // Non-fatal: will retry on the next run.
+    // Non-fatal: will retry on the next trim.
   }
 }
 

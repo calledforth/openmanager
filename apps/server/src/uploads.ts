@@ -457,7 +457,16 @@ export function createUploadService(options: {
         .then(
           (poster) => {
             if (response.destroyed) return
-            if (!poster) {
+            // Re-verify grant & workspace reachability after async poster extraction
+            // so a client revoked while ffmpeg ran never receives the poster.
+            const activeGrant = mediaGrants.lookup(token)
+            const stillReachable =
+              activeGrant &&
+              !!options.resolveWorkspace(metadata.workspaceId, {
+                clientId: activeGrant.clientId,
+                command: `GET ${MEDIA_PATH_PREFIX}`,
+              })
+            if (!poster || !stillReachable) {
               respond(response, 404, errorResult(null, 'not_found', 'Poster is unavailable.'))
               return
             }

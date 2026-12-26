@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 
 /*
  * Pure-JS container metadata reader for MP4 and QuickTime (`moov` box).
@@ -23,6 +23,8 @@ const MAX_MOOV_BYTES = 16 * 1024 * 1024
 const MAX_TOP_LEVEL_BOXES = 256
 /** Read box header bytes (size + type + optional 64-bit extended size). */
 const BOX_HEADER_BYTES = 16
+/** ISO 14496-12 unspecified duration sentinel for version-1 `mvhd` boxes. */
+const MVHD_V1_UNKNOWN_DURATION = 0xffffffffffffffffn
 
 type BoxSlice = { type: string; start: number; body: number; end: number }
 
@@ -47,7 +49,7 @@ function iterBoxes(buffer: Buffer, start: number, end: number): BoxSlice[] {
   return boxes
 }
 
-/** Parse movie duration from an `mvhd` box body. */
+/** Parse movie duration from an `mvhd` box body. Always strictly positive or undefined. */
 function parseMvhdDuration(buffer: Buffer, body: number, end: number): number | undefined {
   if (body + 4 > end) return undefined
   const version = buffer[body]!
@@ -56,16 +58,21 @@ function parseMvhdDuration(buffer: Buffer, body: number, end: number): number | 
     const timescale = buffer.readUInt32BE(body + 12)
     const duration = buffer.readUInt32BE(body + 16)
     if (timescale > 0 && duration > 0 && duration !== 0xffffffff) {
-      return Math.round((duration / timescale) * 1000) / 1000
+      const rounded = Math.round((duration / timescale) * 1000) / 1000
+      return rounded > 0 ? rounded : undefined
     }
     return undefined
   }
   if (version === 1) {
     if (body + 32 > end) return undefined
     const timescale = buffer.readUInt32BE(body + 20)
-    const duration = Number(buffer.readBigUInt64BE(body + 24))
-    if (timescale > 0 && duration > 0 && Number.isFinite(duration)) {
-      return Math.round((duration / timescale) * 1000) / 1000
+    const rawDuration = buffer.readBigUInt64BE(body + 24)
+    if (timescale > 0 && rawDuration > 0n && rawDuration !== MVHD_V1_UNKNOWN_DURATION) {
+      const duration = Number(rawDuration)
+      if (Number.isFinite(duration)) {
+        const rounded = Math.round((duration / timescale) * 1000) / 1000
+        return rounded > 0 && Number.isFinite(rounded) ? rounded : undefined
+      }
     }
   }
   return undefined
@@ -155,11 +162,12 @@ export function parseMoovMetadata(moovBody: Buffer): Mp4VideoMetadata | undefine
 /**
  * Read display width, height, and duration from an MP4 or QuickTime file on disk
  * without decoding frames or reading `mdat`. Returns undefined when the file
- * is not an MP4/MOV or has no readable `moov` box.
+ * is not an MP4/MOV, cannot be opened, or has no readable `moov` box.
  */
 export async function readMp4Metadata(path: string): Promise<Mp4VideoMetadata | undefined> {
-  const handle = await open(path, 'r')
+  let handle: FileHandle | undefined
   try {
+    handle = await open(path, 'r')
     const { size: fileSize } = await handle.stat()
     if (fileSize < 16) return undefined
     const headerBuf = Buffer.alloc(BOX_HEADER_BYTES)
@@ -197,6 +205,6 @@ export async function readMp4Metadata(path: string): Promise<Mp4VideoMetadata | 
   } catch {
     return undefined
   } finally {
-    await handle.close()
+    await handle?.close().catch(() => undefined)
   }
 }

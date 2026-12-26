@@ -16,8 +16,10 @@ import { playbackMemory } from '@openmanager/app-core/logic'
  * Keeping up to `MAX_POOLED_PLAYERS` (3) warm players in an LRU pool preserves
  * 100% of buffered frames and playback state across scrolls (0 tunnel bytes on
  * scroll-back), stays safely below Android's 4–8 hardware MediaCodec limit,
- * enforces single active playback so videos never split tunnel bandwidth, and
- * releases idle/evicted players cleanly.
+ * enforces single active playback so videos never split tunnel bandwidth,
+ * notifies any evicted mounted card so it cleanly reverts to a poster card
+ * before releasing its native player, and tracks play intent so a slower
+ * earlier clip never hijacks a newer clip the user tapped.
  */
 
 /** Strictly below Android's 4–8 simultaneous hardware MediaCodec limit. */
@@ -100,10 +102,19 @@ export interface PooledVideoEntry {
   hasRenderedFirstFrame: boolean
   lastTime: number
   lastPlaying: boolean
+  lastPlayingAt: number
   ended: boolean
   ratio?: number
+  onEvict?: () => void
   pauseTimer?: ReturnType<typeof setTimeout>
   idleTimer?: ReturnType<typeof setTimeout>
+}
+
+export interface AcquireOptions {
+  /** Called if this attached entry must be evicted to stay within `maxPlayers`. */
+  onEvict?: () => void
+  /** Called if an in-place `replaceAsync` grant renewal rejects. */
+  onReplaceError?: () => void
 }
 
 export interface VideoPlayerPoolDeps {
@@ -124,28 +135,59 @@ export function createVideoPlayerPool(deps: VideoPlayerPoolDeps = {}) {
   const idleReleaseMs = deps.idleReleaseMs ?? IDLE_RELEASE_MS
 
   const entries = new Map<string, PooledVideoEntry>()
+  /** Most recent key the user asked to play; prevents delayed loads from hijacking playback. */
+  let latestPlayIntentKey: string | null = null
+
+  const releaseNative = (player: VideoPlayer) => {
+    try {
+      player.pause()
+    } catch {
+      // Ignore if already released natively.
+    }
+    try {
+      player.release()
+    } catch {
+      // Ignore double-release.
+    }
+  }
 
   const dispose = (entry: PooledVideoEntry) => {
     clearTimeout(entry.pauseTimer)
     clearTimeout(entry.idleTimer)
     entry.pauseTimer = undefined
     entry.idleTimer = undefined
-    if (entry.lastTime > 0 && !entry.ended) {
+    const wasAttached = entry.attached
+    const notifyEvict = entry.onEvict
+    entry.attached = false
+    entry.onEvict = undefined
+
+    let time = entry.lastTime
+    try {
+      const live = entry.player.currentTime
+      if (Number.isFinite(live) && live > 0) time = live
+    } catch {
+      // Fall back to cached lastTime.
+    }
+    if (time > 0 && !entry.ended) {
       playbackMemory.save(
         { sessionId: entry.sessionId, artifactId: entry.artifactId },
-        { time: entry.lastTime, playing: false },
+        { time, playing: false },
       )
     }
-    try {
-      entry.player.pause()
-    } catch {
-      // Ignore if already released natively.
+
+    if (wasAttached && notifyEvict) {
+      // Pause and ask the mounted VideoPart to unmount its VideoView first, then
+      // release the SharedObject on the next tick so VideoView never touches a released player.
+      try {
+        entry.player.pause()
+      } catch {
+        // Ignore native state errors.
+      }
+      notifyEvict()
+      setTimeout(() => releaseNative(entry.player), 0)
+      return
     }
-    try {
-      entry.player.release()
-    } catch {
-      // Ignore double-release.
-    }
+    releaseNative(entry.player)
   }
 
   const evictIfNeeded = (keepKey: string) => {
@@ -181,6 +223,16 @@ export function createVideoPlayerPool(deps: VideoPlayerPoolDeps = {}) {
       return entries.size
     },
 
+    /** Record which video the user most recently tapped to play. */
+    markPlayIntent(key: string) {
+      latestPlayIntentKey = key
+    },
+
+    /** Whether `key` is still the video the user most recently asked to play. */
+    isLatestPlayIntent(key: string): boolean {
+      return latestPlayIntentKey === key
+    },
+
     /**
      * Acquire (or create) a warm `VideoPlayer` for `target` at `url`.
      * Reuses the existing player without resetting buffers when `url` matches;
@@ -189,7 +241,8 @@ export function createVideoPlayerPool(deps: VideoPlayerPoolDeps = {}) {
     acquire(
       target: PoolArtifactTarget,
       url: string,
-    ): { entry: PooledVideoEntry; reused: boolean } {
+      options: AcquireOptions = {},
+    ): { entry: PooledVideoEntry; reused: boolean; replaced: boolean } {
       const key = videoPoolKey(target)
       const existing = entries.get(key)
       if (existing) {
@@ -198,15 +251,21 @@ export function createVideoPlayerPool(deps: VideoPlayerPoolDeps = {}) {
         existing.pauseTimer = undefined
         existing.idleTimer = undefined
         existing.attached = true
+        existing.onEvict = options.onEvict
         // Touch for LRU ordering.
         entries.delete(key)
         entries.set(key, existing)
         if (existing.url !== url) {
           existing.url = url
+          // Reset tracked position so `sourceLoad` always seeks to the saved renewal timestamp.
+          existing.lastTime = 0
           existing.hasRenderedFirstFrame = false
-          void existing.player.replaceAsync(buildSource(url)).catch(() => undefined)
+          void existing.player.replaceAsync(buildSource(url)).catch(() => {
+            options.onReplaceError?.()
+          })
+          return { entry: existing, reused: true, replaced: true }
         }
-        return { entry: existing, reused: true }
+        return { entry: existing, reused: true, replaced: false }
       }
 
       const player = createPlayer(buildSource(url))
@@ -222,11 +281,13 @@ export function createVideoPlayerPool(deps: VideoPlayerPoolDeps = {}) {
         hasRenderedFirstFrame: false,
         lastTime: 0,
         lastPlaying: false,
+        lastPlayingAt: 0,
         ended: false,
+        onEvict: options.onEvict,
       }
       entries.set(key, entry)
       evictIfNeeded(key)
-      return { entry, reused: false }
+      return { entry, reused: false, replaced: false }
     },
 
     /** Pause all other pooled players so only one video streams & plays at once. */
@@ -265,6 +326,7 @@ export function createVideoPlayerPool(deps: VideoPlayerPoolDeps = {}) {
       const entry = entries.get(key)
       if (!entry) return
       entry.attached = false
+      entry.onEvict = undefined
       clearTimeout(entry.pauseTimer)
       clearTimeout(entry.idleTimer)
       entry.pauseTimer = setTimeout(() => {

@@ -208,14 +208,54 @@ describe('createVideoPlayerPool', () => {
     const target = { environmentId: 'env-1', sessionId: 's-1', artifactId: 'a-renew' }
     const first = pool.acquire(target, 'https://env/media/old')
     first.entry.hasRenderedFirstFrame = true
+    first.entry.lastTime = 14
     const second = pool.acquire(target, 'https://env/media/new')
     expect(second.reused).toBe(true)
+    expect(second.replaced).toBe(true)
+    expect(second.entry.lastTime).toBe(0)
     expect(created).toHaveLength(1)
     expect(created[0]!._replaceAsync).toHaveBeenCalledWith({
       uri: 'https://env/media/new',
       useCaching: true,
     })
     expect(second.entry.hasRenderedFirstFrame).toBe(false)
+  })
+
+  it('notifies an attached card before releasing its player on 4th-card eviction and tracks play intent', () => {
+    vi.useFakeTimers()
+    const created: FakePlayer[] = []
+    const pool = createVideoPlayerPool({
+      createPlayer: (src) => {
+        const p = makeFakePlayer(src)
+        created.push(p)
+        return p
+      },
+      configure: () => undefined,
+    })
+
+    const onEvictFirst = vi.fn()
+    const first = pool.acquire(
+      { environmentId: 'env-1', sessionId: 's-live', artifactId: 'a-0' },
+      'https://env/media/0',
+      { onEvict: onEvictFirst },
+    )
+    pool.markPlayIntent(first.entry.key)
+    expect(pool.isLatestPlayIntent(first.entry.key)).toBe(true)
+
+    for (let i = 1; i <= MAX_POOLED_PLAYERS; i += 1) {
+      const next = pool.acquire(
+        { environmentId: 'env-1', sessionId: 's-live', artifactId: `a-${i}` },
+        `https://env/media/${i}`,
+      )
+      pool.markPlayIntent(next.entry.key)
+    }
+
+    // 1st attached card was notified immediately and native release deferred off-stack.
+    expect(onEvictFirst).toHaveBeenCalledTimes(1)
+    expect(created[0]!._release).not.toHaveBeenCalled()
+    expect(pool.isLatestPlayIntent(first.entry.key)).toBe(false)
+    vi.advanceTimersByTime(1)
+    expect(created[0]!._release).toHaveBeenCalledTimes(1)
   })
 
   it('pauses other videos when one plays, releases after idle TTL, and clears per environment', () => {

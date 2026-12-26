@@ -1,7 +1,7 @@
 import type { EnvironmentClient } from '@openmanager/environment-client'
 
 /*
- * Client-scoped LRU pool of live HTMLVideoElements for virtualized chat scrolls.
+ * Client-scoped LRU pool of detached HTMLVideoElements for virtualized chat scrolls.
  *
  * The transcript virtualizer unmounts rows that scroll past its overscan window
  * and mounts them again on the way back. Destroying the `<video>` element on
@@ -12,11 +12,12 @@ import type { EnvironmentClient } from '@openmanager/environment-client'
  *
  * Parking up to MAX_POOLED_VIDEOS detached `<video>` elements per
  * EnvironmentClient keeps their media buffers and decoded frames alive in memory
- * across scrolls (0 tunnel bytes on scroll-back), while WeakMap scoping ensures
- * elements are never shared across clients and are released on eviction or idle.
+ * across scrolls (0 tunnel bytes on scroll-back), while never evicting any
+ * `<video>` currently attached in the DOM. WeakMap scoping ensures elements are
+ * never shared across clients and are disposed on eviction or idle.
  */
 
-/** Maximum warm `<video>` elements retained per EnvironmentClient. */
+/** Maximum detached warm `<video>` elements retained per EnvironmentClient. */
 export const MAX_POOLED_VIDEOS = 4
 /** Grace period before pausing a detached video so turn-settle remounts do not blip. */
 const DETACH_PAUSE_DELAY_MS = 150
@@ -56,21 +57,22 @@ function disposeEntry(entry: PooledEntry) {
   }
 }
 
-function evictOverflow(pool: Map<string, PooledEntry>, keepKey: string) {
-  while (pool.size > MAX_POOLED_VIDEOS) {
-    // Prefer evicting the oldest detached entry; fall back to oldest non-current entry.
-    let victim: PooledEntry | undefined
-    for (const entry of pool.values()) {
-      if (entry.key === keepKey) continue
-      if (!entry.attached) {
-        victim = entry
-        break
-      }
-      victim ??= entry
-    }
-    if (!victim) break
-    pool.delete(victim.key)
-    disposeEntry(victim)
+/**
+ * Cap only detached warm entries so live DOM `<video>` elements are never
+ * blanked or interrupted mid-playback when 5+ videos are mounted simultaneously.
+ */
+function evictDetachedOverflow(pool: Map<string, PooledEntry>) {
+  let detachedCount = 0
+  for (const entry of pool.values()) {
+    if (!entry.attached) detachedCount += 1
+  }
+  if (detachedCount <= MAX_POOLED_VIDEOS) return
+  for (const [key, entry] of [...pool]) {
+    if (detachedCount <= MAX_POOLED_VIDEOS) break
+    if (entry.attached) continue
+    pool.delete(key)
+    disposeEntry(entry)
+    detachedCount -= 1
   }
 }
 
@@ -102,7 +104,7 @@ export const videoElementPool = {
     const video = document.createElement('video')
     const entry: PooledEntry = { key, video, attached: true }
     pool.set(key, entry)
-    evictOverflow(pool, key)
+    evictDetachedOverflow(pool)
     return { video, reused: false }
   },
 
@@ -127,6 +129,9 @@ export const videoElementPool = {
     const entry = pool?.get(key)
     if (!entry) return
     entry.attached = false
+    // Move to MRU end of detached entries before enforcing the detached cap.
+    pool!.delete(key)
+    pool!.set(key, entry)
     clearTimeout(entry.pauseTimer)
     clearTimeout(entry.idleTimer)
     entry.pauseTimer = setTimeout(() => {
@@ -142,6 +147,7 @@ export const videoElementPool = {
         disposeEntry(entry)
       }
     }, IDLE_RELEASE_MS)
+    evictDetachedOverflow(pool!)
   },
 
   /** Explicitly drop and dispose a failed or discarded video from the pool. */

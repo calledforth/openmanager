@@ -179,6 +179,11 @@ export function useArtifactStream(
       (grant) => {
         if (!cancelled) {
           setState(stateFromGrant(current, grant))
+          if (request.fresh) {
+            setRequest((previous) =>
+              previous.fresh ? { ...previous, fresh: false, failures: 0 } : previous,
+            )
+          }
         }
       },
       (error: unknown) => {
@@ -205,10 +210,14 @@ export function useArtifactStream(
     }
   }, [artifactId, client, enabled, request, sessionId])
 
-  // A client that comes back (a new socket) starts the waits over.
+  // A client that comes back (a new socket) or a different artifact starts the request state over.
   useEffect(() => {
-    setRequest((previous) => (previous.failures === 0 ? previous : { ...previous, failures: 0 }))
-  }, [client])
+    setRequest((previous) =>
+      previous.failures === 0 && !previous.fresh
+        ? previous
+        : { ...previous, fresh: false, failures: 0 },
+    )
+  }, [client, key])
 
   const retry = useCallback(
     () => setRequest((previous) => ({ count: previous.count + 1, fresh: true, failures: 0 })),

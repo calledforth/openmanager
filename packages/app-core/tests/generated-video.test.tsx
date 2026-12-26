@@ -238,7 +238,7 @@ describe('a shared video', () => {
     expect(box.style.width).toBe('248px')
   })
 
-  it('pauses other pooled videos when a second video starts playing and evicts past the pool cap', async () => {
+  it('keeps simultaneously mounted videos intact, pauses other playing videos, and evicts oldest detached', async () => {
     const client: EnvironmentClient = {
       ...createMockEnvironmentClient(),
       artifactStreamUrl: vi.fn(async ({ artifactId: id }) => ({
@@ -252,16 +252,55 @@ describe('a shared video', () => {
       name: `clip-${index}.mp4`,
       sizeBytes: 1024,
     }))
-    const created: HTMLVideoElement[] = []
-    for (const item of items) {
-      render(client, item)
-      await settle()
-      const el = video()!
-      created.push(el)
-      act(() => root.render(<div />))
+
+    // Mounting all 5 simultaneously must NOT evict or blank the 1st live `<video>`.
+    act(() =>
+      root.render(
+        <EnvironmentClientProvider client={client}>
+          <div>
+            {items.map((item) => (
+              <GeneratedVideoPart key={item.id} part={item} />
+            ))}
+          </div>
+        </EnvironmentClientProvider>,
+      ),
+    )
+    await settle()
+    const mounted = [...container.querySelectorAll('video')]
+    expect(mounted).toHaveLength(5)
+    expect(mounted[0]!.getAttribute('src')).toBe(`http://env/media/${items[0]!.artifact.artifactId}`)
+
+    // Playing video 1 pauses video 0.
+    Object.defineProperty(mounted[0]!, 'paused', { value: false, configurable: true })
+    const pauseSpy = vi.spyOn(mounted[0]!, 'pause')
+    act(() => void mounted[1]!.dispatchEvent(new Event('play')))
+    expect(pauseSpy).toHaveBeenCalledTimes(1)
+
+    // Unmounting all 5 parks them as detached; pool cap (4) evicts the oldest detached one.
+    act(() => root.render(<div />))
+    expect(mounted[0]!.getAttribute('src')).toBeNull()
+    expect(mounted[4]!.getAttribute('src')).toBe(`http://env/media/${items[4]!.artifact.artifactId}`)
+  })
+
+  it('switches preload from none to metadata on grant renewal so retry loads cleanly', async () => {
+    let minted = 0
+    const client: EnvironmentClient = {
+      ...createMockEnvironmentClient(),
+      artifactStreamUrl: vi.fn(async () => {
+        minted += 1
+        return {
+          url: `http://env/media/retry-${minted}`,
+          posterUrl: `http://env/media/retry-${minted}/poster`,
+          expiresAt: Date.now() + 3_600_000,
+        }
+      }),
     }
-    // Pool cap is 4: mounting the 5th detached video evicted & cleared the 1st.
-    expect(created[0]!.getAttribute('src')).toBeNull()
-    expect(created[4]!.getAttribute('src')).toBe(`http://env/media/${items[4]!.artifact.artifactId}`)
+    render(client)
+    await settle()
+    expect(video()?.preload).toBe('none')
+    act(() => void video()!.dispatchEvent(new Event('error')))
+    await settle()
+    expect(video()?.getAttribute('src')).toBe('http://env/media/retry-2')
+    expect(video()?.preload).toBe('metadata')
   })
 })

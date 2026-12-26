@@ -98,9 +98,17 @@ describe('parseMoovMetadata', () => {
     })
   })
 
-  it('returns undefined when moov holds neither dimensions nor duration', () => {
+  it('returns undefined when moov holds neither dimensions nor duration or has sentinel/sub-ms duration', () => {
     expect(parseMoovMetadata(Buffer.alloc(0))).toBeUndefined()
     expect(parseMoovMetadata(box('free', Buffer.alloc(16)))).toBeUndefined()
+    // Sub-millisecond duration rounds to 0 and must be omitted rather than returning 0.
+    expect(parseMoovMetadata(mvhdV0(90_000, 1))).toBeUndefined()
+    // ISO 14496-12 v1 unspecified duration sentinel must be ignored.
+    expect(parseMoovMetadata(mvhdV1(1000, 0xffffffffffffffffn))).toBeUndefined()
+  })
+
+  it('returns undefined cleanly when file cannot be opened', async () => {
+    expect(await readMp4Metadata('/nonexistent/path/video.mp4')).toBeUndefined()
   })
 })
 
