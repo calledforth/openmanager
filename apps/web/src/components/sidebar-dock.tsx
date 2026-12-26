@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
-import { GearSixIcon, GitPullRequestIcon } from '@phosphor-icons/react'
+import { GearSixIcon, GiftIcon, GitPullRequestIcon } from '@phosphor-icons/react'
 import { useSidebar } from '@openmanager/app-core/components/fluid/ui/sidebar'
 import { SidebarIconButton } from '@openmanager/app-core/components/sidebar/SidebarIconButton'
 import { UsageDockButton } from '@openmanager/app-core/components/usage/UsageLimits'
@@ -14,7 +14,7 @@ export function SidebarDock({ pathname }: { pathname: string }) {
   const navigate = useNavigate()
   // On a phone the sidebar is a sheet over the page; going somewhere closes it.
   const { isMobile, setOpenMobile } = useSidebar()
-  const go = (to: '/usage' | '/settings' | '/pull-requests') => {
+  const go = (to: '/usage' | '/settings' | '/pull-requests' | '/wrapped') => {
     if (isMobile) setOpenMobile(false)
     void navigate({ to })
   }
@@ -40,6 +40,13 @@ export function SidebarDock({ pathname }: { pathname: string }) {
             onClick={() => go('/pull-requests')}
           >
             <GitPullRequestIcon size={24} aria-hidden />
+          </SidebarIconButton>
+          <SidebarIconButton
+            label="Wrapped 2026"
+            active={pathname === '/wrapped'}
+            onClick={() => go('/wrapped')}
+          >
+            <GiftIcon size={24} aria-hidden />
           </SidebarIconButton>
         </>
       ) : null}
