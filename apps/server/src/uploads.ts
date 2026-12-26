@@ -7,6 +7,7 @@ import {
   ARTIFACT_PATH_PREFIX,
   DRAFT_ARTIFACT_PATH_PREFIX,
   MEDIA_PATH_PREFIX,
+  MEDIA_POSTER_SUFFIX,
   TOOL_OUTPUT_PATH_PREFIX,
   UPLOAD_PATH_PREFIX,
   UPLOAD_TICKET_CAPABILITY,
@@ -153,8 +154,9 @@ export function createUploadService(options: {
       rmSync(join(blobDirectory, entry.name), { force: true })
     }
   }
-  // A preview whose image went while the server was down goes too.
+  // A preview or video poster whose artifact went while the server was down goes too.
   artifacts.previews.sweep((artifactId) => !!recorded.get(`${UPLOAD_DIRECTORY}/${artifactId}`))
+  artifacts.videoPosters.sweep((artifactId) => !!recorded.get(`${UPLOAD_DIRECTORY}/${artifactId}`))
 
   const pruneExpired = () => {
     const now = clock()
@@ -401,11 +403,12 @@ export function createUploadService(options: {
   }
 
   /**
-   * `GET /media/<grant>`: an artifact a player streams in ranges. The grant
-   * is the credential, and access is checked again on every range, so a
-   * client that loses the project stops mid-video.
+   * `GET /media/<grant>` (and `/media/<grant>/poster`): an artifact a player
+   * streams in ranges, or its compact JPEG poster frame. The grant is the
+   * credential, and access is checked again on every request, so a client that
+   * loses the project stops mid-video.
    */
-  const streamMedia = (request: IncomingMessage, response: ServerResponse, token: string) => {
+  const streamMedia = (request: IncomingMessage, response: ServerResponse, rest: string) => {
     if (request.method === 'OPTIONS') {
       response.writeHead(204, {
         'access-control-allow-methods': 'GET, HEAD',
@@ -422,6 +425,12 @@ export function createUploadService(options: {
       })
       return
     }
+    const isPoster = rest.endsWith(MEDIA_POSTER_SUFFIX)
+    const token = isPoster ? rest.slice(0, -MEDIA_POSTER_SUFFIX.length) : rest
+    if (!token || token.includes('/')) {
+      respond(response, 404, errorResult(null, 'not_found', 'Media not found.'))
+      return
+    }
     const grant = mediaGrants.lookup(token)
     const metadata = grant ? artifacts.get(grant.sessionId, grant.artifactId) : undefined
     const reachable =
@@ -435,16 +444,39 @@ export function createUploadService(options: {
       respond(response, 404, errorResult(null, 'not_found', 'Media not found.'))
       return
     }
+    let fileInfo: { path: string; sizeBytes: number }
     try {
-      sendFile(
-        request,
-        response,
-        { ...artifacts.file(metadata), mimeType: metadata.mimeType },
-        { 'content-disposition': 'inline' },
-      )
+      fileInfo = artifacts.file(metadata)
     } catch {
       respond(response, 404, errorResult(null, 'not_found', 'Media bytes are unavailable.'))
+      return
     }
+    if (isPoster) {
+      artifacts.videoPosters
+        .get(metadata.artifactId, { path: fileInfo.path, mimeType: metadata.mimeType })
+        .then(
+          (poster) => {
+            if (response.destroyed) return
+            if (!poster) {
+              respond(response, 404, errorResult(null, 'not_found', 'Poster is unavailable.'))
+              return
+            }
+            sendFile(request, response, poster, { 'content-disposition': 'inline' })
+          },
+          () => {
+            if (!response.destroyed) {
+              respond(response, 404, errorResult(null, 'not_found', 'Poster is unavailable.'))
+            }
+          },
+        )
+      return
+    }
+    sendFile(
+      request,
+      response,
+      { ...fileInfo, mimeType: metadata.mimeType },
+      { 'content-disposition': 'inline' },
+    )
   }
 
   return {
@@ -606,10 +638,50 @@ export function createUploadService(options: {
             sessionId: match![2]!,
             artifactId: metadata.artifactId,
           })
-          respond(response, 200, {
+          const baseGrant = {
             path: `${MEDIA_PATH_PREFIX}${grant.token}`,
             expiresAt: grant.expiresAt,
-          })
+          }
+          if (!metadata.mimeType.startsWith('video/')) {
+            respond(response, 200, baseGrant)
+            return true
+          }
+          let fileInfo: { path: string; sizeBytes: number } | undefined
+          try {
+            fileInfo = artifacts.file(metadata)
+          } catch {
+            fileInfo = undefined
+          }
+          if (!fileInfo) {
+            respond(response, 200, baseGrant)
+            return true
+          }
+          Promise.all([
+            artifacts.videoPosters.metadata(metadata.artifactId, {
+              path: fileInfo.path,
+              mimeType: metadata.mimeType,
+            }),
+            artifacts.videoPosters.available(metadata.artifactId, metadata.mimeType),
+          ]).then(
+            ([videoMeta, posterAvailable]) => {
+              if (response.destroyed) return
+              respond(response, 200, {
+                ...baseGrant,
+                ...(posterAvailable
+                  ? { posterPath: `${MEDIA_PATH_PREFIX}${grant.token}${MEDIA_POSTER_SUFFIX}` }
+                  : {}),
+                ...(videoMeta?.width !== undefined && videoMeta?.height !== undefined
+                  ? { width: videoMeta.width, height: videoMeta.height }
+                  : {}),
+                ...(videoMeta?.durationSeconds !== undefined
+                  ? { durationSeconds: videoMeta.durationSeconds }
+                  : {}),
+              })
+            },
+            () => {
+              if (!response.destroyed) respond(response, 200, baseGrant)
+            },
+          )
           return true
         }
         if (match![4] === '/preview') {

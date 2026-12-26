@@ -995,7 +995,14 @@ export interface EnvironmentClient {
   artifactStreamUrl?(
     input: { sessionId: string; artifactId: string },
     init?: { signal?: AbortSignal },
-  ): Promise<{ url: string; expiresAt: number }>
+  ): Promise<{
+    url: string
+    expiresAt: number
+    posterUrl?: string
+    width?: number
+    height?: number
+    durationSeconds?: number
+  }>
   /**
    * Read a settled tool's output over the same authorized HTTP route family.
    * The text is the environment's and never changes once a tool has settled,

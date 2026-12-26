@@ -32,12 +32,21 @@ export const artifactStreamPath = (sessionId: string, artifactId: string) =>
  * expires, and ends with that client's access.
  */
 export const MEDIA_PATH_PREFIX = '/media/' as const
+export const MEDIA_POSTER_SUFFIX = '/poster' as const
 
 export const ArtifactStreamGrantSchema = z.object({
   /** Relative to the environment's HTTP origin, like `artifactPath`. */
   path: z.string().startsWith(MEDIA_PATH_PREFIX),
   /** When the grant stops answering, in ms since the epoch; ask again for a new one. */
   expiresAt: z.number().int().positive(),
+  /** Relative to the environment's HTTP origin: a compact JPEG poster frame for the card. */
+  posterPath: z.string().startsWith(MEDIA_PATH_PREFIX).optional(),
+  /** Upright display width in pixels, when readable from the video container. */
+  width: z.number().int().positive().optional(),
+  /** Upright display height in pixels, when readable from the video container. */
+  height: z.number().int().positive().optional(),
+  /** Duration in seconds, when readable from the video container. */
+  durationSeconds: z.number().positive().optional(),
 })
 export type ArtifactStreamGrant = z.infer<typeof ArtifactStreamGrantSchema>
 

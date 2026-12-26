@@ -147,6 +147,7 @@ function renderPart(
             id: part.id,
             artifact: part.artifact as TranscriptVideo['artifact'],
             name: typeof part.name === 'string' ? part.name : undefined,
+            sizeBytes: typeof part.sizeBytes === 'number' ? part.sizeBytes : undefined,
           }}
           width={width}
         />

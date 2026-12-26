@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -170,6 +171,68 @@ describe('share_file', () => {
 
     // A guessed grant reads nothing.
     expect((await get(`${host.server.url}/media/guessed`)).status).toBe(404)
+    expect((await get(`${host.server.url}/media/guessed/poster`)).status).toBe(404)
+  }, 30_000)
+
+  it('serves video dimensions, duration, and a compact JPEG poster under the stream grant', async () => {
+    let ffmpegOk = false
+    try {
+      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' })
+      ffmpegOk = true
+    } catch {
+      ffmpegOk = false
+    }
+    if (!ffmpegOk) return
+
+    const answers: ToolAnswer[] = []
+    const host = await startStubHost(sharingAgent('recordings/demo.mp4', answers))
+    await mkdir(join(host.workspaceRoot, 'recordings'))
+    const clipPath = join(host.workspaceRoot, 'recordings', 'demo.mp4')
+    execFileSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc=duration=2:size=960x540:rate=24',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        clipPath,
+      ],
+      { stdio: 'ignore' },
+    )
+
+    const { sessionId, records } = await runTurn(host)
+    const deltas = records
+      .filter((record) => record.event.name === 'message.delta')
+      .map((record) => record.event.payload as { content: Record<string, unknown> })
+    const shared = deltas.find((delta) => delta.content.type === 'artifact')?.content
+    const artifactId = shared!.artifactId as string
+    const auth = { authorization: `Bearer ${host.token}` }
+    const minted = await get(`${host.server.url}/artifacts/${sessionId}/${artifactId}/stream`, auth)
+    expect(minted.status).toBe(200)
+    const grant = ArtifactStreamGrantSchema.parse(await minted.json())
+    expect(grant.width).toBe(960)
+    expect(grant.height).toBe(540)
+    expect(grant.durationSeconds).toBeGreaterThanOrEqual(1.9)
+    expect(grant.posterPath).toBe(`${grant.path}/poster`)
+
+    const poster = await get(`${host.server.url}${grant.posterPath!}`)
+    expect(poster.status).toBe(200)
+    expect(poster.headers.get('content-type')).toBe('image/jpeg')
+    expect(poster.headers.get('cache-control')).toBe('no-store')
+    const posterBytes = Buffer.from(await poster.arrayBuffer())
+    // Valid JPEG SOI marker (0xFF 0xD8 0xFF) and compact size.
+    expect(posterBytes[0]).toBe(0xff)
+    expect(posterBytes[1]).toBe(0xd8)
+    expect(posterBytes[2]).toBe(0xff)
+    expect(posterBytes.length).toBeLessThan(shared!.sizeBytes as number)
   }, 30_000)
 
   it('refuses a file that is not media, and shares nothing', async () => {

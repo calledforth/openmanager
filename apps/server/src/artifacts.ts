@@ -5,6 +5,7 @@ import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { createImagePreviews } from './image-preview.ts'
 import { faststart } from './mp4-faststart.ts'
+import { createVideoPosters } from './video-poster.ts'
 import type { Logger } from './logger.ts'
 import { extensionOf, sniffMedia, SNIFF_BYTES } from './media-sniff.ts'
 import {
@@ -89,6 +90,8 @@ export function createArtifactStore(
   mkdirSync(directory, { recursive: true })
   /** Smaller copies of stored images, for tiles read over a slow link (`image-preview.ts`). */
   const previews = createImagePreviews({ directory, log: limits.log })
+  /** Poster frames and container metadata for shared videos (`video-poster.ts`). */
+  const videoPosters = createVideoPosters({ directory, log: limits.log })
   const lookup = database.prepare(`
     SELECT attachment_id AS artifactId, session_id AS sessionId, workspace_id AS workspaceId,
       name, mime_type AS mimeType, size_bytes AS sizeBytes, created_at AS createdAt, source
@@ -256,6 +259,7 @@ export function createArtifactStore(
     try {
       rmSync(path(artifactId), { force: true })
       previews.remove(artifactId)
+      videoPosters.remove(artifactId)
     } catch {
       // An id this store did not mint names no file; startup sweeps strays.
     }
@@ -302,6 +306,7 @@ export function createArtifactStore(
     discardHeld,
     imagesOf,
     previews,
+    videoPosters,
     reference(metadata: ArtifactMetadata) {
       return { type: 'artifact' as const, artifactId: metadata.artifactId,
         mimeType: metadata.mimeType, name: metadata.name, sizeBytes: metadata.sizeBytes }
@@ -435,6 +440,7 @@ export function createArtifactStore(
         record(metadata)
         // Made now, while the agent works, so the first device finds it ready.
         previews.warm(artifactId, { path: finalPath, mimeType })
+        videoPosters.warm(artifactId, { path: finalPath, mimeType })
         return metadata
       } catch (error) {
         rmSync(partialPath, { force: true })

@@ -2358,6 +2358,14 @@ export function createWebSocketEnvironmentClient(
       return {
         url: environmentHttpUrl(options.url, grant.data.path),
         expiresAt: grant.data.expiresAt,
+        ...(grant.data.posterPath
+          ? { posterUrl: environmentHttpUrl(options.url, grant.data.posterPath) }
+          : {}),
+        ...(grant.data.width !== undefined ? { width: grant.data.width } : {}),
+        ...(grant.data.height !== undefined ? { height: grant.data.height } : {}),
+        ...(grant.data.durationSeconds !== undefined
+          ? { durationSeconds: grant.data.durationSeconds }
+          : {}),
       }
     },
     async fetchToolOutput(input, init) {
