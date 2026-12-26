@@ -83,6 +83,7 @@ import { createPullRequestService } from './pull-requests/service.ts'
 import { createScratchpadService } from './scratchpad.ts'
 import { serverVersion } from './standalone/version.ts'
 import { createServerUpdateService } from './server-update.ts'
+import { createWrappedService } from './wrapped/service.ts'
 import { isSea } from 'node:sea'
 import { auditValue, createAuditLog } from './audit.ts'
 import type { ServerConfig } from './config.ts'
@@ -839,6 +840,13 @@ export async function startServer(config: ServerConfig) {
     budgetKey,
     log,
   })
+  const wrapped = createWrappedService({
+    dataDir: config.dataDir,
+    authenticate: (credential) => clients.authenticate(credential),
+    rateLimiter,
+    budgetKey,
+    log,
+  })
   let closeClientSockets: (clientId: string) => void = () => undefined
   const pairing = createPairingService({
     dataDir: config.dataDir,
@@ -968,6 +976,7 @@ export async function startServer(config: ServerConfig) {
     }
     if (uploads.handle(request, response)) return
     if (serverUpdate.handle(request, response)) return
+    if (wrapped.handle(request, response)) return
     if (pairing.handle(request, response)) return
     if (agentTools.handle(request, response)) return
     if (request.method === 'GET' && (path === '/health' || path === '/bootstrap')) {

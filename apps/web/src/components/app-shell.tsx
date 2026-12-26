@@ -39,6 +39,7 @@ import {
   ArrowsClockwiseIcon,
   FolderPlusIcon,
   GaugeIcon,
+  GiftIcon,
   GitPullRequestIcon,
   MagnifyingGlassIcon,
   NotePencilIcon,
@@ -100,6 +101,7 @@ const NewAgentIcon = phosphorIcon(NotePencilIcon)
 const AddProjectIcon = phosphorIcon(FolderPlusIcon)
 const UsageIcon = phosphorIcon(GaugeIcon)
 const PullRequestsIcon = phosphorIcon(GitPullRequestIcon)
+const WrappedIcon = phosphorIcon(GiftIcon)
 const RegenerateTitleIcon = phosphorIcon(ArrowsClockwiseIcon)
 const SearchIcon = phosphorIcon(MagnifyingGlassIcon)
 
@@ -185,6 +187,14 @@ function ShellCommandPalette({
         group: 'Go to',
         keywords: ['pull', 'requests', 'prs', 'github', 'review', 'merge'],
         onSelect: () => void navigate({ to: '/pull-requests' }),
+      },
+      {
+        value: 'go:wrapped',
+        label: 'Open Wrapped 2026',
+        icon: WrappedIcon,
+        group: 'Go to',
+        keywords: ['wrapped', 'year', '2026', 'stats', 'recap'],
+        onSelect: () => void navigate({ to: '/wrapped' }),
       },
       {
         value: 'go:states',

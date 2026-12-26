@@ -13,6 +13,7 @@ import { Route as ChatRouteImport } from './routes/_chat'
 import { Route as PairRouteImport } from './routes/pair'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as UsageRouteImport } from './routes/usage'
+import { Route as WrappedRouteImport } from './routes/wrapped'
 import { Route as ChatIndexRouteImport } from './routes/_chat/index'
 import { Route as PlaygroundConnectionRouteImport } from './routes/playground.connection'
 import { Route as PullRequestsIndexRouteImport } from './routes/pull-requests.index'
@@ -38,6 +39,11 @@ const SettingsRoute = SettingsRouteImport.update({
 const UsageRoute = UsageRouteImport.update({
   id: '/usage',
   path: '/usage',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WrappedRoute = WrappedRouteImport.update({
+  id: '/wrapped',
+  path: '/wrapped',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChatIndexRoute = ChatIndexRouteImport.update({
@@ -83,6 +89,7 @@ export interface FileRoutesByFullPath {
   '/pair': typeof PairRoute
   '/settings': typeof SettingsRoute
   '/usage': typeof UsageRoute
+  '/wrapped': typeof WrappedRoute
   '/playground/connection': typeof PlaygroundConnectionRoute
   '/pull-requests/': typeof PullRequestsIndexRoute
   '/drafts/$draftId': typeof ChatDraftsDraftIdRoute
@@ -94,6 +101,7 @@ export interface FileRoutesByTo {
   '/pair': typeof PairRoute
   '/settings': typeof SettingsRoute
   '/usage': typeof UsageRoute
+  '/wrapped': typeof WrappedRoute
   '/playground/connection': typeof PlaygroundConnectionRoute
   '/': typeof ChatIndexRoute
   '/pull-requests': typeof PullRequestsIndexRoute
@@ -108,6 +116,7 @@ export interface FileRoutesById {
   '/pair': typeof PairRoute
   '/settings': typeof SettingsRoute
   '/usage': typeof UsageRoute
+  '/wrapped': typeof WrappedRoute
   '/playground/connection': typeof PlaygroundConnectionRoute
   '/_chat/': typeof ChatIndexRoute
   '/pull-requests/': typeof PullRequestsIndexRoute
@@ -123,6 +132,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/settings'
     | '/usage'
+    | '/wrapped'
     | '/playground/connection'
     | '/pull-requests/'
     | '/drafts/$draftId'
@@ -134,6 +144,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/settings'
     | '/usage'
+    | '/wrapped'
     | '/playground/connection'
     | '/'
     | '/pull-requests'
@@ -147,6 +158,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/settings'
     | '/usage'
+    | '/wrapped'
     | '/playground/connection'
     | '/_chat/'
     | '/pull-requests/'
@@ -161,6 +173,7 @@ export interface RootRouteChildren {
   PairRoute: typeof PairRoute
   SettingsRoute: typeof SettingsRoute
   UsageRoute: typeof UsageRoute
+  WrappedRoute: typeof WrappedRoute
   PlaygroundConnectionRoute: typeof PlaygroundConnectionRoute
   PullRequestsIndexRoute: typeof PullRequestsIndexRoute
   PullRequestsOwnerRepoNumberRoute: typeof PullRequestsOwnerRepoNumberRoute
@@ -194,6 +207,13 @@ declare module '@tanstack/react-router' {
       path: '/usage'
       fullPath: '/usage'
       preLoaderRoute: typeof UsageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wrapped': {
+      id: '/wrapped'
+      path: '/wrapped'
+      fullPath: '/wrapped'
+      preLoaderRoute: typeof WrappedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_chat/': {
@@ -281,6 +301,7 @@ const rootRouteChildren: RootRouteChildren = {
   PairRoute: PairRoute,
   SettingsRoute: SettingsRoute,
   UsageRoute: UsageRoute,
+  WrappedRoute: WrappedRoute,
   PlaygroundConnectionRoute: PlaygroundConnectionRoute,
   PullRequestsIndexRoute: PullRequestsIndexRoute,
   PullRequestsOwnerRepoNumberRoute: PullRequestsOwnerRepoNumberRoute,
