@@ -261,10 +261,9 @@ export const VideoPart = memo(
         const pendingResume = resumeAt.current
         const remembered = playbackMemory.peek({ sessionId, artifactId })
         const time = pendingResume?.time ?? remembered?.time ?? null
-        const shouldPlay =
-          pendingResume?.play ??
-          ((autoPlayRequested.current && videoPlayerPool.isLatestPlayIntent(acquired.key)) ||
-            Boolean(remembered?.playing))
+        const wantsPlay =
+          pendingResume?.play ?? (autoPlayRequested.current || Boolean(remembered?.playing))
+        const shouldPlay = wantsPlay && videoPlayerPool.isLatestPlayIntent(acquired.key)
         resumeAt.current = null
         autoPlayRequested.current = false
         if (remembered) playbackMemory.clear({ sessionId, artifactId })
