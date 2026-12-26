@@ -33,7 +33,8 @@ function machinesOf(years: ReadonlyArray<MachineYear>): WrappedMachines | undefi
     t3Usd: list.reduce((total, { t3Usd }) => total + t3Usd, 0),
     usd: list.reduce((total, { usd }) => total + usd, 0),
     countsOtherTools: true,
-    isComplete: list.every(({ isComplete }) => isComplete),
+    // Also of a machine too small to be listed.
+    isComplete: years.every(({ answer }) => answer.usage.isComplete),
   }
 }
 

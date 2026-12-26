@@ -283,7 +283,8 @@ export async function readHistory(
   // Only Claude and Codex write down what a request used.
   const isComplete = !turnRows.some((row) => {
     const provider = sessions.get(row.thread_id)?.provider_id
-    return row.started_at >= since && provider !== 'claude' && provider !== 'codex'
+    const isCovered = !Number.isFinite(since) || row.started_at >= since
+    return isCovered && provider !== 'claude' && provider !== 'codex'
   })
 
   return {

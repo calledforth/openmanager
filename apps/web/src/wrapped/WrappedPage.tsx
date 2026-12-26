@@ -117,6 +117,16 @@ export function WrappedPage() {
     return () => window.removeEventListener('keydown', listen)
   }, [])
 
+  // The shell stays mounted underneath. Without this, keys still reach what is covered.
+  useEffect(() => {
+    const shell = document.getElementById('root')
+    if (!shell) return
+    shell.inert = true
+    return () => {
+      shell.inert = false
+    }
+  }, [])
+
   return createPortal(
     playing ? (
       <WrappedStory
