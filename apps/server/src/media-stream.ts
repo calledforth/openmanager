@@ -132,7 +132,15 @@ export function sendFile(
     response.end()
     return
   }
-  const stream = createReadStream(file.path, { start, end })
+  const length = end - start + 1
+  // Larger read chunks for streamed ranges keep high-latency tunnel pipes fed
+  // with fewer read syscalls, while small probes stay lightweight.
+  const highWaterMark = length >= 256 * 1024 ? 256 * 1024 : undefined
+  const stream = createReadStream(file.path, {
+    start,
+    end,
+    ...(highWaterMark !== undefined ? { highWaterMark } : {}),
+  })
   // A player drops a connection whenever it seeks; the read stops with it.
   response.on('close', () => stream.destroy())
   stream.on('error', () => response.destroy())

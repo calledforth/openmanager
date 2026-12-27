@@ -22,6 +22,8 @@ import {
   usePhoneConnectionController,
 } from '../environment/PhoneEnvironmentProvider'
 import { forgetEnvironmentImages } from '../lib/image-cache'
+import { forgetEnvironmentVideoPosters } from '../lib/video-cache'
+import { videoPlayerPool } from '../lib/video-player-pool'
 import { usePhoneTheme } from '../theme/ThemeProvider'
 import { coveredBySheet } from '../ui/a11y-focus'
 import { SectionLabel } from '../ui/chrome'
@@ -138,6 +140,8 @@ export function EnvironmentScreen({ environmentId }: { environmentId: string }) 
               // Closes this environment's connection only; every other stays.
               controller.removeEnvironment(environmentId)
               forgetEnvironmentImages(environmentId)
+              forgetEnvironmentVideoPosters(environmentId)
+              videoPlayerPool.releaseEnvironment(environmentId)
               goBack()
             }}
           />

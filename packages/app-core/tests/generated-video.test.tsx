@@ -21,6 +21,8 @@ beforeEach(() => {
   root = createRoot(container)
   URL.createObjectURL = vi.fn(() => 'blob:whole')
   URL.revokeObjectURL = vi.fn()
+  HTMLMediaElement.prototype.load = vi.fn()
+  HTMLMediaElement.prototype.pause = vi.fn()
   artifactId += 1
 })
 
@@ -188,5 +190,117 @@ describe('a shared video', () => {
     Object.defineProperty(loaded, 'videoHeight', { value: 240 })
     act(() => void loaded.dispatchEvent(new Event('loadedmetadata')))
     expect(container.querySelector('figure')!.style.width).toBe('320px')
+  })
+
+  it('reuses the exact pooled video element across scroll unmount and remount', async () => {
+    const client: EnvironmentClient = {
+      ...createMockEnvironmentClient(),
+      artifactStreamUrl: vi.fn(async () => ({
+        url: 'http://env/media/g-pool',
+        expiresAt: Date.now() + 3_600_000,
+      })),
+    }
+    const props = part()
+    render(client, props)
+    await settle()
+    const first = video()!
+    expect(first.getAttribute('src')).toBe('http://env/media/g-pool')
+
+    // Simulate virtualizer scrolling the row out of view, then back in.
+    act(() => root.render(<div />))
+    expect(video()).toBeNull()
+    render(client, props)
+    await settle()
+    const second = video()!
+    expect(second).toBe(first)
+    expect(client.artifactStreamUrl).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses server poster with preload="none" and sizes the card before metadata loads', async () => {
+    const client: EnvironmentClient = {
+      ...createMockEnvironmentClient(),
+      artifactStreamUrl: vi.fn(async () => ({
+        url: 'http://env/media/g-poster',
+        posterUrl: 'http://env/media/g-poster/poster',
+        width: 1080,
+        height: 1920,
+        durationSeconds: 12.5,
+        expiresAt: Date.now() + 3_600_000,
+      })),
+    }
+    render(client)
+    await settle()
+    const el = video()!
+    expect(el.getAttribute('poster')).toBe('http://env/media/g-poster/poster')
+    expect(el.preload).toBe('none')
+    const box = container.querySelector('figure')!
+    expect((box.firstElementChild as HTMLElement).style.aspectRatio).toBe('1080 / 1920')
+    expect(box.style.width).toBe('248px')
+  })
+
+  it('keeps simultaneously mounted videos intact, pauses other playing videos, and evicts oldest detached', async () => {
+    const client: EnvironmentClient = {
+      ...createMockEnvironmentClient(),
+      artifactStreamUrl: vi.fn(async ({ artifactId: id }) => ({
+        url: `http://env/media/${id}`,
+        expiresAt: Date.now() + 3_600_000,
+      })),
+    }
+    const items = Array.from({ length: 5 }, (_, index) => ({
+      id: `v-${index}`,
+      artifact: { sessionId: 'session-1', artifactId: `pool-evict-${artifactId}-${index}` },
+      name: `clip-${index}.mp4`,
+      sizeBytes: 1024,
+    }))
+
+    // Mounting all 5 simultaneously must NOT evict or blank the 1st live `<video>`.
+    act(() =>
+      root.render(
+        <EnvironmentClientProvider client={client}>
+          <div>
+            {items.map((item) => (
+              <GeneratedVideoPart key={item.id} part={item} />
+            ))}
+          </div>
+        </EnvironmentClientProvider>,
+      ),
+    )
+    await settle()
+    const mounted = [...container.querySelectorAll('video')]
+    expect(mounted).toHaveLength(5)
+    expect(mounted[0]!.getAttribute('src')).toBe(`http://env/media/${items[0]!.artifact.artifactId}`)
+
+    // Playing video 1 pauses video 0.
+    Object.defineProperty(mounted[0]!, 'paused', { value: false, configurable: true })
+    const pauseSpy = vi.spyOn(mounted[0]!, 'pause')
+    act(() => void mounted[1]!.dispatchEvent(new Event('play')))
+    expect(pauseSpy).toHaveBeenCalledTimes(1)
+
+    // Unmounting all 5 parks them as detached; pool cap (4) evicts the oldest detached one.
+    act(() => root.render(<div />))
+    expect(mounted[0]!.getAttribute('src')).toBeNull()
+    expect(mounted[4]!.getAttribute('src')).toBe(`http://env/media/${items[4]!.artifact.artifactId}`)
+  })
+
+  it('switches preload from none to metadata on grant renewal so retry loads cleanly', async () => {
+    let minted = 0
+    const client: EnvironmentClient = {
+      ...createMockEnvironmentClient(),
+      artifactStreamUrl: vi.fn(async () => {
+        minted += 1
+        return {
+          url: `http://env/media/retry-${minted}`,
+          posterUrl: `http://env/media/retry-${minted}/poster`,
+          expiresAt: Date.now() + 3_600_000,
+        }
+      }),
+    }
+    render(client)
+    await settle()
+    expect(video()?.preload).toBe('none')
+    act(() => void video()!.dispatchEvent(new Event('error')))
+    await settle()
+    expect(video()?.getAttribute('src')).toBe('http://env/media/retry-2')
+    expect(video()?.preload).toBe('metadata')
   })
 })
