@@ -191,6 +191,13 @@ export const DEFAULT_RECONNECT: ReconnectPolicy = {
 }
 
 /**
+ * How long a closing socket may take to say it closed. On a dead link the
+ * peer never answers the close, and the platform's own `close` event can take
+ * a minute or never come (React Native); past this the client moves on.
+ */
+export const CLOSE_GRACE_MS = 1_000
+
+/**
  * `window = min(initialDelayMs * multiplier ** attempt, maxDelayMs)`, then
  * `delay = window * (1 - jitter) + random() * window * jitter`. The delay never
  * exceeds the window, so `maxDelayMs` stays a real ceiling.
@@ -335,8 +342,8 @@ async function artifactTransferError(
 /**
  * Real transport. One socket, one handshake, scope subscriptions that are
  * re-established on every reconnect, and a store shared with the reducers the
- * mock uses. Commands issued while connecting wait for the handshake; commands
- * issued while closed reject immediately.
+ * mock uses. Commands issued while connecting, or while the socket is closing,
+ * wait for the next handshake; commands issued while closed reject immediately.
  */
 /** The cause the environment attached to a `workspace_unavailable` refusal.
  * It is authoritative for this failure: the cached workspace may still say
@@ -433,6 +440,10 @@ export function createWebSocketEnvironmentClient(
   const clientListListeners = new Set<(list: AuthorizedClientList) => void>()
   const scratchpadListeners = new Set<(scratchpad: Scratchpad) => void>()
   const queued: Array<() => void> = []
+  /** Gives up on the close event of the current socket (see `awaitClose`). */
+  let closeTimer: unknown = null
+  /** Commands made while the socket was closing: never sent, asked again once it has closed. */
+  const unsent: Array<() => void> = []
   const subscriptions = new Map<string, Subscription>()
 
   const patchConnection = (patch: Parameters<typeof applyConnection>[1]) =>
@@ -444,7 +455,33 @@ export function createWebSocketEnvironmentClient(
   // Transport
   // -------------------------------------------------------------------------
 
+  /** The handshake held, but the socket under it is going away and has not said so yet. */
+  const closing = () => ready && socket !== null && socket.readyState !== OPEN
+
+  /**
+   * The current socket is closing: treat it as closed after `CLOSE_GRACE_MS`
+   * if its own event has not come by then. Without this the client would read
+   * as connected, and refuse every command, for as long as the platform waits
+   * for a peer that is gone. The event is given its moment because it carries
+   * the environment's reason (a revoked token, a shutdown).
+   */
+  const awaitClose = (code: number, reason: string) => {
+    if (closeTimer !== null) return
+    closeTimer = timers.setTimeout(() => {
+      closeTimer = null
+      handleClose(code, reason)
+    }, CLOSE_GRACE_MS)
+  }
+
+  const closeSocket = (code: number, reason: string) => {
+    const current = socket
+    current?.close(code, reason)
+    // A close reported at once needs no waiting for.
+    if (current && socket === current) awaitClose(code, reason)
+  }
+
   const rawSend = (message: unknown) => {
+    if (closing()) awaitClose(1006, '')
     if (!socket || socket.readyState !== OPEN) return false
     socket.send(JSON.stringify(message))
     // Anything sent proves this client is alive; no beat is needed for a while.
@@ -458,7 +495,10 @@ export function createWebSocketEnvironmentClient(
     for (const flush of queued.splice(0)) flush()
   }
 
-  const stopHeartbeat = () => {
+  /** Every timer that belongs to the current socket. */
+  const stopSocketTimers = () => {
+    if (closeTimer !== null) timers.clearTimeout(closeTimer)
+    closeTimer = null
     if (heartbeatTimer !== null) timers.clearTimeout(heartbeatTimer)
     heartbeatTimer = null
     liveness = null
@@ -477,7 +517,7 @@ export function createWebSocketEnvironmentClient(
     heartbeatTimer = null
     const action = advanceClientLiveness(liveness, now())
     if (action.type === 'disconnect') {
-      socket?.close(action.code, action.reason)
+      closeSocket(action.code, action.reason)
       return
     }
     if (action.type === 'beat') rawSend({ type: 'beat' })
@@ -553,10 +593,16 @@ export function createWebSocketEnvironmentClient(
   }
 
   const handleClose = (code: number, reason: string) => {
+    settleClose(code, reason)
+    // The phase says by now whether another connection is on its way.
+    for (const submit of unsent.splice(0)) submit()
+  }
+
+  const settleClose = (code: number, reason: string) => {
     const closedSocket = socket
     socket = null
     ready = false
-    stopHeartbeat()
+    stopSocketTimers()
     connectionGeneration += 1
     const closedError = new EnvironmentClientError('unavailable', reason || 'Connection closed.', {
       code,
@@ -616,7 +662,7 @@ export function createWebSocketEnvironmentClient(
     const current = socket
     socket = null
     ready = false
-    stopHeartbeat()
+    stopSocketTimers()
     rejectAllPending(new EnvironmentClientError(failure.code, failure.message))
     current?.close(1000, 'client_rejected')
   }
@@ -642,7 +688,7 @@ export function createWebSocketEnvironmentClient(
       if (TERMINAL_CODES.has(code)) failTerminally(failure)
       else {
         patchConnection({ failure })
-        socket?.close(1000, 'handshake_failed')
+        closeSocket(1000, 'handshake_failed')
       }
       return
     }
@@ -712,7 +758,7 @@ export function createWebSocketEnvironmentClient(
       text = receiveFrame(data)
     } catch {
       // A fragment out of order: the stream cannot be trusted past it.
-      socket?.close(1002, 'invalid_frame')
+      closeSocket(1002, 'invalid_frame')
       return
     }
     if (text === undefined) return
@@ -1181,13 +1227,23 @@ export function createWebSocketEnvironmentClient(
           reject,
         })
         if (!rawSend({ type: 'command', requestId, name, payload })) {
+          // An open is not asked again here: the close overtakes it, and the
+          // next handshake's resync opens the chat on screen.
+          if (closing() && name === 'session.open') return
           pending.delete(requestId)
+          if (closing()) {
+            unsent.push(submit)
+            return
+          }
           reject(new EnvironmentClientError('unavailable', 'Connection is not open.'))
         }
       }
-      const phase = store.getState().connection.phase
-      if (!ready && (phase === 'connecting' || phase === 'reconnecting')) queued.push(attempt)
-      else attempt()
+      const submit = () => {
+        const phase = store.getState().connection.phase
+        if (!ready && (phase === 'connecting' || phase === 'reconnecting')) queued.push(attempt)
+        else attempt()
+      }
+      submit()
     })
 
   const sendUnsubscribe = (subscriptionId: string) => {
@@ -1340,7 +1396,9 @@ export function createWebSocketEnvironmentClient(
         reject: fail,
       })
       subscription.inflight = true
-      if (!rawSend(command)) {
+      // On a closing socket the close settles it, like a request cut off by a
+      // drop: the next handshake recovers the scope.
+      if (!rawSend(command) && !closing()) {
         pending.delete(command.requestId)
         fail(new EnvironmentClientError('unavailable', 'Connection is not open.'))
       }
@@ -1506,7 +1564,7 @@ export function createWebSocketEnvironmentClient(
       }
       return
     }
-    if (!ready || resyncing) return
+    if (!ready || resyncing || closing()) return
     // A send waits behind the sends of its chat, never another chat's.
     const waiting = new Set<string>()
     for (const held of [...heldSends]) {
@@ -1536,8 +1594,12 @@ export function createWebSocketEnvironmentClient(
       scheduleHeldSends()
     })
 
-  /** Whether a send for this chat waits: behind its catch-up, or behind a send that does. */
+  /**
+   * Whether a send for this chat waits: behind its catch-up, behind a send that
+   * does, or for the connection after one that is closing.
+   */
   const mustHold = (threadId: string) =>
+    closing() ||
     heldSends.some((held) => held.thread.threadId === threadId) ||
     selectChatCatchingUp(store.getState(), threadId)
 
@@ -2460,12 +2522,11 @@ export function createWebSocketEnvironmentClient(
     disconnect() {
       clearReconnect()
       manualClose = true
-      const current = socket
-      if (!current) {
+      if (!socket) {
         patchConnection({ phase: 'closed', failure: null, retriesExhausted: false })
         return
       }
-      current.close(1000, 'client_disconnect')
+      closeSocket(1000, 'client_disconnect')
     },
     dispose() {
       if (disposed) return
@@ -2486,11 +2547,12 @@ export function createWebSocketEnvironmentClient(
         held.fail(new EnvironmentClientError('unavailable', 'Client is disposed.'))
       }
       clearReconnect()
-      stopHeartbeat()
+      stopSocketTimers()
       const current = socket
       socket = null
       ready = false
       rejectAllPending(new EnvironmentClientError('unavailable', 'Client is disposed.'))
+      for (const submit of unsent.splice(0)) submit()
       current?.close(1000, 'client_disposed')
       backingStore.update((state) => {
         let next = state

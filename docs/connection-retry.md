@@ -82,6 +82,14 @@ it closes the socket itself. That close is an ordinary drop, so it feeds the
 same backoff schedule. Any server message — not just a ping — refreshes the
 deadline.
 
+Closing a dead connection is not instant: the peer never answers the close, so
+the platform's `close` event can come a minute late or never (React Native).
+The client waits `CLOSE_GRACE_MS` (1 s) for it, then treats the socket as
+closed and dials again. The wait exists because the event carries the
+environment's reason (`4401`, `1001`). A command made in that moment was never
+sent, so it goes over the next connection instead of failing; a message to a
+chat is held on its row the same way. If no connection follows, they fail.
+
 ## Resuming subscriptions
 
 Subscriptions are per socket, so a drop invalidates all of them. On every

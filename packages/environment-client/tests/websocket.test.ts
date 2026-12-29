@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PROTOCOL_VERSION, type ProofEvent } from '@openmanager/protocol'
 import {
+  CLOSE_GRACE_MS,
   DEFAULT_RECONNECT,
   createWebSocketEnvironmentClient,
   reconnectDelayMs,
@@ -81,8 +82,14 @@ class FakeSocket implements WebSocketLike {
     if (message.type === 'beat' || message.type === 'ack') this.control.push(message)
     else this.sent.push(message)
   }
+  /** The peer never answers a close: the socket stays CLOSING, as on a dead link. */
+  peerGone = false
   close(code = 1000, reason = '') {
     if (this.readyState === 3) return
+    if (this.peerGone) {
+      this.readyState = 2
+      return
+    }
     this.readyState = 3
     this.dispatch('close', { code, reason })
   }
@@ -2730,6 +2737,124 @@ describe('websocket environment client', () => {
         .filter((message) => message.name === 'subscription.replay')
         .map((message) => (message.payload as { scope: { type: string } }).scope.type),
     ).toEqual(['environment'])
+  })
+})
+
+describe('a socket that is closing but has not said so', () => {
+  const reconnect = async (timers: Awaited<ReturnType<typeof connected>>['timers']) => {
+    timers.advance(100)
+    const next = FakeSocket.instances[1]!
+    next.open()
+    next.respond('protocol.handshake', bootstrap(FULL_CAPABILITIES))
+    await flush()
+    return next
+  }
+
+  it('reconnects after a silent server even when the close is never answered', async () => {
+    const { client, socket, timers } = await connected()
+    socket.peerGone = true
+    timers.advance(45_000)
+    expect(socket.readyState).toBe(2)
+    timers.advance(CLOSE_GRACE_MS)
+    expect(client.getState().connection).toMatchObject({
+      phase: 'reconnecting',
+      failure: { message: 'Connection closed (heartbeat_timeout).' },
+    })
+    const next = await reconnect(timers)
+    expect(client.getState().connection.phase).toBe('connected')
+    // The old socket's close, arriving at last, is nobody's drop now.
+    socket.drop(1006)
+    expect(client.getState().connection.phase).toBe('connected')
+    expect(next.readyState).toBe(1)
+    client.dispose()
+  })
+
+  it('sends a command made meanwhile over the next connection instead of failing it', async () => {
+    const { client, socket, timers } = await connected()
+    socket.readyState = 2
+    const listed = client.commands.listWorkspaces()
+    await flush()
+    expect(socket.sent.some((message) => message.name === 'workspace.list')).toBe(false)
+    timers.advance(CLOSE_GRACE_MS)
+    const next = await reconnect(timers)
+    expect(next.sent.filter((message) => message.name === 'workspace.list')).toHaveLength(1)
+    next.respond('workspace.list', { workspaces: [WORKSPACE] })
+    await expect(listed).resolves.toEqual([WORKSPACE])
+    client.dispose()
+  })
+
+  it('holds a message sent meanwhile and sends it once, after the reconnect', async () => {
+    const { client, socket, timers } = await connected()
+    await answerCatalog(socket, undefined, { sessions: [SESSION_SUMMARY] })
+    const opened = client.commands.openSession(SESSION.sessionId)
+    await answerOpen(socket)
+    await opened
+    socket.readyState = 2
+    const sending = client.commands.sendTurn({ ...THREAD, text: 'go', commandId: 'cmd-1' })
+    await flush()
+    const status = () => client.getState().threads[THREAD.threadId]!.outbox[0]?.status
+    expect(status()).toBe('held')
+    socket.drop(1006)
+    await flush()
+    expect(status()).toBe('held')
+    const next = await reconnect(timers)
+    await answerCatalog(next)
+    for (const [type, id] of [
+      ['session', SESSION.sessionId],
+      ['thread', THREAD.threadId],
+    ] as const) {
+      answerKept(next, lastReplay(next, type, id)!, `sub-${type}`)
+    }
+    await flush()
+    await flush()
+    expect(next.sent.filter((message) => message.name === 'turn.send')).toHaveLength(1)
+    next.respond('turn.send', turnStarted('turn-9', 'go', 'cmd-1').payload)
+    await sending
+    client.dispose()
+  })
+
+  it('opens a chat picked meanwhile once, after the reconnect', async () => {
+    const { client, socket, timers } = await connected()
+    await answerCatalog(socket, undefined, { sessions: [SESSION_SUMMARY] })
+    socket.readyState = 2
+    const opened = client.commands.openSession(SESSION.sessionId).catch(() => undefined)
+    timers.advance(CLOSE_GRACE_MS)
+    await flush()
+    expect(client.getState().sessionOpenFailure).toBeNull()
+    const next = await reconnect(timers)
+    await answerCatalog(next)
+    await flush()
+    expect(next.sent.filter((message) => message.name === 'session.open')).toHaveLength(1)
+    await answerOpen(next)
+    await opened
+    expect(selectActiveThread(client.getState())?.hydration).toBe('ready')
+    client.dispose()
+  })
+
+  it('keeps the reason the environment gave when its close arrives in time', async () => {
+    const { client, socket, timers } = await connected()
+    socket.readyState = 2
+    const listed = client.commands.listWorkspaces()
+    socket.drop(4401, 'revoked')
+    await expect(listed).rejects.toMatchObject({ code: 'unavailable' })
+    expect(client.getState().connection).toMatchObject({
+      phase: 'closed',
+      failure: { code: 'auth', credentialRefusal: 'revoked' },
+    })
+    expect(timers.pending()).toBe(0)
+  })
+
+  it('finishes a disconnect, and a connect() after it, when the close is never answered', async () => {
+    const { client, socket, timers } = await connected()
+    socket.peerGone = true
+    client.disconnect()
+    timers.advance(CLOSE_GRACE_MS)
+    expect(client.getState().connection).toMatchObject({ phase: 'closed', failure: null })
+    expect(timers.pending()).toBe(0)
+    client.connect()
+    expect(FakeSocket.instances).toHaveLength(2)
+    client.dispose()
+    expect(timers.pending()).toBe(0)
   })
 })
 
